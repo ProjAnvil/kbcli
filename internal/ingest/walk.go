@@ -70,11 +70,23 @@ func maxPDFPages(opts Options) int {
 
 // walk lists supported files under root as sorted absolute paths. It always
 // skips dot-prefixed directories, the configured exclusion directories, the
-// vector index file itself, and files larger than MaxFileBytes.
+// vector index file itself, and files larger than MaxFileBytes. A root that is
+// a symbolic link is followed, and the paths returned still start with the root
+// as it was given.
 func walk(root string, opts Options) ([]string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, fmt.Errorf("resolve root %q: %w", root, err)
+	}
+	// filepath.WalkDir lstats its root, so a symlink to a directory is reported
+	// as a non-directory and nothing under it is visited: indexing through a
+	// symlink used to find zero files and still exit successfully. Walk the real
+	// directory instead. When the root cannot be resolved (a missing directory,
+	// say) WalkDir reports it, so its error is not duplicated here.
+	walkRoot := absRoot
+	resolved, err := filepath.EvalSymlinks(absRoot)
+	if err == nil && resolved != absRoot {
+		walkRoot = resolved
 	}
 
 	include := opts.IncludeExt
@@ -96,12 +108,12 @@ func walk(root string, opts Options) ([]string, error) {
 	}
 
 	var paths []string
-	walkErr := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(walkRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if p == absRoot {
+			if p == walkRoot {
 				return nil // never skip the walk root itself
 			}
 			name := d.Name()
@@ -131,6 +143,19 @@ func walk(root string, opts Options) ([]string, error) {
 	})
 	if walkErr != nil {
 		return nil, fmt.Errorf("walk %q: %w", root, walkErr)
+	}
+	// Callers were given absRoot, not the directory on the other side of a
+	// symlink, so every path goes back under absRoot. That keeps the source paths
+	// relPath records for each chunk relative to the root the caller passed,
+	// instead of a path that climbs out of that root through the symlink.
+	if walkRoot != absRoot {
+		for i, p := range paths {
+			rel, err := filepath.Rel(walkRoot, p)
+			if err != nil {
+				return nil, fmt.Errorf("rel %q from %q: %w", p, walkRoot, err)
+			}
+			paths[i] = filepath.Join(absRoot, rel)
+		}
 	}
 	sort.Strings(paths)
 	return paths, nil
