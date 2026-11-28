@@ -1,0 +1,4 @@
+#1  score=1.000  retry.md  Retry
+    Retry uses exponential backoff with jitter. Every retry doubles the backoff delay, up to thirty seconds, so a failing dependency is not overwhelmed.
+#2  score=0.492  deploy.md  Deploy
+    Deploy runs on Fridays at noon. The rollout pauses automatically when the error rate climbs above one percent.
