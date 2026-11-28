@@ -141,9 +141,15 @@ func newIndexCmd(cfg *config.Config, g *globals) *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("build index: %w", err)
 			}
-			elapsed := time.Since(start).Round(time.Millisecond)
 
 			fmt.Fprintf(w, "chunks indexed: %d\n", n)
+			if n == 0 {
+				// A build with nothing to embed writes no vector file, so do
+				// not report a path that does not exist.
+				fmt.Fprintln(w, "no index written")
+				return nil
+			}
+			elapsed := time.Since(start).Round(time.Millisecond)
 			fmt.Fprintf(w, "index: %s\n", indexPath)
 			fmt.Fprintf(w, "elapsed: %s\n", elapsed)
 			return nil
@@ -213,6 +219,12 @@ func newReindexCmd(cfg *config.Config, g *globals) *cobra.Command {
 				return fmt.Errorf("reindex: %w", err)
 			}
 			fmt.Fprintf(w, "chunks indexed: %d\n", n)
+			if n == 0 {
+				// A build with nothing to embed writes no vector file, so do
+				// not report a path that does not exist.
+				fmt.Fprintln(w, "no index written")
+				return nil
+			}
 			fmt.Fprintf(w, "index: %s\n", outPath)
 			return nil
 		},

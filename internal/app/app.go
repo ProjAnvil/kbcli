@@ -457,13 +457,18 @@ func (a *App) build(ctx context.Context, root, out string, on func(Progress)) (i
 	// Record the effective index-affecting settings in the file header so a
 	// later session can detect a stale index.
 	store.SetBuildSignature(a.cfg.IndexSignature())
-	report(Progress{Phase: ProgressSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
-	if err := store.Save(outPath); err != nil {
-		return 0, fmt.Errorf("app: save index: %w", err)
+	// A build that produced no chunks has nothing to save. Saving the empty
+	// store would leave an empty vector file behind, or replace an existing
+	// index with one, so the file is left alone entirely.
+	if store.Len() > 0 {
+		report(Progress{Phase: ProgressSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
+		if err := store.Save(outPath); err != nil {
+			return 0, fmt.Errorf("app: save index: %w", err)
+		}
 	}
 	// Remember which vector file belongs to this workspace. This is metadata
-	// only: the index has already been written, so a settings write failure
-	// must not misreport an otherwise successful build. Log it and carry on.
+	// only: the build has already succeeded, so a settings write failure must
+	// not misreport an otherwise successful build. Log it and carry on.
 	ws := a.settings.Get(absRoot)
 	ws.IndexPath = outPath
 	if ws.Mode == "" {
@@ -471,6 +476,12 @@ func (a *App) build(ctx context.Context, root, out string, on func(Progress)) (i
 	}
 	if err := a.settings.Set(absRoot, ws); err != nil {
 		fmt.Fprintf(os.Stderr, "kbcli: could not record workspace settings: %v\n", err)
+	}
+	if store.Len() == 0 {
+		// Nothing was saved, so there is nothing to install either: the session
+		// keeps whatever index it had already loaded.
+		report(Progress{Phase: ProgressDone, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
+		return 0, nil
 	}
 	if err := a.install(absRoot, outPath, emb, store); err != nil {
 		return 0, err
