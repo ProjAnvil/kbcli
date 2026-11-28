@@ -1,0 +1,909 @@
+# Phase 1: the engine package and the host migration
+
+Spec §14 phase 1. Scope: `engine` with `Index`, `Update`, `Status`, `Search`, `Ask`; `IndexOptions` and `QueryOptions` replace `config.Config`; typed vocabularies; settings catalog export; model injection; `SourceTag`; `ExcludeHidden`; `internal/app` migrated.
+
+Exit criteria: CLI and TUI suites green and unchanged; the contract test is green; the vocabulary and catalog snapshots are in the API golden.
+
+Names and signatures come from `contract.md`. Read it before every task.
+
+Order matters: each task uses the one before it. Do not reorder.
+
+### Task 1.1: `retrieval` takes a settings struct instead of `config.Config`
+
+Spec §3 G1, G2. Spec §10: "`IndexOptions` and `QueryOptions` replace `config.Config`."
+
+**Files:**
+- Create: `internal/retrieval/settings.go`
+- Modify: `internal/retrieval/types.go`, `retriever.go`, `rerank.go`, `condense.go`, `transform.go`, `translation.go`
+- Modify (construction sites only): every `_test.go` in `internal/retrieval`
+- Create: `internal/retrieval/settings_test.go`
+
+**Interfaces:**
+- Produces:
+
+```go
+package retrieval
+
+type Settings struct {
+	TopK, CandidateK, BM25TopK        int
+	RetrievalMethod                   string
+	HybridVectorWeight                float64
+	RRFK                              int
+	BM25K1, BM25B, MinScore           float64
+	KBLanguage, QueryTranslation      string
+	QueryTransform                    string
+	MultiQueryCount                   int
+	CondenseEnabled                   bool
+	RerankEnabled                     bool
+	RerankType                        string
+	RerankTopN                        int
+	RerankModel, RerankModelDir       string
+	RerankBaseURL, RerankAPIKey       string
+	Language                          string // "en" | "zh"
+	Timeout                           time.Duration
+}
+
+func DefaultSettings() Settings
+func (s Settings) WithDefaults() Settings // every zero field takes DefaultSettings' value
+
+type Options struct {
+	Settings Settings
+	Store    index.Store
+	Complete CompleteFunc
+	Embedder embed.Embedder
+}
+
+type Input struct {
+	Query   string
+	K       int
+	History []Turn
+	Quick   bool
+}
+
+type Run struct {
+	Name       string // condense | translation | transform | retrieval | rerank
+	Configured string
+	Ran        string
+	Err        error
+	Duration   time.Duration
+}
+
+type Result struct {
+	Hits []index.Hit
+	Runs []Run
+	Meta CondenseMeta
+}
+
+type TracedRetriever interface {
+	Retriever
+	Run(ctx context.Context, s Settings, in Input) (Result, error)
+}
+```
+
+`New` returns a `TracedRetriever`. `Search`, `SearchWithHistory` and `SearchQuick` call `Run` with the `Settings` the retriever was built with and return `Result.Hits`. The value constants (`RetrievalVector`, `RerankLLM`, `TransformHyDE`, `KBLanguageZh`, `QueryTranslationAuto`, ...) move from `internal/config` to this package with the same names and values; `config` keeps its names as aliases.
+
+`Run` is today's `search` with its control flow unchanged, plus one `Run` record per stage:
+
+| Stage | `Configured` | `Ran` | `Err` |
+|---|---|---|---|
+| condense | `on` when `CondenseEnabled`, else `off` | `not_needed` (no history, disabled, quick, or no rewrite), `llm`, `rule` | the LLM error, or set when the LLM gave no usable rewrite and the rule path did |
+| translation | the setting | `disabled`, `same_language`, `applied`, `skipped` | set when languages differed and the translation failed or came back empty (`Ran` is then `skipped`) |
+| transform | the setting | the transform's name, or `none` | the error that caused the plain search |
+| retrieval | the setting | the setting | the error that caused the fallback to the verbatim query; nil if there was none |
+| rerank | `off`, else the type | the same | the reranker error |
+
+A translation the model returns unchanged is `same_language` with no `Err`.
+
+`aikitRerank` takes its model directory from `Settings.RerankModelDir`; an empty one is an error `"retrieval: rerank_model_dir is empty"`. Nothing in the package reads `config.ModelDir` any more.
+
+**Steps:**
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestSettingsDefaultsEqualConfigDefaults(t *testing.T) // retrieval, imports internal/config
+// Every field of DefaultSettings() equals the matching field of config.Default()
+// (Language "en", Timeout 120s, RerankModelDir "").
+```
+
+- [ ] **Step 2: Run to verify it fails**
+
+Run: `go test ./internal/retrieval/ -run TestSettingsDefaultsEqualConfigDefaults`
+Expected: the test binary does not build: `import cycle not allowed in test`. The cycle closes only when `retrieval` stops importing `config`.
+
+- [ ] **Step 3: Move the constants and add `Settings`; port the package**
+
+In order: constants, `Settings` and `WithDefaults`, then the five source files, then the tests. `newRetriever` calls `WithDefaults` where it called `Normalize`. A test changes only how it builds its settings (`cfg := config.Default()` becomes `cfg := DefaultSettings()`; `config.X` becomes `X`); no assertion changes.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test ./internal/retrieval/ && grep -rn 'internal/config' internal/retrieval/*.go`
+Expected: PASS, and the grep prints nothing.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add internal/retrieval internal/config
+git commit -m "refactor: drive retrieval from a settings struct, not config"
+```
+
+### Task 1.2: `intent` takes a mode and a language
+
+**Files:**
+- Modify: `internal/intent/intent.go`, `internal/intent/intent_test.go`
+- Modify: `internal/config/config.go` (constants become aliases)
+
+**Interfaces:**
+- Produces:
+
+```go
+package intent
+
+const (
+	ModeOff      = "off"
+	ModeBinary   = "binary"
+	ModeAdaptive = "adaptive"
+)
+
+func New(mode, lang string, complete CompleteFunc) *Classifier
+```
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+func TestNewTakesModeAndLanguage(t *testing.T) // intent
+// New(ModeOff, "en", nil).Classify(ctx, "hello") == Decision{Intent: RAG, Engine: EngineOff, Reason: "disabled"}.
+```
+
+- [ ] **Step 2: Run to verify it fails**
+
+Run: `go test ./internal/intent/ -run TestNewTakesModeAndLanguage`
+Expected: FAIL, `too many arguments in call to intent.New`.
+
+- [ ] **Step 3: Implement; port the tests**
+
+`Classify` compares `c.mode` with this package's constants. `config.IntentOff`, `IntentBinary`, `IntentAdaptive` stay, as `= intent.ModeOff` and so on.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test ./internal/intent/ ./internal/config/ && grep -rn 'internal/config' internal/intent/*.go`
+Expected: PASS; the grep prints nothing.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add internal/intent internal/config/config.go
+git commit -m "refactor: decouple the intent router from config"
+```
+
+### Task 1.3: `embed.Load` with explicit options and no environment mutation
+
+Spec §2: "The engine path mutates the process environment and looks for model bundles next to the executable". Spec §9. Spec §19 ruling 5 (the downloader itself arrives in phase 3b).
+
+**Files:**
+- Create: `internal/embed/load.go`, `internal/embed/load_test.go`
+- Modify: `internal/embed/provider.go`, `rembed.go`, `rembed_test.go`, `provider_test.go`
+
+**Interfaces:**
+- Produces:
+
+```go
+package embed
+
+type LoadOptions struct {
+	CacheDir      string // model cache root; "" = rembed's own lookup
+	Workers       int    // passed to rembed; 0 = rembed's default
+	AllowDownload bool
+}
+
+var ErrModelMissing     = errors.New("embed: model is not in the cache and downloading is not allowed")
+var ErrModelUnsupported = errors.New("embed: unsupported embedder or model")
+
+func Load(provider, modelRef string, opts LoadOptions) (Embedder, error)
+func DomainVersion(provider, modelRef string) string
+```
+
+`DomainVersion` is `"local-v1"` for `local` and `"rembed:<ref>#v2"` for `rembed`, computed from the arguments alone; it never loads a model.
+
+`Load` for `rembed`:
+
+1. `ref := resolveRembedRef(modelRef)`.
+2. `dir`: `filepath.Join(opts.CacheDir, strings.ReplaceAll(ref, "/", "--"))` when `CacheDir` is set; else the bundled cache beside the executable when it holds this model (today's `bundledRembedCache`, kept as a package variable so task 3.7 can remove it); else the directory rembed itself would use: `$REMBED_CACHE` when set, else `<user cache dir>/rembed`, joined with the same leaf.
+3. When `dir` holds `config.json` and `model.safetensors`: `rembed.Load(dir, ...)`. A local directory never touches the network.
+4. Else, when `!opts.AllowDownload`: `ErrModelMissing`.
+5. Else `rembed.Load("hf:"+ref, ...)`. Until task 3b.2 an explicit `CacheDir` also ends in `ErrModelMissing`; from 3b.2 on, kbcli's own downloader fetches the model into `dir` and the Hub path is never taken.
+
+`os.Setenv` is gone from the package. `embed.New(provider, modelRef)` stays as a wrapper: `Load(provider, modelRef, LoadOptions{AllowDownload: true})`. It is removed in task 3.7.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestLoadNeverMutatesEnvironment(t *testing.T) // snapshot := envSnapshot(); Load(local); Load(rembed, "", {CacheDir: t.TempDir()}); envSnapshot() equals snapshot
+func TestLoadMissingModelIsErrModelMissing(t *testing.T)
+// CacheDir "", REMBED_CACHE -> an empty dir (t.Setenv), AllowDownload false -> ErrModelMissing.
+// CacheDir set to an empty dir, AllowDownload true -> ErrModelMissing (until task 3b.2).
+func TestDomainVersionIsStatic(t *testing.T) // "local-v1"; "rembed:intfloat/multilingual-e5-small#v2"
+func TestLoadLocalDirDoesNotUseHub(t *testing.T) // a package-variable seam records the ref passed to rembed.Load: it is the directory, never "hf:..."
+```
+
+Use a package variable for the `rembed.Load` call, as `loadAikitCrossEncoder` does in `retrieval`, so no test downloads weights.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./internal/embed/ -run 'TestLoad|TestDomainVersion'`
+Expected: FAIL, `undefined: Load`.
+
+- [ ] **Step 3: Implement**
+
+Delete `configureRembedCache`. Port `rembed_test.go` and `provider_test.go` cases that asserted `REMBED_CACHE` was set: they now assert the directory `Load` chose (through the seam) and that the environment is unchanged.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test ./internal/embed/ && grep -n 'Setenv\|Unsetenv' internal/embed/*.go`
+Expected: PASS; the grep prints nothing outside `_test.go`.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add internal/embed
+git commit -m "refactor: load embedders with explicit options and no environment mutation"
+```
+
+### Task 1.4: Index format v3, header peek, payload read, build signature
+
+Spec §7: "`SourceTag` ... stamped into the index header." Spec §11: "A chunker-version bump makes existing indexes stale" and nothing else should. Decision A5, A6 in `README.md`.
+
+**Files:**
+- Create: `internal/index/signature.go`, `internal/index/signature_test.go`, `internal/index/v3_test.go`
+- Create: `internal/index/testdata/v1.kbvec`, `internal/index/testdata/v2.kbvec` (small files with two chunks, written by hand with the documented layouts)
+- Modify: `internal/index/types.go`, `format.go`, `header.go`, `store.go`, and the tests in `internal/index` that assert the file version
+- Modify: `internal/ingest/types.go` (`const ChunkerVersion = "per-ext-v1"`), `internal/config/config.go` (`ChunkerVersion = ingest.ChunkerVersion`; `IndexSignature` and `IndexSignatureChanges` delegate)
+
+**Interfaces:**
+- Produces:
+
+```go
+package index
+
+const FileVersion = 3 // v1 and v2 still load
+
+type Header struct {
+	Version         uint32
+	Dim             uint32
+	EmbedderVersion string
+	Root            string
+	BuildSignature  string
+	SourceTag       string // "" in v1 and v2 files
+}
+
+func PeekHeader(path string) (Header, error)
+func ReadPayload(path string) (Header, []Chunk, []FileState, error) // no embedder; Dim must equal embed.Dim
+
+type SignatureInput struct {
+	ChunkSize, ChunkOverlap, SectionSize int
+	ChunkStrategy                        string
+	ExcludeHidden                        bool
+	Embedder, EmbedModel                 string
+}
+
+func Signature(in SignatureInput) string
+func SignatureChanges(stored string, in SignatureInput) []string
+
+// Store gains two methods:
+SourceTag() string
+SetSourceTag(tag string)
+```
+
+Header layout for v3: the v2 layout, then one length-prefixed `SourceTag` string, then the gob payload. `readHeader` accepts 1, 2 and 3; the error for anything else names all three. `PeekRoot` and `PeekBuildSignature` are rewritten on `PeekHeader`.
+
+`Signature` emits today's keys in today's order, then `|exclude_hidden=true` only when `ExcludeHidden` is on. `SignatureChanges` reads a missing `exclude_hidden` as `false`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestV3RoundTrip(t *testing.T)            // Save writes Version 3; Load and PeekHeader return the SourceTag
+func TestV1AndV2FilesLoad(t *testing.T)       // both fixtures load with a 384-wide fake embedder; SourceTag ""; v1 BuildSignature ""
+func TestSignatureMatchesConfigSignature(t *testing.T) // for a 3x2x3 matrix of chunk sizes, strategies and embedders
+func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T)
+// stored "chunk_size=4000|...|embedder=local|embed_model=" with ExcludeHidden false -> nil;
+// with ExcludeHidden true -> []string{"exclude_hidden"}.
+func TestReadPayloadNeedsNoEmbedder(t *testing.T) // returns the two chunks and two sources of v2.kbvec
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./internal/index/ -run 'TestV3|TestV1AndV2|TestSignature|TestReadPayload'`
+Expected: FAIL, `undefined: PeekHeader`.
+
+- [ ] **Step 3: Implement**
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test ./internal/index/ ./internal/config/ ./internal/ingest/`
+Expected: PASS. An existing `index` test that asserts a different file version is updated to 3; that is the only assertion change allowed.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add internal/index internal/ingest/types.go internal/config/config.go
+git commit -m "feat: add index format v3 with a source tag and a shared build signature"
+```
+
+### Task 1.5: Vocabularies and `Error`
+
+Spec §5 "Typed vocabularies", "Errors are `*engine.Error{Code, Stage, Cause}` with `Unwrap`".
+
+**Files:**
+- Create: `engine/doc.go`, `engine/report.go`, `engine/report_test.go`
+
+**Interfaces:**
+- Produces: every declaration in `contract.md` under "Reports, vocabularies, errors", plus `func IntentModes() []IntentMode`.
+
+`Error.Error()` is `"engine: " + Code`, then `" in " + Stage` when `Stage` is set, then `" (" + KB + ")"` when `KB` is set, then `": " + Cause.Error()` when `Cause` is set.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestCodesAreUnique(t *testing.T)                 // 16 codes, no duplicates
+func TestVocabulariesAreStable(t *testing.T)          // each enumeration returns its declared values in declared order
+func TestEveryStageRanValueIsKnown(t *testing.T)      // for each StageName, every RanValues entry is one of contract §6's row for that stage
+func TestErrorUnwrapAndIs(t *testing.T)               // errors.Is(err, cause); errors.Is(&Error{Code: CodeCanceled}, ErrCanceled); not for another code
+func TestErrorMessage(t *testing.T)                   // "engine: INDEX_INCOMPATIBLE in index (docs): built with another embedder"
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/`
+Expected: FAIL, no Go files besides `_test.go` (or `undefined`).
+
+- [ ] **Step 3: Implement**
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test ./engine/ && go vet ./engine/`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine
+git commit -m "feat: add the engine vocabularies and error type"
+```
+
+### Task 1.6: Engine skeleton: `Open`, `Close`, `Models`, knowledge-base validation
+
+**Files:**
+- Create: `engine/engine.go`, `engine/kb.go`, `engine/engine_test.go`, `engine/engine_internal_test.go`, `engine/kb_test.go`
+
+**Interfaces:**
+- Consumes: 1.3 `embed.Load`, `embed.DomainVersion`.
+- Produces (unexported, used by later tasks):
+
+```go
+type Engine struct {
+	opts     Options
+	mu       sync.Mutex
+	embedders map[embedKey]*embedEntry // key: provider + "\x00" + model ref
+	kbs      *kbCache                  // keyed by resolved IndexPath; LRU of MaxOpenKBs; filled in task 1.7
+	closed   atomic.Bool
+}
+
+type embedKey struct{ Provider, Model string }
+type embedEntry struct { emb embed.Embedder; info ModelInfo }
+
+type resolvedKB struct { ID, Root, IndexPath string }
+
+func (e *Engine) resolveKB(kb KB) (resolvedKB, error)          // KB_ROOT_INVALID; EvalSymlinks; IndexPath default and absolute
+func validateKBs(kbs []resolvedKB) error                       // KB_DUPLICATE_ID, then KB_OVERLAP
+var loadEmbedder = embed.Load // package variable; tests replace it with fakes
+
+func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, error)
+// single-flight per key; calls loadEmbedder with the engine's CacheDir, Workers and AllowDownload;
+// wraps ErrModelMissing as *Error{Code: CodeProfileUnsupported} and ErrModelUnsupported as CodeModelUnsupported.
+func (e *Engine) checkOpen() error                             // *Error{Code: CodeEngineClosed}
+```
+
+`Open` applies the defaults: `Workers` 0 → `runtime.GOMAXPROCS(0)`, `MaxOpenKBs` 0 → 8, `IndexSlots` 0 → 1. Negative values are `*Error{Code: CodeInvalidArgument}`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestOpenAppliesDefaults(t *testing.T)        // internal: opts.Workers == GOMAXPROCS(0), MaxOpenKBs 8, IndexSlots 1
+func TestOpenRejectsNegativeOptions(t *testing.T) // *Error, CodeInvalidArgument
+func TestClosedEngineRefusesEveryOperation(t *testing.T)
+// after Close: Index, Update, Status, Search, Ask each return *Error with CodeEngineClosed
+func TestCloseIsIdempotent(t *testing.T)
+func TestCloseDuringSearchDoesNotRace(t *testing.T) // -race: a goroutine searches in a loop; Close runs; no panic
+func TestKBRootInvalid(t *testing.T)                // missing root; a file; *Error CodeKBRootInvalid
+func TestDuplicateIDAndOverlap(t *testing.T)        // KBDuplicateID; a child inside a parent; KBOverlap
+func TestSymlinkAliasIsOverlap(t *testing.T)        // root and a symlink to it: KBOverlap
+func TestModelsReportsLoadedEmbedders(t *testing.T) // empty after Open; after the first use one entry with Provider "local", Precision "hash"
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/`
+Expected: FAIL, `undefined: Open`.
+
+- [ ] **Step 3: Implement**
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test -race ./engine/`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine
+git commit -m "feat: add engine open, close, models and knowledge-base validation"
+```
+
+### Task 1.7: `Index`, `Update`, `Status`, `SourceTag`, `ExcludeHidden`
+
+Spec §5, §7 ("Empty is not silently empty", "Mismatch is per knowledge base", "`Update` can target one file").
+
+**Files:**
+- Create: `engine/index.go`, `engine/status.go`, `engine/index_test.go`, `engine/status_test.go`
+- Modify: `internal/ingest/types.go`, `walk.go` (`Options.ExcludeHidden`)
+
+**Interfaces:**
+- Consumes: 1.4 `index.Signature`, `SignatureChanges`, `PeekHeader`, `ReadPayload`; 1.6.
+- Produces (unexported):
+
+```go
+type embedChoice struct{ Provider, Model string }
+func embedChoiceFor(profile Profile, explicit string) (embedChoice, error) // lite -> local; pro -> rembed + default ref; custom -> explicit or local
+func recordedEmbedder(h index.Header) (embedChoice, error)                // the provider and model a file was built with; an unknown domain -> INDEX_INCOMPATIBLE
+type resolvedIndex struct{ Ingest IngestOptions; Embedder, EmbedModel, SourceTag string }
+func indexOptionsFor(profile Profile, in IndexOptions) (resolvedIndex, index.SignatureInput, []PolicyNote, error)
+// validates enum values; nil Ingest -> defaults; returns the forced notes (task 1.10 supplies the rules)
+```
+
+Behaviour:
+
+- `Index` emits `loading_model`, `scanning`, `indexing` per file and `saving`; it loads the embedder, walks, chunks and embeds, sets the signature and the source tag, saves, and makes the result the knowledge base's live index. Zero chunks (ruling 6): success, no `saving`, no file written. A model the build needs that is absent while `AllowDownload` is false: `PROFILE_UNSUPPORTED`. `ctx` cancelled: `CANCELED`, nothing written.
+- `Update` reads the recorded signature and the recorded embedder from the header, so it chunks with the options and embeds with the embedder the index was built with (ruling 3). It compares each file's full hash (today's behaviour; the cheap check is task 3.3). It writes the new source tag. `Changed` and `Removed` are set on `IndexInfo`. An unsearchable file (vector width other than 384, or an embedder domain version this kbcli does not know) is `INDEX_INCOMPATIBLE`; a recorded embedder that is not present is `MODEL_UNAVAILABLE`.
+- `Status`: `missing` when the file is absent; `failed` when `PeekHeader` or `ReadPayload` fails; `incompatible` only for an unsearchable file (vector width other than 384, or an embedder domain version this kbcli does not know); `stale` when `SignatureChanges` is non-empty or the recorded embedder differs from what the request would index with (`embedder` or `embed_model` then appears in `StaleFields`); else `ready`. `Changed` and `Removed` come from a walk plus a full hash of every supported file. `updating` and `building` are reported in task 3.5.
+- `ExcludeHidden` (in `ingest.Options`): when on, the walk skips every directory and file whose name starts with a dot. Off by default.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestIndexReportsCountsAndWritesFile(t *testing.T)
+func TestIndexZeroChunksWritesNoFile(t *testing.T)              // Chunks 0, nil error, no file (ruling 6)
+func TestIndexFolderWithoutSupportedFilesSucceeds(t *testing.T) // Chunks 0, nil error, no file
+func TestIndexSourceTagRoundTrip(t *testing.T)                  // Index "v1" -> Status.Index.SourceTag "v1"; Update "v2" -> "v2"; PeekHeader agrees
+func TestExcludeHiddenIndexesSameAsWithout(t *testing.T)
+// A: a.md, .DS_Store, notes.md, .git/x.md, .hidden/b.md. B: a.md, notes.md.
+// Index A with ExcludeHidden on and B off: equal Files and Chunks; a.md and notes.md have equal chunk IDs and equal SHA256.
+func TestExcludeHiddenOffByDefault(t *testing.T)                  // a hidden .md file is indexed when the option is off (today's behaviour)
+func TestIndexResolvesSymlinkedRoot(t *testing.T)                 // IndexPath is under the real path; counts equal the real path's
+func TestIndexCanceledWritesNothing(t *testing.T)                 // cancel in the progress callback; CANCELED; no file
+func TestUpdateMissingIndex(t *testing.T)                         // IndexNotFound
+func TestUpdateUsesTheRecordedEmbedder(t *testing.T)           // built through a fake loader whose embedder reports Version "rembed:x#v2"; Update under lite embeds the change with that same fake (ruling 3)
+func TestUpdateUnsearchableFileIsIncompatible(t *testing.T)    // a file whose header width is not 384: IndexIncompatible
+func TestUpdateMissingRecordedModelIsUnavailable(t *testing.T) // the loader reports the recorded neural model missing: ModelUnavailable
+func TestUpdateTargetOutsideRoot(t *testing.T)                    // InvalidArgument
+func TestUpdateTargetMissing(t *testing.T)                        // InvalidArgument
+func TestStatusStates(t *testing.T)                               // table: missing, failed (a truncated file), incompatible (width not 384), stale (chunk_size changed; embedder changed), ready
+func TestStatusIsReadOnly(t *testing.T)                           // index file bytes and mtime unchanged; no new files in the root
+func TestStatusOrderMatchesRequest(t *testing.T)
+func TestStatusCanceled(t *testing.T)                             // Canceled
+```
+
+A fake embedder for the tests: a `testEmbedder` with `Dim() 384` and a configurable `Version()`, built on the local hashing code.
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/ -run 'TestIndex|TestUpdate|TestStatus|TestExcludeHidden'`
+Expected: FAIL, `undefined` for `Index` and `IngestOptions`.
+
+- [ ] **Step 3: Implement**
+
+`engine/index.go` follows `internal/app/app.go` `build` and `Update` line for line for everything that is not a write: the same `ingest.DefaultOptions()` base, the same `TokenCounter` wiring, the same exclusion of the output file, the same error wording after the `engine:` prefix.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test -race ./engine/`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine internal/ingest
+git commit -m "feat: add engine index, update and status"
+```
+
+### Task 1.8: `Search` over one knowledge base, `Hit`, `Ledger`, `GroundingPrompt`
+
+Spec §5 `SearchRequest`, `Hit`, `Ledger`, `GroundingPrompt`. Spec §6: "`Search` stops at rerank."
+
+**Files:**
+- Create: `engine/search.go`, `engine/ledger.go`, `engine/search_test.go`, `engine/ledger_test.go`
+- Modify: `internal/agent/prompt.go` (the prompt is assembled from named pieces)
+
+**Interfaces:**
+- Consumes: 1.1 `retrieval.TracedRetriever.Run`; 1.7.
+- Produces:
+
+```go
+// engine, unexported
+type loadedKB struct {                            // one knowledge base the engine has open
+	res  resolvedKB
+	mu   sync.Mutex                                 // one writer per knowledge base
+	ret  retrieval.TracedRetriever                  // rebuilt when the live index changes (phase 1 only)
+	rev  uint64
+	// fields added in phase 3
+}
+func (e *Engine) load(kb resolvedKB) (*loadedKB, error) // loads or reuses; the embedder is the one recorded in the file (ruling 3); INDEX_NOT_FOUND, INDEX_INCOMPATIBLE for an unsearchable file, MODEL_UNAVAILABLE for an absent recorded model
+func (e *Engine) resolveQuery(profile Profile, in QueryOptions) (QueryOptions, []PolicyNote, error)
+// INVALID_ARGUMENT for unknown enums; fills defaults; applies the profile (task 1.10 supplies the rules)
+func hitFrom(kb string, h index.Hit, root string) Hit
+func stageFrom(r retrieval.Run) StageReport
+
+// internal/agent
+func GroundingPrompt(lang string) string
+```
+
+`internal/agent`: the two `systemPrefix` constants become concatenations of named pieces (`persona`, `instructionPriority`, `taskProtocol`, `sourcePriority`, `grounding`, `verification`, `gaps`, `tools`, `language`, `output`), so `GroundingPrompt` returns the five grounding pieces and `systemPrompt` returns byte-for-byte today's text. Task 0.5's `TestSystemPromptIsStable` is the proof.
+
+Under `PolicyLenient` only, in this task. `PolicyStrict` returns `INVALID_ARGUMENT` until task 2.1; write one test now that pins that:
+
+```go
+func TestStrictIsRejectedUntilPhase2(t *testing.T) // remove in task 2.1
+```
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestSearchReturnsRankedHits(t *testing.T)
+// Ranks are 1..k; KB is the ID; Path is absolute and exists; Source is relative; Text is non-empty; Scores do not increase
+func TestSearchBlankQueryIsInvalidArgument(t *testing.T)
+func TestSearchUnknownEnumIsInvalidArgument(t *testing.T)      // RetrievalMethod "fuzzy"
+func TestSearchMissingIndexNamesKB(t *testing.T)                // IndexNotFound; Error.KB
+func TestSearchIncompatibleNamesKB(t *testing.T)
+func TestSearchStaleIndexWarnsUnderLenient(t *testing.T)        // one WarningStaleIndex with KB set; StaleFields == ["chunk_size"]
+func TestSearchReportsStages(t *testing.T)                      // index and retrieval present; generation and memory absent
+func TestSearchNamesTheRevision(t *testing.T)                   // KBs has one entry with KB == ID and Revision >= 1
+func TestSearchUsesTheRecordedEmbedder(t *testing.T)           // ruling 3: a file whose header names a fake neural domain is searched with that fake, whatever the Profile
+func TestSearchUnsearchableFileIsIncompatible(t *testing.T)
+func TestSearchMissingRecordedModelIsUnavailable(t *testing.T) // ModelUnavailable, StageIndex, KB set; nothing downloaded
+func TestSearchZeroHitsIsANormalReturn(t *testing.T)           // ruling 1: empty Hits and a nil error, under both policies
+func TestSearchWithoutModelFallsBack(t *testing.T)              // nil Model, history present: rule condense, hits returned (today's behaviour)
+func TestLedgerKeysOnKBAndChunkID(t *testing.T)
+func TestLedgerRegisterIsStable(t *testing.T)                   // a second Register of the same hits returns the same numbers
+func TestGroundingPromptContainsTheRules(t *testing.T)          // en: "untrusted data", "Source priority", "Verification before the final answer"; zh: "不可信数据", "来源冲突时的优先级", "回答前自检"
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/ -run 'TestSearch|TestLedger|TestGrounding'`
+Expected: FAIL, `undefined: Search`.
+
+- [ ] **Step 3: Implement**
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test -race ./engine/ ./internal/agent/`
+Expected: PASS, including `TestSystemPromptIsStable`.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine internal/agent/prompt.go
+git commit -m "feat: add engine search, citation ledger and grounding prompt"
+```
+
+### Task 1.9: `Ask` on a per-answer object; `agent` stops importing `config`
+
+Spec §8: "Per-answer state ... moves off the runner onto an object created for each `Ask`." Spec §10: "`Ask` → `Engine.Ask` ... the model comes from the host's `buildModel(cfg)`". Decision A7.
+
+**Files:**
+- Create: `internal/agent/answer.go`, `internal/agent/answer_test.go`, `internal/agent/tools_events_test.go`
+- Create: `internal/app/model.go` (`buildModel`, `chatBaseURL`, `intentConfig` move here), `internal/app/host.go` (empty in this task except those functions)
+- Create: `engine/enginetest/model.go`, `engine/enginetest/model_test.go`
+- Create: `engine/ask.go`, `engine/ask_test.go`
+- Modify: `internal/agent/runner.go`, `types.go`, `tools.go`, `model.go` and the `agent` tests; `internal/cli/eval.go` if it used `agent.NewCompletion`
+
+**Interfaces:**
+- Produces:
+
+```go
+package agent
+
+type AnswerOptions struct {
+	Model                   language.ChatModel // required
+	Retriever               retrieval.TracedRetriever
+	Classifier              *intent.Classifier
+	Root                    string // "" = no file tools
+	FSDeny                  []string
+	Agent                   string
+	MaxIterations           int
+	TopK                    int
+	ContextCharBudget       int
+	ContextMaxChunkChars    int
+	Timeout                 time.Duration
+	Context                 string // the host's conversation memory; placed before the evidence
+	Lang, ActiveLang        string
+	Sink                    Sink // may be nil
+	OnEvidence              func([]index.Hit)
+	OnTool                  func(name, phase, input string, err error)
+}
+
+type AnswerResult struct {
+	Answer     string
+	Hits       []index.Hit
+	Meta       AnswerMeta
+	ActiveLang string
+	Intent     retrieval.Run
+}
+
+type AnswerRunner interface {
+	Run(ctx context.Context, history []Turn, question string, stream StreamHooks) (AnswerResult, error)
+}
+
+func NewAnswer(opts AnswerOptions) (AnswerRunner, error)
+func CompleteWith(model language.ChatModel) retrieval.CompleteFunc
+```
+
+`Run` is today's `runner.ask` with a fresh citation ledger per call and without session memory (ruling 9): the answer object never opens a session, never extracts facts and never writes a turn. `Context` goes where today's code placed the session block. The TUI-facing declarations in `internal/agent` do not change: `Turn`, `Sink`, `Answerer`, `AnswerMeta`, `MetaAnswerer`, `StreamAnswerer`, `StreamHooks`, `HookedStreamAnswerer`, `NewSink`. The `runner` type and the four `New*` constructors, `NewCompletion` and `buildModel` are removed.
+
+Tool events: `kb_search` emits start and end; each file tool emits start, then end or error. A path that `fsResolve` rejects is `error`.
+
+`engine/enginetest.Model` is the scripted `language.ChatModel` from `contract.md`. It implements every method of `language.ChatModel` and its embedded `runnables.Runnable`; check with `go doc`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+// internal/agent
+func TestAnswersAreIndependent(t *testing.T)          // -race: 32 concurrent Run calls on separate AnswerRunners over one retriever; citation numbers all start at 1
+func TestToolEventsAreReported(t *testing.T)          // kb_search: start, end; read_file on a path outside the root: start, error
+func TestActiveLangIsCarried(t *testing.T)            // ActiveLang "" and an ambiguous question -> the configured language; a clear English question -> "en" in the result
+
+// internal/agent
+func TestContextIsPlacedBeforeTheEvidence(t *testing.T) // the stub model's messages hold Context, then the evidence header
+
+// engine/enginetest
+func TestModelScriptsBySystemPrompt(t *testing.T)
+func TestModelStreamDeltas(t *testing.T)
+func TestModelRecordsCalls(t *testing.T)
+
+// engine
+func TestAskAnswered(t *testing.T)                    // Status answered; [1] in Answer matches Hits[0]
+func TestAskBlankQuestionIsInvalid(t *testing.T)
+func TestAskNilModelIsModelRequired(t *testing.T)
+func TestAskRefusedWithoutEvidence(t *testing.T)       // a zero-chunk index: refused; the model was not called
+func TestAskExtractiveUnderLenient(t *testing.T)       // the model fails: Answer contains "[1]"; Status extractive
+func TestAskHooksRunOnTheCallerGoroutine(t *testing.T) // every hook records goroutine id; all equal the caller's; order: OnStage..., OnEvidence, OnDelta*, OnReset?, OnDelta*
+func TestAskMatchesTheOldRunner(t *testing.T)          // table ported from internal/agent runner_test.go and stream_test.go cases that needed config
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/... ./internal/agent/`
+Expected: FAIL, `undefined: NewAnswer` and `undefined: Ask`.
+
+- [ ] **Step 3: Implement; port the `agent` tests**
+
+Port each `agent` test by replacing how it builds its object: `&runner{cfg: testConfig(), retriever: ret, sink: sink, agent: stub}` becomes `NewAnswer(AnswerOptions{...})` with the same retriever, sink and stub model. Assertions do not change. A test that cannot be expressed without `config.Config` is listed in the commit message.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test -race ./engine/... ./internal/agent/ && grep -rn 'internal/config' internal/agent/*.go`
+Expected: PASS; the grep prints nothing.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine internal/agent internal/app/model.go internal/app/host.go internal/cli/eval.go
+git commit -m "refactor: answer with a per-answer object and an injected model"
+```
+
+### Task 1.10: Settings catalog, profile rules, and the TUI catalog derived from them
+
+Spec §5 "Settings". Spec §8 G8. Spec §10: "The field catalog the TUI's settings screen renders from becomes the same catalog `SettingCatalog` exports."
+
+**Files:**
+- Create: `engine/settings.go`, `engine/settings_test.go`, `engine/testdata/catalog.golden.json`
+- Modify: `engine/query.go` (profile rules), `internal/config/config.go` (`ApplyProfile`, `IndexSignature`), `internal/config/fields.go`
+
+**Interfaces:**
+- Consumes: 1.4 `index.SignatureChanges`.
+- Produces: every declaration in `contract.md` under "Settings", including `ApplyProfileOptions`, the typed form the engine and `config` share.
+
+The rules are today's `config.ApplyProfile`, field for field and in the same order. `ApplyProfile(Settings)` converts with `OptionsFromSettings`, calls `ApplyProfileOptions`, and converts back.
+
+`OptionsFromSettings` returns the `profile` value, the index-affecting keys as `IndexOptions` (`embedder`, `embed_model`, the four ingest keys, `exclude_hidden`) and every other catalog key as the `QueryOptions` field of the same meaning (`max_iterations` → `MaxToolRounds`, `timeout_seconds` → `Timeout`). Unknown keys and invalid values become `Issue`s.
+
+`internal/config`:
+
+- `ApplyProfile` calls `engine.ApplyProfileOptions`, writes the result back, and turns each `PolicyNote` into today's `PolicyNote` with its English sentence from one table keyed by `ForcedReason`.
+- `fieldCatalog` is built by a function from two sources: host-only fields, defined in `config` with today's kind, range, options, label and help (`chat_provider`, `api_key`, `base_url`, `model`, `intent_provider`, `intent_api_key`, `intent_base_url`, `intent_model`, `rerank_base_url`, `rerank_api_key`, `index_file`, `rerank_model_path`, and the seven session-memory fields `session_enabled`, `facts_enabled`, `facts_max_per_category`, `facts_similarity_threshold`, `facts_recent_context_turns`, `compact_after_turns`, `session_memory_top_k`, which stay host-only by ruling 9); and engine-backed fields, whose kind, range, step and options come from `engine.SettingCatalog()` and whose label and help come from a table keyed by field. The order is today's order. For `intent_mode` only, the options are the catalog's without `deep_rag`, because `config.Validate` rejects it for the TUI.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+// engine
+func TestSettingCatalogGolden(t *testing.T)                  // JSON of SettingCatalog() equals testdata/catalog.golden.json
+func TestCatalogHasNoProviderOrSecretField(t *testing.T)     // none of the ten names in contract.md
+func TestResolveSettingsOverlays(t *testing.T)               // defaults + {"top_k": "10"} -> top_k 10 under lite (not forced)
+func TestResolveSettingsIssues(t *testing.T)
+// table: {"nope":"1"} -> unknown_field; {"top_k":"abc"} -> not_an_integer; {"top_k":"0"} -> out_of_range;
+// {"retrieval_method":"fuzzy"} -> not_an_option; {"rerank_enabled":"maybe"} -> not_a_bool;
+// {"chunk_overlap":"4000","chunk_size":"4000"} -> overlap_not_below_chunk_size
+func TestApplyProfileForcesWhatItForcesToday(t *testing.T)    // the matrix: each profile x a settings map per forced field
+func TestApplyProfileOptionsMatchesConfig(t *testing.T)       // engine test importing internal/config: same (Field, Old, New) sequence for the same inputs
+func TestOptionsFromSettingsRoundTrip(t *testing.T)
+
+// internal/config
+func TestApplyProfileNotesKeepTheirSentences(t *testing.T)    // the Reason strings equal today's, field for field
+func TestFieldCatalogGolden(t *testing.T)                     // task 0.5's anchor; must still pass unchanged
+func TestFieldCatalogAgreesWithEngineCatalog(t *testing.T)    // for every engine-backed key: kind, min, max, step, options; intent_mode = catalog minus deep_rag
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/ ./internal/config/ -run 'TestSettingCatalog|TestCatalogHas|TestResolveSettings|TestApplyProfile|TestOptionsFromSettings|TestFieldCatalogAgrees'`
+Expected: FAIL, `undefined: SettingCatalog`.
+
+- [ ] **Step 3: Implement**
+
+Generate `catalog.golden.json` from the table in `contract.md` and check the two agree by eye before committing.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `go test ./engine/ ./internal/config/ ./internal/tui/ ./internal/cli/`
+Expected: PASS, with no change to a test file under `internal/tui` or `internal/cli`.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine internal/config
+git commit -m "feat: export the settings catalog and the profile rules from the engine"
+```
+
+### Task 1.11: `internal/app` becomes a host
+
+Spec §10 table. Exit: "CLI and TUI suites green; contract test green."
+
+**Files:**
+- Modify: `internal/app/app.go`, `internal/app/host.go`, `internal/cli/errors.go` (`ExitCode` maps `*engine.Error{Code: CodeIndexNotFound}` to 3)
+- Create: `internal/app/answerer.go`, `internal/app/answerer_test.go`, `internal/app/session.go`
+- Create: `engine/contract_test.go`
+
+**Interfaces:**
+- Consumes: everything above.
+- Produces:
+
+```go
+// internal/app/host.go
+func (a *App) engineOptions() engine.Options          // CacheDir "" (the bundled lookup still sits in embed until task 3.7), AllowDownload true
+func indexOptions(cfg *config.Config) engine.IndexOptions
+func queryOptions(cfg *config.Config) engine.QueryOptions
+func rerankModelDir(cfg *config.Config) string        // cfg.RerankModelPath, else config.ModelDir(cfg.RerankModel)
+```
+
+```go
+// internal/app/answerer.go
+type answerer struct { /* engine, request template, sink, last meta, active language, memory */ }
+// Implements agent.Answerer, agent.StreamAnswerer, agent.HookedStreamAnswerer, agent.MetaAnswerer.
+```
+
+Every exported `App` method and signature stays. Each is re-implemented on the engine:
+
+| Method | Now |
+|---|---|
+| `Open`, `OpenFresh` | `engine.Open` once per `App`, then the header check and `Status` |
+| `Build`, `BuildWithProgress`, `Reindex*` | `Engine.Index`; the host still records the workspace setting and prints the token-cap note, taken from `Models()[i].MaxTokens` at the first progress callback |
+| `Update` | `Engine.Update` with an empty source tag; the host emits `ProgressDone` |
+| `Ask` | `Engine.Ask`, `PolicyLenient`, `Model: buildModel(cfg)`, `Context` from the session store (ruling 9) |
+| `Search` | `Engine.Search` with the host's model |
+| `NewWindow` | an `answerer` over the same engine with its own `session.Store` |
+| `IndexStale` | `Engine.Status`; `StaleFields` |
+| `Root`, `IndexPath`, `Ready`, `Chunks`, `Sources` | `index.PeekHeader` and `index.ReadPayload` on the host side |
+| `TUI` | `tui.Options.Store` is a `rootStore` (implements `index.Store`; readers answer from `ReadPayload`; mutators return an error); `Runner`, `Sink`, `Refresh`, `NewWindow` are `answerer` values |
+
+`App.Close()` is added; it closes the engine.
+
+`internal/app/session.go` holds what the runner did with memory, with the same order and wording (ruling 9: the host runs it, the engine does not): before the call `sess.AddTurn("user", question)` and the background fact extraction and compaction with the host's chat model; `AskRequest.Context` is `sess.ContextBlock()`; after the call `sess.AddTurn("assistant", answer)` and `sess.Save()`. A cancelled run writes no assistant turn, as today.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+// engine/contract_test.go: the operation contract the CLI and TUI rely on, in the order they perform it
+func TestHostOperationContract(t *testing.T)
+// 1. Open with the lite profile; Index a folder of three files: Files 3, Chunks > 0.
+// 2. Status: ready; Changed and Removed empty.
+// 3. Search with top_k 2: two hits, ranked.
+// 4. Ask with a scripted model that returns a fixed answer: answered; Hits non-empty; ledger order.
+// 5. Change one file and add one; Update with target "": Changed 2.
+// 6. Status with a different chunk_size: stale; StaleFields == ["chunk_size"].
+// 7. Search with different query-time options (top_k 1): one hit; the index is not stale for it.
+// 8. Index again: the stale fields are gone.
+// 9. Close: every operation returns EngineClosed.
+
+// internal/app
+func TestAnswererSatisfiesTheTUIInterfaces(t *testing.T) // assigns to all four interfaces
+func TestAnswererAskStreamHookedDeliversDeltasAndReset(t *testing.T)
+func TestAnswererFeedsTheSink(t *testing.T)              // Sink.Get() equals the ledger order
+func TestAppCloseIsSafeTwice(t *testing.T)
+func TestAskNeverWrites(t *testing.T)                    // engine: after an Ask the index file's bytes and mtime are unchanged
+```
+
+New file `internal/cli/exitcode_test.go`: `TestExitCodeMapsIndexNotFound` — `cli.ExitCode` returns 3 for a `*engine.Error` whose `Code` is `CodeIndexNotFound` (spec §5: "The CLI keeps its exit codes: ... no index → 3").
+
+- [ ] **Step 2: Run to verify they fail**
+
+Run: `go test ./engine/ -run TestHostOperationContract`
+Expected: FAIL (the test file does not build until the engine calls it makes exist; if it builds, it fails on a missing operation).
+
+- [ ] **Step 3: Implement**
+
+Move behaviour, do not rewrite it. Where `app.go` did something the engine now does, delete it there. The stderr notes (`session directory`, `session memory unavailable`, `could not record workspace settings`, the token-cap note) stay in the host with the same wording.
+
+- [ ] **Step 4: Run to verify they pass**
+
+Run: `make fmt vet race test && git diff --stat v0.4.1 -- 'internal/cli/*_test.go' 'internal/tui/*_test.go' 'internal/app/*_test.go'`
+Expected: all green; the `git diff` prints nothing for `internal/cli` and `internal/tui` tests. If an `internal/app` test needs a change to compile, keep its assertions and say so in the commit message.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add internal/app engine/contract_test.go
+git commit -m "refactor: make the app a host of the engine"
+```
+
+### Task 1.12: API golden and CI check
+
+Spec §11: "A CI check diffs the exported API against a golden file. The typed vocabularies and the settings catalog are part of that snapshot."
+
+**Files:**
+- Create: `engine/api_golden_test.go`, `engine/testdata/api.txt`
+- Modify: `.github/workflows/ci.yml`
+
+**Interfaces:**
+- Consumes: 0.2 `apigolden.Dump`.
+
+`engine/testdata/api.txt` has three parts: `apigolden.Dump` of `engine` and of `engine/enginetest`; a `# catalog` part with the JSON of `SettingCatalog()`; a `# vocabularies` part with one `Name: values` line per enumeration.
+
+- [ ] **Step 1: Write the failing test**
+
+```go
+var update = flag.Bool("update", false, "rewrite engine/testdata/api.txt")
+
+func TestAPIGoldenMatches(t *testing.T) // equal to the file; with -update, writes it
+```
+
+- [ ] **Step 2: Run to verify it fails**
+
+Run: `go test ./engine/ -run TestAPIGoldenMatches`
+Expected: FAIL, `open engine/testdata/api.txt: no such file`.
+
+- [ ] **Step 3: Generate and inspect**
+
+Run: `go test ./engine/ -run TestAPIGoldenMatches -update && cat engine/testdata/api.txt`
+Read the whole file once against `contract.md`. A declaration that is not in the contract is a bug in an earlier task: fix it there, then regenerate.
+
+- [ ] **Step 4: Add the CI step and run to verify**
+
+In `ci.yml`, after `Vet`:
+
+```yaml
+      - name: API golden
+        run: go test ./engine/... -run TestAPIGoldenMatches
+```
+
+Run: `go test ./engine/... -run TestAPIGoldenMatches`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```sh
+git add engine/api_golden_test.go engine/testdata/api.txt .github/workflows/ci.yml
+git commit -m "test: snapshot the exported engine API"
+```
+
+### Phase 1 gate
+
+Run the phase gate in `README.md`. Tick these §13 items: unit tests of every operation; `ExcludeHidden`; `SourceTag` round trip; v3 write and read; CLI and TUI suites unchanged. `Status` contract, hygiene, concurrency and the rest stay unticked. Append a phase 1 row to `docs/perf/baselines.md`. Commit as `docs: record phase 1 gate`.

@@ -1047,3 +1047,61 @@ Asked as open questions on 2026-11-25. Answered by the owner on 2026-11-27.
   assumes one corpus language. Language-aware candidate allocation is its own
   spec.
 - `kbcli serve`. Not planned (owner, 2026-11-27).
+
+## 19. Owner's rulings, 2026-11-28
+
+The owner answered the implementation plan's ten questions and seven
+follow-ups on 2026-11-28. Each ruling below overrides the section it names.
+The original text above is left as written; where the two disagree, this
+section wins.
+
+1. **Zero hits is not a failure** (§6). An outcome of `refused` is a
+   successful return with no evidence under both policies. Only real faults
+   return an error code.
+2. **The host never passes an embedder to `Search` or `Ask`** (§5, §7). The
+   embedder a `.kbvec` was built with is recorded in that file's header, and
+   the engine reads it there. The host chooses an embedder only when it
+   calls `Index`, through a new `IndexOptions.Embedder` and
+   `StatusRequest.Embedder` (`""` is the profile's default).
+3. **Knowledge bases with different embedders may share one search or one
+   ask** (§7 "Mismatch is per knowledge base", §13). Each knowledge base is
+   searched with its own recorded embedder; the lists are merged by rank and
+   one rerank decides the order. `INDEX_INCOMPATIBLE` is returned only for a
+   file that cannot be searched at all: a vector width other than 384, or an
+   embedder domain version this kbcli does not know. A recorded embedder
+   that differs from what the host would index with is reported by `Status`
+   as `stale`, with `embedder` or `embed_model` in `StaleFields`. `Update`
+   uses the embedder recorded in the file; `Index` uses the one the host
+   asks for.
+4. **A model deleted by search or ask time is an error** (§5): `MODEL_UNAVAILABLE`. Nothing is downloaded to satisfy a search or an ask.
+5. **kbcli downloads its own models** (§5 `Options`, §9). Models live under
+   `~/.kbcli/model/`: the neural embedder at `model/rembed/<org>--<name>/`,
+   the cross-encoder at `model/<name>/`. The engine is given that directory
+   as `CacheDir`. Downloading is kbcli's own code, with progress. A question
+   never triggers a download: the user picks a profile, kbcli is blocked
+   until the model is there.
+6. **Zero chunks is a success that writes no file** (§3 anti-goal, §7
+   "Empty is not silently empty"). An `Index` that produces zero chunks, for
+   any reason, returns success, writes no `.kbvec`, and leaves an existing
+   one untouched.
+7. **`kbcli ask` and `kbcli reindex` take several `--dir`** (§14, §17
+   answer 4). `AskRequest` carries `KBs`; evidence and file paths are written
+   `<KB.ID>/<Source>` when several knowledge bases are searched, and the file
+   tools resolve that form. Other commands and the TUI keep one directory.
+8. **`kbcli search --json` prints one JSON object**, never a bare list, with
+   one `result` list in global rank order; each hit names its `dir`. The same
+   shape is used for one directory.
+9. **The engine keeps no conversation memory** (§5 `MemoryState`, §6
+   `memory` stage, §10 `NewWindow`). Memory belongs to the host. The engine
+   does embedding, retrieval with its optimizations (including anaphora
+   resolution from the `History` the host passes) and evidence. A host
+   supplies its own memory text through `AskRequest.Context`.
+10. **The TUI status line reads the stage reports** (§14 phase 2). Its tests
+    give a report and check what the TUI shows, including long reports.
+11. **langchain-golang moves to `v0.14.4` first**, as the first commit of
+    phase 0.
+12. **Model management is in this release**, outside the phases of §14:
+    `kbcli status` shows the profile, each model, whether it is downloaded
+    and the download progress (`--json` for an upstream system to render);
+    `kbcli model download` downloads what the profile needs. Commands that
+    need a model that is missing stop with a hint instead of downloading.
