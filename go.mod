@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/ledongthuc/pdf v0.0.0-20260907135840-6c8c28e0e8a0
 	github.com/muesli/termenv v0.16.0
-	github.com/projanvil/langchain-golang v0.14.3
+	github.com/projanvil/langchain-golang v0.14.4
 	github.com/rostamlabs/rembed v0.3.0
 	github.com/spf13/cobra v1.10.2
 	github.com/townsendmerino/aikit v1.78.0
