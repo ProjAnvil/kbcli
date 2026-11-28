@@ -55,7 +55,7 @@ Spec §11: "A CI check diffs the exported API against a golden file. The typed v
 - struct fields: exported ones only; interface methods: exported ones only;
 - sorted by declaration name, then by receiver type for methods;
 - one blank line between declarations; the result passes through `go/format.Source`;
-- a first line `// api of <import path>`, read from the package clause.
+- a first line `// api of <package name>`, read from the package clause (a clause carries only the name, not the import path).
 
 **Steps:**
 

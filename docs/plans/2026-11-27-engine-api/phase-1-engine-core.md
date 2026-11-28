@@ -865,7 +865,7 @@ Spec §11: "A CI check diffs the exported API against a golden file. The typed v
 **Interfaces:**
 - Consumes: 0.2 `apigolden.Dump`.
 
-`engine/testdata/api.txt` has three parts: `apigolden.Dump` of `engine` and of `engine/enginetest`; a `# catalog` part with the JSON of `SettingCatalog()`; a `# vocabularies` part with one `Name: values` line per enumeration.
+`engine/testdata/api.txt` has three parts: `apigolden.Dump` of `engine` and of `engine/enginetest`; a `# catalog` part with the JSON of `SettingCatalog()`; a `# vocabularies` part with one `Name: values` line per enumeration. The test runs inside the `engine` package directory, so it calls `apigolden.Dump(".")` for `engine` and `apigolden.Dump("enginetest")` for `engine/enginetest`.
 
 - [ ] **Step 1: Write the failing test**
 
