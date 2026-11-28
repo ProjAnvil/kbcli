@@ -190,16 +190,28 @@ func Scan(root string, limits Limits) (Report, error) {
 		exclude[d] = true
 	}
 
+	// os.Stat above followed a symlink, but filepath.WalkDir lstats its root, so
+	// a symlink to a directory is reported as a non-directory and the scan sees
+	// nothing under it; the guards would then accept a large directory that was
+	// reached through a symlink. Walk the real directory instead. The report
+	// keeps abs, the path the caller gave, because that is what the command
+	// prints.
+	walkRoot := abs
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err == nil && resolved != abs {
+		walkRoot = resolved
+	}
+
 	r := Report{Root: abs, Extensions: nil}
 	byExt := make(map[string]int)
 	stopped := false
-	err = filepath.WalkDir(abs, func(path string, d fs.DirEntry, walkErrIn error) error {
+	err = filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, walkErrIn error) error {
 		if walkErrIn != nil {
 			// Unreadable subdirectories are common in home directories. Skip
 			// them but keep the scan going.
 			return nil
 		}
-		rel, relErr := filepath.Rel(abs, path)
+		rel, relErr := filepath.Rel(walkRoot, path)
 		if relErr != nil {
 			return nil
 		}
@@ -212,7 +224,7 @@ func Scan(root string, limits Limits) (Report, error) {
 		}
 
 		if d.IsDir() {
-			if path == abs {
+			if path == walkRoot {
 				return nil
 			}
 			name := d.Name()

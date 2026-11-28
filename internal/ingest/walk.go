@@ -71,8 +71,8 @@ func maxPDFPages(opts Options) int {
 // walk lists supported files under root as sorted absolute paths. It always
 // skips dot-prefixed directories, the configured exclusion directories, the
 // vector index file itself, and files larger than MaxFileBytes. A root that is
-// a symbolic link is followed, and the paths returned still start with the root
-// as it was given.
+// a symbolic link is followed; the paths returned, and those named in errors,
+// start with the root as it was given.
 func walk(root string, opts Options) ([]string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -133,7 +133,10 @@ func walk(root string, opts Options) ([]string, error) {
 		}
 		info, err := d.Info()
 		if err != nil {
-			return fmt.Errorf("stat %q: %w", p, err)
+			// The message is formatted here, so the path is moved to the root
+			// the caller gave now; the rewrite after the walk cannot reach it.
+			p = underRoot(walkRoot, absRoot, p)
+			return fmt.Errorf("stat %q: %w", p, errUnderRoot(walkRoot, absRoot, err))
 		}
 		if opts.MaxFileBytes > 0 && info.Size() > opts.MaxFileBytes {
 			return nil
@@ -142,7 +145,7 @@ func walk(root string, opts Options) ([]string, error) {
 		return nil
 	})
 	if walkErr != nil {
-		return nil, fmt.Errorf("walk %q: %w", root, walkErr)
+		return nil, fmt.Errorf("walk %q: %w", root, errUnderRoot(walkRoot, absRoot, walkErr))
 	}
 	// Callers were given absRoot, not the directory on the other side of a
 	// symlink, so every path goes back under absRoot. That keeps the source paths
@@ -150,15 +153,37 @@ func walk(root string, opts Options) ([]string, error) {
 	// instead of a path that climbs out of that root through the symlink.
 	if walkRoot != absRoot {
 		for i, p := range paths {
-			rel, err := filepath.Rel(walkRoot, p)
-			if err != nil {
-				return nil, fmt.Errorf("rel %q from %q: %w", p, walkRoot, err)
-			}
-			paths[i] = filepath.Join(absRoot, rel)
+			paths[i] = underRoot(walkRoot, absRoot, p)
 		}
 	}
 	sort.Strings(paths)
 	return paths, nil
+}
+
+// underRoot returns p, a path under the directory that was walked, as the same
+// path under the root the caller gave. A path that cannot be placed under
+// walked is returned unchanged.
+func underRoot(walked, given, p string) string {
+	if walked == given {
+		return p
+	}
+	rel, err := filepath.Rel(walked, p)
+	if err != nil {
+		return p
+	}
+	return filepath.Join(given, rel)
+}
+
+// errUnderRoot is underRoot for the path an error names. filepath.WalkDir
+// reports the directory it visited, which is the one behind a symlink; a user
+// who passed the symlink should see the symlink in the message. *fs.PathError is
+// the type the walk fails with; any other error is returned as it is.
+func errUnderRoot(walked, given string, err error) error {
+	pathErr, ok := err.(*fs.PathError)
+	if !ok || walked == given {
+		return err
+	}
+	return &fs.PathError{Op: pathErr.Op, Path: underRoot(walked, given, pathErr.Path), Err: pathErr.Err}
 }
 
 // relPath returns path relative to root with slash separators, tolerating
