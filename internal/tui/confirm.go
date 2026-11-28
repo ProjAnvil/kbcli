@@ -176,7 +176,12 @@ func (m *model) onIndexDone(msg indexDoneMsg) tea.Cmd {
 	}
 	m.confirm.chunks = msg.n
 	m.screen = screenChat
-	m.appendChat(m.lang.Tf("confirm.done", msg.n), lineStatus)
+	if msg.n == 0 {
+		// Nothing was embedded, so no vector file was written.
+		m.appendChat(m.lang.T("confirm.nothing_written"), lineStatus)
+	} else {
+		m.appendChat(m.lang.Tf("confirm.done", msg.n), lineStatus)
+	}
 	// Build installed a fresh store and runner; rebind them like a reindex.
 	if m.opts.Refresh != nil {
 		store, runner := m.opts.Refresh()

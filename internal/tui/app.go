@@ -802,12 +802,18 @@ func (m *model) onReindexDone(msg reindexDoneMsg) tea.Cmd {
 		m.appendChat(m.lang.Tf("reindex.failed", msg.err), lineError)
 	} else {
 		m.reindexProgress = IndexProgress{Phase: "done", Chunks: msg.n}
-		m.appendChat(m.lang.Tf("reindex.done", msg.n), lineStatus)
-		// A successful rebuild clears the settings stale banner.
-		m.reindexRequired = false
-		m.reindexChanged = nil
-		m.info.IndexStale = false
-		m.info.StaleFields = nil
+		if msg.n == 0 {
+			// Nothing was written and the old index stays loaded, so the
+			// banner must keep describing it.
+			m.appendChat(m.lang.T("reindex.nothing_written"), lineStatus)
+		} else {
+			m.appendChat(m.lang.Tf("reindex.done", msg.n), lineStatus)
+			// A successful rebuild clears the settings stale banner.
+			m.reindexRequired = false
+			m.reindexChanged = nil
+			m.info.IndexStale = false
+			m.info.StaleFields = nil
+		}
 	}
 	if m.opts.Refresh != nil {
 		store, runner := m.opts.Refresh()
