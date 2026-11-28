@@ -164,6 +164,16 @@ func samePath(a, b string) bool {
 	return a == b
 }
 
+// resolvedPath returns p with every symbolic link resolved, the form
+// filepath.EvalSymlinks gives. A path that cannot be resolved, because it does
+// not exist on this machine for instance, is returned unchanged.
+func resolvedPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
 // Scan walks root with hard bounds. It returns a report even when the walk was
 // truncated, so the caller can refuse to proceed on incomplete information.
 func Scan(root string, limits Limits) (Report, error) {
@@ -270,22 +280,32 @@ func Scan(root string, limits Limits) (Report, error) {
 		return r.Extensions[i].Count > r.Extensions[j].Count
 	})
 	r.Elapsed = time.Since(start)
-	r.assess(limits)
+	r.assess(limits, walkRoot)
 	return r, nil
 }
 
-func (r *Report) assess(limits Limits) {
+// assess sets the risk from what the scan found and from the directory's own
+// protection. resolved is the directory that was walked; it differs from Root
+// when the caller reached the directory through a symlink.
+func (r *Report) assess(limits Limits, resolved string) {
 	home, _ := os.UserHomeDir()
 	protected := protectedRoots(home)
-	clean := filepath.Clean(r.Root)
+	// The directory is checked as it was given and as the filesystem resolved
+	// it, because a protected directory reached through a symlink is still that
+	// directory: the home directory must not become indexable by linking to it.
+	// The report keeps the path as it was given.
+	given, resolved := filepath.Clean(r.Root), filepath.Clean(resolved)
 	for path, reason := range protected {
-		if samePath(clean, path) {
+		// resolved has every symbolic link removed, system ones such as
+		// /var -> /private/var on macOS included, so the protected path is put
+		// in the same form before the two are compared.
+		if samePath(given, path) || samePath(resolved, resolvedPath(path)) {
 			r.Risk = RiskCritical
 			r.Warnings = append(r.Warnings, "protected:"+reason)
 			break
 		}
 	}
-	if r.Risk != RiskCritical && isVolumeRoot(clean) {
+	if r.Risk != RiskCritical && isVolumeRoot(given) {
 		r.Risk = RiskCritical
 		r.Warnings = append(r.Warnings, "protected:volume root")
 	}
