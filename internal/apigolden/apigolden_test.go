@@ -81,16 +81,34 @@ func TestDumpDeclarationRules(t *testing.T) {
 		{
 			name: "generic receivers and embedded fields follow their type name",
 			files: map[string]string{
-				"a.go": "package p\n\nimport \"io\"\n\n// Box holds one value of one type.\ntype Box[T any] struct {\n\tValue T\n}\n\n// Get returns the value.\nfunc (b Box[T]) Get() T { return b.Value }\n\n// Pair holds a key and a value.\ntype Pair[K comparable, V any] struct {\n\tKey K\n\tVal V\n}\n\n// Swap returns the pair the other way round.\nfunc (p Pair[K, V]) Swap() Pair[V, K] {\n\treturn Pair[V, K]{p.Val, p.Key}\n}\n\ntype Base struct{}\n\ntype hidden struct{}\n\n// Wrapper embeds exported and unexported types.\ntype Wrapper struct {\n\tBase\n\tio.Reader\n\tPair[int, string]\n\thidden\n}\n",
+				"a.go": "package p\n\nimport \"io\"\n\n// Box holds one value of one type.\ntype Box[T any] struct {\n\tValue T\n}\n\n// Get returns the value.\nfunc (b Box[T]) Get() T { return b.Value }\n\n// Pair holds a key and a value.\ntype Pair[K comparable, V any] struct {\n\tKey K\n\tVal V\n}\n\n// Swap returns the pair the other way round.\nfunc (p Pair[K, V]) Swap() Pair[V, K] {\n\treturn Pair[V, K]{p.Val, p.Key}\n}\n\ntype Base struct{}\n\ntype hidden struct{}\n\n// Wrapper embeds exported and unexported types, one of them through a pointer.\ntype Wrapper struct {\n\tBase\n\tio.Reader\n\tPair[int, string]\n\thidden\n\t*hidden\n}\n",
 			},
 			want: "// api of p\n\ntype Base struct{}\n\ntype Box[T any] struct {\n\tValue T\n}\n\nfunc (b Box[T]) Get() T\n\ntype Pair[K comparable, V any] struct {\n\tKey K\n\tVal V\n}\n\nfunc (p Pair[K, V]) Swap() Pair[V, K]\n\ntype Wrapper struct {\n\tBase\n\tio.Reader\n\tPair[int, string]\n}\n",
 		},
 		{
-			name: "a const with mixed names goes, a field keeps its exported names",
+			name: "the terms of a type set stay, an unexported embedded type goes",
 			files: map[string]string{
-				"a.go": "package p\n\n// Mixed is declared together with an unexported constant.\nconst Mixed, hidden = 1, 2\n\n// Record has one field with mixed names.\ntype Record struct {\n\tKey, value string\n\tNote string\n}\n",
+				// comparable and error are predeclared, not unexported names of
+				// the package; every caller has them, so they belong to the type.
+				"a.go": "package p\n\nimport \"io\"\n\ntype hidden int\n\n// C compares and carries a key.\ntype C interface{ comparable; Key() string }\n\n// E is an error that can be unwrapped.\ntype E interface{ error; Unwrap() error }\n\n// M embeds io.Reader, admits every int type, and embeds hidden, which is not exported.\ntype M interface{ hidden; io.Reader; ~int }\n\n// N admits every integer or string type.\ntype N interface{ ~int | ~string }\n\n// P says the same with parentheses.\ntype P interface{ (hidden); (int) }\n",
 			},
-			want: "// api of p\n\ntype Record struct {\n\tKey  string\n\tNote string\n}\n",
+			want: "// api of p\n\ntype C interface {\n\tcomparable\n\tKey() string\n}\n\ntype E interface {\n\terror\n\tUnwrap() error\n}\n\ntype M interface {\n\tio.Reader\n\t~int\n}\n\ntype N interface{ ~int | ~string }\n\ntype P interface{ (int) }\n",
+		},
+		{
+			name: "a const or var with mixed names keeps its exported names and values, so does a field",
+			files: map[string]string{
+				"a.go": "package p\n\n// Mixed is declared together with an unexported constant.\nconst Mixed, hidden = 1, 2\n\n// Shared is declared together with an unexported variable.\nvar Shared, private = \"a\", \"b\"\n\n// First heads a block whose first spec mixes names too.\nconst (\n\tFirst, second = 1, 2\n\n\tThird = 3\n)\n\n// Record has one field with mixed names.\ntype Record struct {\n\tKey, value string\n\tNote string\n}\n",
+			},
+			want: "// api of p\n\nconst (\n\tFirst = 1\n\tThird = 3\n)\n\nconst Mixed = 1\n\ntype Record struct {\n\tKey  string\n\tNote string\n}\n\nvar Shared = \"a\"\n",
+		},
+		{
+			name: "a blank is not an unexported name",
+			files: map[string]string{
+				// Kept takes the first of two values and throws the other away.
+				// Nothing can be split off a blank, so the spec is printed as written.
+				"a.go": "package p\n\n// Kept takes the first of two values.\nvar Kept, _ = f()\n\n// dropped is not exported.\nvar _, dropped = f()\n",
+			},
+			want: "// api of p\n\nvar Kept, _ = f()\n",
 		},
 		{
 			name: "a blank line survives only inside a raw string",
@@ -126,6 +144,26 @@ func TestDumpDeclarationRules(t *testing.T) {
 				t.Fatalf("Dump =\n%s\nwant\n%s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestDumpRejectsMixedNamesItCannotSplit checks a mixed declaration the dump
+// cannot cut: a spec that inherits the values of the line above gives no value
+// for each of its names. Dump must then say which declaration it is and return
+// no surface at all, rather than leave an exported name out silently.
+func TestDumpRejectsMixedNamesItCannotSplit(t *testing.T) {
+	dir := writeDir(t, map[string]string{
+		"a.go": "package p\n\n// Block opens with two values.\nconst (\n\tFirst, second = 1, 2\n\n\t// Mixed and hidden take the values of the line above.\n\tMixed, hidden\n)\n",
+	})
+	got, err := Dump(dir)
+	if err == nil {
+		t.Fatalf("Dump returned no error for a spec it cannot split:\n%s", got)
+	}
+	if got != "" {
+		t.Fatalf("Dump returned text along with its error:\n%s", got)
+	}
+	if !strings.Contains(err.Error(), "const Mixed, hidden") {
+		t.Fatalf("error does not name the declaration: %v", err)
 	}
 }
 

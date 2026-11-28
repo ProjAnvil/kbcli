@@ -12,6 +12,7 @@ import (
 	"go/printer"
 	"go/scanner"
 	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,22 +26,24 @@ import (
 // Then come the exported const, var, type and func declarations and the
 // exported methods of exported types, sorted by name and then by receiver
 // type, one blank line apart, in gofmt's layout. Doc comments and bodies are
-// gone, a struct lists only its exported fields and an interface only its
-// exported methods, and a declaration keeps the line breaks of the source but
-// none of its blank lines: the printer leaves a blank line for every two lines
-// of gap in the source, and how long a doc comment was or where an unexported
-// field sat is not part of the API. A struct type inside a value, such as the
-// type of a var's initializer, is left whole, because its fields carry the
-// value.
+// gone. A struct lists only its exported fields. An interface lists its
+// exported methods, the types it embeds under an exported or a predeclared name
+// such as error or comparable, and the terms of its type set, which are part of
+// the type itself. A const or var that names exported and unexported identifiers
+// together is cut down to its exported names, each with its own value. A
+// declaration keeps the line breaks of the source but none of its blank lines:
+// the printer leaves a blank line for every two lines of gap in the source, and
+// how long a doc comment was or where an unexported field sat is not part of
+// the API. A struct type inside a value, such as the type of a var's
+// initializer, is left whole, because its fields carry the value.
 //
-// Three things are not listed: methods promoted from an unexported embedded
-// type, which syntax alone cannot see; a const or var that names exported and
-// unexported identifiers together, which is left out as a whole because its
-// values belong to its names positionally; and a type union in an interface.
+// Not listed are methods promoted from an unexported embedded type, which
+// syntax alone cannot see.
 //
-// Dump returns an error when dir cannot be read, a file does not parse, or the
-// non-test files do not form exactly one package. It never returns a surface
-// it has seen only in part.
+// Dump returns an error when dir cannot be read, a file does not parse, a const
+// or var mixes exported and unexported names without giving a value to each (so
+// that it cannot be cut), or the non-test files do not form exactly one
+// package. It never returns a surface it has seen only in part.
 func Dump(dir string) (string, error) {
 	// Comments are not parsed, so no doc comment and no trailing note can
 	// reach the printer.
@@ -59,7 +62,10 @@ func Dump(dir string) (string, error) {
 
 	var text strings.Builder
 	fmt.Fprintf(&text, "// api of %s\n", files[0].Name.Name)
-	decls := exportedDecls(files)
+	decls, err := exportedDecls(fset, files)
+	if err != nil {
+		return "", err
+	}
 	for _, decl := range decls {
 		var printed bytes.Buffer
 		if err := printer.Fprint(&printed, fset, decl.node); err != nil {
@@ -119,12 +125,24 @@ type declaration struct {
 // dump. sort.Slice does not keep the order of equal keys, so the sort has to be
 // total. Names are unique in a package; the position only settles a duplicate,
 // which Go rejects but the parser accepts, so the text is the same on every run.
-func exportedDecls(files []*ast.File) []declaration {
+// It fails on a const or var that cannot be cut down to what is exported.
+func exportedDecls(fset *token.FileSet, files []*ast.File) ([]declaration, error) {
 	var decls []declaration
 	for _, file := range files {
 		for _, d := range file.Decls {
-			if decl, ok := exportedDecl(d); ok {
-				decls = append(decls, decl)
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if decl, ok := exportedFunc(d); ok {
+					decls = append(decls, decl)
+				}
+			case *ast.GenDecl:
+				decl, ok, err := exportedGenDecl(fset, d)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					decls = append(decls, decl)
+				}
 			}
 		}
 	}
@@ -137,92 +155,138 @@ func exportedDecls(files []*ast.File) []declaration {
 		}
 		return decls[i].pos < decls[j].pos
 	})
-	return decls
+	return decls, nil
 }
 
-// exportedDecl returns d prepared for the dump, or false when d is not part of
+// exportedFunc returns d prepared for the dump, or false when it is not part of
 // the exported surface.
-func exportedDecl(d ast.Decl) (declaration, bool) {
-	switch d := d.(type) {
-	case *ast.FuncDecl:
-		recv := ""
-		if d.Recv != nil {
-			// A method is reachable by name only through an exported type. The
-			// parser also accepts a method with no receiver at all; that is not
-			// one either.
-			var id *ast.Ident
-			if len(d.Recv.List) > 0 {
-				id = typeIdent(d.Recv.List[0].Type)
-			}
-			if id == nil || !ast.IsExported(id.Name) {
-				return declaration{}, false
-			}
-			recv = id.Name
+func exportedFunc(d *ast.FuncDecl) (declaration, bool) {
+	recv := ""
+	if d.Recv != nil {
+		// A method is reachable by name only through an exported type. The
+		// parser also accepts a method with no receiver at all; that is not
+		// one either.
+		var id *ast.Ident
+		if len(d.Recv.List) > 0 {
+			id = typeIdent(d.Recv.List[0].Type)
 		}
-		if !ast.IsExported(d.Name.Name) {
+		if id == nil || !ast.IsExported(id.Name) {
 			return declaration{}, false
 		}
-		d.Body = nil
-		return declaration{node: d, name: d.Name.Name, recv: recv, pos: d.Pos()}, true
-
-	case *ast.GenDecl:
-		// Only const, var and type specs are of the kinds below, so an import
-		// falls out on its own.
-		var kept []ast.Spec
-		first := ""
-		for _, spec := range d.Specs {
-			name := ""
-			switch s := spec.(type) {
-			case *ast.ValueSpec:
-				if allExported(s.Names) {
-					name = s.Names[0].Name
-				}
-			case *ast.TypeSpec:
-				if ast.IsExported(s.Name.Name) {
-					name = s.Name.Name
-					stripUnexported(s.Type)
-				}
-			}
-			if name == "" {
-				continue
-			}
-			if first == "" {
-				first = name
-			}
-			kept = append(kept, spec)
-		}
-		if len(kept) == 0 {
-			return declaration{}, false
-		}
-		d.Specs = kept
-		return declaration{node: d, name: first, pos: d.Pos()}, true
+		recv = id.Name
 	}
-	return declaration{}, false
+	if !ast.IsExported(d.Name.Name) {
+		return declaration{}, false
+	}
+	d.Body = nil
+	return declaration{node: d, name: d.Name.Name, recv: recv, pos: d.Pos()}, true
+}
+
+// exportedGenDecl returns d prepared for the dump, or false when none of its
+// specs is part of the exported surface. Only const, var and type specs are of
+// the kinds below, so an import falls out on its own.
+func exportedGenDecl(fset *token.FileSet, d *ast.GenDecl) (declaration, bool, error) {
+	var kept []ast.Spec
+	first := ""
+	for _, spec := range d.Specs {
+		name := ""
+		switch s := spec.(type) {
+		case *ast.ValueSpec:
+			cut, err := exportedSpec(fset, d.Tok, s)
+			if err != nil {
+				return declaration{}, false, err
+			}
+			if cut != nil {
+				name = cut.Names[0].Name
+				spec = cut
+			}
+		case *ast.TypeSpec:
+			if ast.IsExported(s.Name.Name) {
+				name = s.Name.Name
+				stripUnexported(s.Type)
+			}
+		}
+		if name == "" {
+			continue
+		}
+		if first == "" {
+			first = name
+		}
+		kept = append(kept, spec)
+	}
+	if len(kept) == 0 {
+		return declaration{}, false, nil
+	}
+	d.Specs = kept
+	return declaration{node: d, name: first, pos: d.Pos()}, true, nil
+}
+
+// exportedSpec returns spec reduced to its exported names, each with its own
+// value, or nil when it has none. The blank identifier is neither a name to
+// keep nor one to cut: a spec that mixes it with exported names is printed as
+// written. A spec that mixes exported and unexported names without giving a
+// value to each, for instance one that inherits the values of the line above,
+// cannot be cut. Leaving it out would hide an exported name, so that is an
+// error, and the error names the spec.
+func exportedSpec(fset *token.FileSet, tok token.Token, spec *ast.ValueSpec) (*ast.ValueSpec, error) {
+	exported, unexported := 0, 0
+	for _, name := range spec.Names {
+		switch {
+		case name.Name == "_":
+		case ast.IsExported(name.Name):
+			exported++
+		default:
+			unexported++
+		}
+	}
+	if exported == 0 {
+		return nil, nil
+	}
+	if unexported == 0 {
+		return spec, nil
+	}
+	if len(spec.Values) != len(spec.Names) {
+		names := make([]string, len(spec.Names))
+		for i, name := range spec.Names {
+			names[i] = name.Name
+		}
+		return nil, fmt.Errorf("apigolden: %s: %s %s mixes exported and unexported names and gives no value to each",
+			fset.Position(spec.Pos()), tok, strings.Join(names, ", "))
+	}
+	cut := *spec
+	cut.Names, cut.Values = nil, nil
+	for i, name := range spec.Names {
+		if ast.IsExported(name.Name) {
+			cut.Names = append(cut.Names, name)
+			cut.Values = append(cut.Values, spec.Values[i])
+		}
+	}
+	return &cut, nil
 }
 
 // stripUnexported removes the unexported fields from every struct type and the
-// unexported elements from every interface type in expr, the type of a kept
-// type declaration.
+// unexported methods and embedded types from every interface type in expr, the
+// type of a kept type declaration.
 func stripUnexported(expr ast.Expr) {
 	ast.Inspect(expr, func(n ast.Node) bool {
 		switch t := n.(type) {
 		case *ast.StructType:
-			t.Fields.List = exportedFields(t.Fields.List)
+			t.Fields.List = exportedFields(t.Fields.List, embeddedStructField)
 		case *ast.InterfaceType:
-			t.Methods.List = exportedFields(t.Methods.List)
+			t.Methods.List = exportedFields(t.Methods.List, interfaceElement)
 		}
 		return true
 	})
 }
 
 // exportedFields returns the fields of list that a caller can name. A field is
-// kept for each of its exported names, and an embedded type, which has no
-// name of its own, is kept when its type name is exported.
-func exportedFields(list []*ast.Field) []*ast.Field {
+// kept for each of its exported names. One without names goes by embedded,
+// which decides for an embedded type or for an element of an interface.
+func exportedFields(list []*ast.Field, embedded func(ast.Expr) bool) []*ast.Field {
 	var kept []*ast.Field
 	for _, field := range list {
 		if len(field.Names) == 0 {
-			if id := typeIdent(field.Type); id != nil && ast.IsExported(id.Name) {
+			if embedded(field.Type) {
 				kept = append(kept, field)
 			}
 			continue
@@ -242,9 +306,47 @@ func exportedFields(list []*ast.Field) []*ast.Field {
 	return kept
 }
 
+// embeddedStructField reports whether an embedded struct field is exported. It
+// has no name of its own and is named after its type, under a pointer or a
+// generic instantiation.
+func embeddedStructField(expr ast.Expr) bool {
+	id := typeIdent(expr)
+	return id != nil && ast.IsExported(id.Name)
+}
+
+// interfaceElement reports whether an element of an interface that names no
+// method stays. A term of a type set, such as ~int or a union of terms, is not
+// a name but part of the type itself, and it stays. So does a predeclared name
+// such as error or comparable, which every caller has. An element that embeds
+// another type stays when the name of that type is exported.
+func interfaceElement(expr ast.Expr) bool {
+	id := typeName(expr)
+	return id == nil || ast.IsExported(id.Name) || types.Universe.Lookup(id.Name) != nil
+}
+
+// typeName returns the identifier expr names when expr is a type name, under
+// parentheses, a generic instantiation or a package qualifier. It returns nil
+// when expr is not a type name, for instance for a term such as ~int or a
+// union.
+func typeName(expr ast.Expr) *ast.Ident {
+	switch t := expr.(type) {
+	case *ast.ParenExpr:
+		return typeName(t.X)
+	case *ast.IndexExpr:
+		return typeName(t.X)
+	case *ast.IndexListExpr:
+		return typeName(t.X)
+	case *ast.SelectorExpr:
+		return t.Sel
+	case *ast.Ident:
+		return t
+	}
+	return nil
+}
+
 // typeIdent returns the identifier that names the type at the heart of expr,
 // under a pointer, a generic instantiation or a package qualifier. It returns
-// nil when expr is not of that shape, for instance for a type union.
+// nil when expr is not of that shape.
 func typeIdent(expr ast.Expr) *ast.Ident {
 	for {
 		switch t := expr.(type) {
@@ -262,17 +364,6 @@ func typeIdent(expr ast.Expr) *ast.Ident {
 			return nil
 		}
 	}
-}
-
-// allExported reports whether every name is exported. A const or var is kept
-// as a whole or not at all, because its values belong to its names positionally.
-func allExported(names []*ast.Ident) bool {
-	for _, name := range names {
-		if !ast.IsExported(name.Name) {
-			return false
-		}
-	}
-	return true
 }
 
 // dropBlankLines removes the blank lines from a printed declaration, except
