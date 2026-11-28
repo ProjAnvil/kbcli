@@ -1,0 +1,25 @@
+// api of quiet
+
+var DefaultTier = TierDeep
+
+type Job struct {
+	Name string
+}
+
+func (j *Job) Name() string
+
+func (t Tier) Name() string
+
+func NewJob(root string) *Job
+
+type Store interface {
+	Save(job *Job) error
+	Load(name string) (*Job, error)
+}
+
+type Tier string
+
+const (
+	TierFast Tier = "fast"
+	TierDeep Tier = "deep"
+)
