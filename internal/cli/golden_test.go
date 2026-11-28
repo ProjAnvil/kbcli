@@ -127,18 +127,15 @@ func captureGolden(t *testing.T, args ...string) string {
 }
 
 // goldenConfig returns the configuration every case runs with. Condensing and
-// query translation are switched off so retrieval makes no language model
-// call.
-//
-// The translation switch alone is not what keeps "search" offline: the default
-// lite profile forces query_translation back to "auto" whenever the app and the
-// retriever normalize their configuration. The search case stays offline
-// because its query is English and the corpus is detected as English (two
-// English chunks against one Chinese), which closes the translation gate. A
-// corpus detected as another language would attempt a translation through the
-// model; goldenEnv's dead proxy is what stops that from reaching the network.
+// query translation are switched off, so no case can reach a language model
+// whatever language the corpus is detected as. The dead proxy in goldenEnv is
+// only a secondary guard: it keeps such a call off the network, but a failed
+// translation fails open silently, so the proxy would not reveal that a case
+// had reached a model.
 func goldenConfig() *config.Config {
 	cfg := config.Default()
+	// The lite and pro profiles force query_translation back to "auto", which would let a Chinese-dominant corpus reach a model.
+	cfg.Profile = config.ProfileCustom
 	cfg.QueryTranslation = config.QueryTranslationOff
 	cfg.CondenseEnabled = false
 	return cfg
