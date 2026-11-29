@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/internal/index"
+	"github.com/ProjAnvil/kbcli/internal/ingest"
 	"github.com/ProjAnvil/kbcli/internal/intent"
 	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"gopkg.in/yaml.v3"
@@ -91,9 +91,10 @@ const (
 	ChunkStrategyFixed = "fixed"
 
 	// ChunkerVersion is the SPLITTER_VERSION equivalent for the per-extension
-	// chunker registry. Bump it whenever a Strategy's output changes so every
-	// existing .kbvec built with an older chunker is reported stale.
-	ChunkerVersion = "per-ext-v1"
+	// chunker registry. It is defined in internal/ingest, which owns the
+	// chunkers. The name stays so the rest of kbcli keeps reading it from
+	// here.
+	ChunkerVersion = ingest.ChunkerVersion
 
 	// Retrieval profiles are product tiers: supported combinations of
 	// embedder, query translation and reranker. Tier names describe what a
@@ -369,67 +370,35 @@ func boolValue(v bool) string {
 	return "off"
 }
 
-// IndexSignature is the Porto SPLITTER_VERSION equivalent: a stable, readable
-// encoding of every setting that changes the bytes fed to the embedder. It is
-// stored in the vector file header so a stale index can be detected on load,
-// and so the UI can name the exact fields that drifted.
+// signatureInput maps the index-affecting settings onto index.SignatureInput.
+// ExcludeHidden is off: no config field controls it yet (decision A6).
+func (c *Config) signatureInput() index.SignatureInput {
+	return index.SignatureInput{
+		ChunkSize:     c.ChunkSize,
+		ChunkOverlap:  c.ChunkOverlap,
+		SectionSize:   c.SectionSize,
+		ChunkStrategy: c.ChunkStrategy,
+		Embedder:      c.Embedder,
+		EmbedModel:    c.EmbedModel,
+	}
+}
+
+// IndexSignature is the build signature of the index-affecting settings. It
+// is stored in the vector file header so a stale index can be detected on
+// load, and so the UI can name the exact fields that drifted. The keys and
+// their order are defined by index.Signature.
 func (c *Config) IndexSignature() string {
-	parts := []string{
-		"chunk_size=" + strconv.Itoa(c.ChunkSize),
-		"chunk_overlap=" + strconv.Itoa(c.ChunkOverlap),
-		"section_size=" + strconv.Itoa(c.SectionSize),
-		"chunk_strategy=" + c.ChunkStrategy,
-		"chunker=" + ChunkerVersion,
-		"embedder=" + c.Embedder,
-		"embed_model=" + c.EmbedModel,
-	}
-	// The neural embedding domain changes with prefixes and quantization,
-	// neither of which is a user setting. Record it only for rembed so local
-	// hashing indexes keep their existing signature and are not reported stale.
-	if c.Embedder == ProviderRembed {
-		parts = append(parts, "embed_domain="+embed.RembedDomainVersion)
-	}
-	return strings.Join(parts, "|")
+	return index.Signature(c.signatureInput())
 }
 
 // IndexSignatureChanges compares a stored signature with the current config
 // and returns the field names that drifted. A legacy empty signature reports
 // no changes so old index files stay usable.
 func IndexSignatureChanges(stored string, current *Config) []string {
-	if stored == "" || current == nil || stored == current.IndexSignature() {
+	if current == nil {
 		return nil
 	}
-	old := parseSignature(stored)
-	now := parseSignature(current.IndexSignature())
-	// Report every differing key, including derived keys such as chunker and
-	// embed_domain that have no editable setting. A silent signature change
-	// would otherwise leave the TUI unable to name the reason for a rebuild.
-	keys := make(map[string]struct{}, len(old)+len(now))
-	for k := range old {
-		keys[k] = struct{}{}
-	}
-	for k := range now {
-		keys[k] = struct{}{}
-	}
-	var out []string
-	for k := range keys {
-		if old[k] != now[k] {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func parseSignature(sig string) map[string]string {
-	out := make(map[string]string)
-	for _, part := range strings.Split(sig, "|") {
-		k, v, ok := strings.Cut(part, "=")
-		if ok {
-			out[k] = v
-		}
-	}
-	return out
+	return index.SignatureChanges(stored, current.signatureInput())
 }
 
 // IndexAffectingChanges lists fields whose change invalidates an existing

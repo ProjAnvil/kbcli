@@ -23,6 +23,7 @@ type fakeStore struct {
 	rev     uint64
 	root    string
 	sig     string
+	tag     string
 	err     error
 	calls   int
 	lastK   int
@@ -80,6 +81,8 @@ func (s *fakeStore) Chunks() []index.Chunk {
 func (s *fakeStore) Revision() uint64           { return s.rev }
 func (s *fakeStore) BuildSignature() string     { return s.sig }
 func (s *fakeStore) SetBuildSignature(v string) { s.sig = v }
+func (s *fakeStore) SourceTag() string          { return s.tag }
+func (s *fakeStore) SetSourceTag(v string)      { s.tag = v }
 
 func mkChunk(id, source, body string, ordinal int) index.Chunk {
 	return index.Chunk{

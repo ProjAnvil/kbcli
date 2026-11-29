@@ -2,11 +2,12 @@
 // little-endian layout, written with encoding/binary for the header and a
 // single encoding/gob record for the payload.
 //
-// The header has two accepted versions. Version 1 (LegacyFileVersion) is the
-// original layout and has no build signature. Version 2 (FileVersion) appends
-// one length-prefixed build-signature string after the root. Readers accept
-// both versions; in each case the gob payload immediately follows the last
-// header field.
+// The header has three accepted versions. Version 1 (LegacyFileVersion) is the
+// original layout and has no build signature. Version 2 appends one
+// length-prefixed build-signature string after the root. Version 3
+// (FileVersion) appends one length-prefixed source-tag string after the
+// signature. Readers accept all three; in each case the gob payload
+// immediately follows the last header field.
 //
 //	version 1 (LegacyFileVersion):
 //
@@ -21,12 +22,19 @@
 //	..      len    UTF-8 root bytes
 //	..      ..     one encoding/gob record: diskPayload
 //
-//	version 2 (FileVersion): identical to version 1 plus one field inserted
-//	immediately before the gob payload. The signature's length prefix occupies
-//	the 4 bytes right after the root bytes, shifting the payload start.
+//	version 2: identical to version 1 plus one field inserted immediately
+//	before the gob payload. The signature's length prefix occupies the 4 bytes
+//	right after the root bytes, shifting the payload start.
 //
 //	..      4      uint32 byte length of the build signature string
 //	..      len    UTF-8 build signature bytes
+//	..      ..     one encoding/gob record: diskPayload
+//
+//	version 3 (FileVersion): identical to version 2 plus the source tag, again
+//	inserted immediately before the gob payload.
+//
+//	..      4      uint32 byte length of the source tag string
+//	..      len    UTF-8 source tag bytes
 //	..      ..     one encoding/gob record: diskPayload
 //
 // The embedder version is the retrieval-domain key. It is kept in the header
@@ -51,6 +59,10 @@ const (
 	// maxHeaderString bounds the length-prefixed header strings so a corrupt
 	// length field cannot force a multi-gigabyte allocation during read.
 	maxHeaderString = 1 << 20
+	// signatureFileVersion is the first version that carries a build
+	// signature. FileVersion moves on with every field the format gains; this
+	// one does not, so "has a signature" keeps meaning version 2 or newer.
+	signatureFileVersion = 2
 )
 
 // diskPayload is the one gob record that follows the header. Fields are
@@ -60,18 +72,20 @@ type diskPayload struct {
 	Sources []FileState
 }
 
-// fileHeader is the fixed, length-prefixed prefix of every vector file.
-// BuildSignature is serialized only for version 2 and newer.
-type fileHeader struct {
+// Header is the fixed, length-prefixed prefix of every vector file.
+// BuildSignature is serialized only for version 2 and newer, SourceTag only
+// for version 3 and newer; each reads as "" from a file without the field.
+type Header struct {
 	Version         uint32
 	Dim             uint32
 	EmbedderVersion string
 	Root            string
 	BuildSignature  string
+	SourceTag       string // "" in v1 and v2 files
 }
 
 // writeHeader writes the fixed header to w using little-endian integers.
-func writeHeader(w io.Writer, h fileHeader) error {
+func writeHeader(w io.Writer, h Header) error {
 	if _, err := io.WriteString(w, FileMagic); err != nil {
 		return fmt.Errorf("index: write magic: %w", err)
 	}
@@ -90,9 +104,15 @@ func writeHeader(w io.Writer, h fileHeader) error {
 	// Version 2 and newer append the build signature after the root. Version
 	// 1 files must omit this field so the gob payload follows the root bytes
 	// directly (that is the legacy layout).
-	if h.Version >= FileVersion {
+	if h.Version >= signatureFileVersion {
 		if err := writeLPString(w, h.BuildSignature); err != nil {
 			return fmt.Errorf("index: write build signature: %w", err)
+		}
+	}
+	// Version 3 and newer append the source tag after the signature.
+	if h.Version >= FileVersion {
+		if err := writeLPString(w, h.SourceTag); err != nil {
+			return fmt.Errorf("index: write source tag: %w", err)
 		}
 	}
 	return nil
@@ -100,10 +120,11 @@ func writeHeader(w io.Writer, h fileHeader) error {
 
 // readHeader parses and validates the fixed header. The gob decoder is only
 // created after this succeeds, so structural corruption is reported before
-// any payload memory is allocated. It accepts both the legacy version-1
-// layout (no signature) and the current version-2 layout (with signature).
-func readHeader(r io.Reader) (fileHeader, error) {
-	var h fileHeader
+// any payload memory is allocated. It accepts the legacy version-1 layout (no
+// signature), the version-2 layout (signature, no tag) and the current
+// version-3 layout (signature and tag).
+func readHeader(r io.Reader) (Header, error) {
+	var h Header
 
 	magic := make([]byte, magicLen)
 	if _, err := io.ReadFull(r, magic); err != nil {
@@ -115,8 +136,8 @@ func readHeader(r io.Reader) (fileHeader, error) {
 	if err := binary.Read(r, binary.LittleEndian, &h.Version); err != nil {
 		return h, fmt.Errorf("index: read version (truncated header): %w", err)
 	}
-	if h.Version != LegacyFileVersion && h.Version != FileVersion {
-		return h, fmt.Errorf("index: unsupported file version %d (want %d or %d)", h.Version, LegacyFileVersion, FileVersion)
+	if h.Version != LegacyFileVersion && h.Version != signatureFileVersion && h.Version != FileVersion {
+		return h, fmt.Errorf("index: unsupported file version %d (want %d, %d or %d)", h.Version, LegacyFileVersion, signatureFileVersion, FileVersion)
 	}
 	if err := binary.Read(r, binary.LittleEndian, &h.Dim); err != nil {
 		return h, fmt.Errorf("index: read dim (truncated header): %w", err)
@@ -136,12 +157,20 @@ func readHeader(r io.Reader) (fileHeader, error) {
 	// Only version 2 and newer carry a build signature. For version 1 we must
 	// NOT consume another length-prefixed string: the gob payload begins right
 	// here, and h.BuildSignature stays empty.
-	if h.Version >= FileVersion {
+	if h.Version >= signatureFileVersion {
 		sig, err := readLPString(r)
 		if err != nil {
 			return h, fmt.Errorf("index: read build signature: %w", err)
 		}
 		h.BuildSignature = sig
+	}
+	// Only version 3 and newer carry a source tag; the same rule applies.
+	if h.Version >= FileVersion {
+		tag, err := readLPString(r)
+		if err != nil {
+			return h, fmt.Errorf("index: read source tag: %w", err)
+		}
+		h.SourceTag = tag
 	}
 	return h, nil
 }
@@ -190,7 +219,7 @@ func decodePayload(r io.Reader) (diskPayload, error) {
 }
 
 // writeVectorFile writes the header followed by the single gob record.
-func writeVectorFile(w io.Writer, h fileHeader, p diskPayload) error {
+func writeVectorFile(w io.Writer, h Header, p diskPayload) error {
 	if err := writeHeader(w, h); err != nil {
 		return err
 	}

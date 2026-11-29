@@ -29,6 +29,7 @@ type store struct {
 	root            string
 	embedderVersion string
 	buildSignature  string
+	sourceTag       string
 	revision        uint64
 	emb             embed.Embedder
 }
@@ -84,6 +85,7 @@ func loadStore(path string, emb embed.Embedder) (Store, error) {
 		root:            h.Root,
 		embedderVersion: h.EmbedderVersion,
 		buildSignature:  h.BuildSignature,
+		sourceTag:       h.SourceTag,
 		revision:        1,
 		emb:             emb,
 	}
@@ -177,6 +179,7 @@ func (s *store) Save(path string) error {
 	root := s.root
 	ev := s.embedderVersion
 	sig := s.buildSignature
+	tag := s.sourceTag
 	s.mu.RUnlock()
 
 	// Map iteration is randomized; sort for byte-stable output across saves.
@@ -187,12 +190,13 @@ func (s *store) Save(path string) error {
 		return fmt.Errorf("index: create directory %s: %w", dir, err)
 	}
 
-	h := fileHeader{
+	h := Header{
 		Version:         FileVersion,
 		Dim:             uint32(dim),
 		EmbedderVersion: ev,
 		Root:            root,
 		BuildSignature:  sig,
+		SourceTag:       tag,
 	}
 	payload := diskPayload{Chunks: chunks, Sources: sources}
 
@@ -210,7 +214,7 @@ func (s *store) Save(path string) error {
 
 // writeTemp creates a fresh 0600 file, writes header + payload, syncs and
 // closes it. It fully owns the file lifecycle so Save only handles rename.
-func writeTemp(tmp string, h fileHeader, p diskPayload) error {
+func writeTemp(tmp string, h Header, p diskPayload) error {
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("index: create temp file %s: %w", tmp, err)
@@ -313,8 +317,8 @@ func (s *store) Revision() uint64 {
 	return s.revision
 }
 
-// BuildSignature returns the config.IndexSignature recorded for this index.
-// Legacy version-1 files yield an empty string.
+// BuildSignature returns the build signature (see Signature) recorded for this
+// index. Legacy version-1 files yield an empty string.
 func (s *store) BuildSignature() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -328,6 +332,23 @@ func (s *store) SetBuildSignature(sig string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.buildSignature = sig
+}
+
+// SourceTag returns the host's fingerprint of the folder recorded for this
+// index. Version-1 and version-2 files yield an empty string.
+func (s *store) SourceTag() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sourceTag
+}
+
+// SetSourceTag records the tag written by Save. Like SetBuildSignature it does
+// NOT bump the revision: the tag is build metadata, not a change to the chunk
+// set.
+func (s *store) SetSourceTag(tag string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sourceTag = tag
 }
 
 // cloneChunk returns a defensive deep copy of c, including its metadata map

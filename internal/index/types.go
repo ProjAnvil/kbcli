@@ -7,8 +7,9 @@ const (
 	// FileMagic guards the first bytes of a kbcli vector file.
 	FileMagic = "KBCLI\x00"
 	// FileVersion is the current serialization version. Version 1 has no
-	// build signature; version 2 adds it. Readers accept both.
-	FileVersion = 2
+	// build signature; version 2 adds it; version 3 adds the source tag.
+	// Readers accept all three.
+	FileVersion = 3
 	// LegacyFileVersion is the original header layout without a signature.
 	LegacyFileVersion = 1
 	// DefaultFileName is the vector file created in an indexed directory.
@@ -77,11 +78,16 @@ type Store interface {
 	Chunks() []Chunk
 	// Revision increments whenever the chunk set changes.
 	Revision() uint64
-	// BuildSignature is the config.IndexSignature recorded when the index was
-	// built. Legacy version-1 files return an empty string.
+	// BuildSignature is the build signature (see Signature) recorded when the
+	// index was built. Legacy version-1 files return an empty string.
 	BuildSignature() string
 	// SetBuildSignature records the signature to be written by Save.
 	SetBuildSignature(sig string)
+	// SourceTag is the host's fingerprint of the folder recorded when the
+	// index was built. Version-1 and version-2 files return an empty string.
+	SourceTag() string
+	// SetSourceTag records the tag to be written by Save.
+	SetSourceTag(tag string)
 }
 
 // New creates an empty index rooted at root. Implemented in store.go.

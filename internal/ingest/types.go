@@ -10,6 +10,14 @@ import (
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
+// ChunkerVersion names the output contract of the chunkers in this package:
+// bump it whenever a Strategy's output changes, so every existing index built
+// with an older chunker is reported stale. The value is defined in
+// internal/index, whose build signature seals it into the vector file. This
+// package imports index, so it re-exports that constant instead of holding a
+// second copy.
+const ChunkerVersion = index.ChunkerVersion
+
 // Options controls directory walking and chunk sizes.
 type Options struct {
 	ChunkSize    int

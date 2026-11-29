@@ -515,7 +515,7 @@ func TestStoreConcurrentSearchAndAdd(t *testing.T) {
 // writeRawIndexFile writes a header and gob payload directly, bypassing Save.
 // It lets tests construct legacy (version-1) or unsupported-version files that
 // Save itself would never produce.
-func writeRawIndexFile(t *testing.T, path string, h fileHeader, p diskPayload) {
+func writeRawIndexFile(t *testing.T, path string, h Header, p diskPayload) {
 	t.Helper()
 	f, err := os.Create(path)
 	if err != nil {
@@ -595,7 +595,7 @@ func TestLegacyVersion1FileLoadsWithEmptySignature(t *testing.T) {
 	// Manually write a legacy version-1 header (no build signature) followed
 	// by the gob payload. writeHeader must omit the signature field for v1 so
 	// the payload immediately follows the root bytes.
-	h := fileHeader{
+	h := Header{
 		Version:         LegacyFileVersion,
 		Dim:             uint32(emb.Dim()),
 		EmbedderVersion: emb.Version(),
@@ -640,7 +640,7 @@ func TestLegacyVersion1FileLoadsWithEmptySignature(t *testing.T) {
 func TestPeekBuildSignature(t *testing.T) {
 	emb := newFakeEmbedder(3, "v1", nil)
 
-	t.Run("version 2", func(t *testing.T) {
+	t.Run("current version", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "v2.kbvec")
 		sig := "chunk_size=600|chunk_overlap=0|embedder=local|embed_model="
 		s := New(emb, "/r")
@@ -662,7 +662,7 @@ func TestPeekBuildSignature(t *testing.T) {
 
 	t.Run("version 1 empty", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "v1.kbvec")
-		h := fileHeader{
+		h := Header{
 			Version:         LegacyFileVersion,
 			Dim:             uint32(emb.Dim()),
 			EmbedderVersion: emb.Version(),
@@ -783,14 +783,15 @@ func TestRevisionIncrements(t *testing.T) {
 }
 
 func TestUnsupportedFileVersion(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "v3.kbvec")
+	path := filepath.Join(t.TempDir(), "future.kbvec")
 	emb := newFakeEmbedder(3, "v1", nil)
 
-	// A future, unsupported version. writeHeader emits the signature field for
-	// any version >= 2, but readHeader must reject version 3 before decoding
-	// anything, with a clear error.
-	h := fileHeader{
-		Version:         3,
+	// A future, unsupported version, one past whatever the current one is.
+	// writeHeader emits the signature field for any version >= 2 and the
+	// source tag for any >= 3, but readHeader must reject the version before
+	// decoding anything, with a clear error.
+	h := Header{
+		Version:         FileVersion + 1,
 		Dim:             uint32(emb.Dim()),
 		EmbedderVersion: emb.Version(),
 		Root:            "/r",
@@ -800,9 +801,9 @@ func TestUnsupportedFileVersion(t *testing.T) {
 	writeRawIndexFile(t, path, h, p)
 
 	if _, err := Load(path, emb); err == nil || !strings.Contains(err.Error(), "version") {
-		t.Fatalf("Load of version-3 file: want a version error, got %v", err)
+		t.Fatalf("Load of a future-version file: want a version error, got %v", err)
 	}
 	if _, err := PeekBuildSignature(path); err == nil || !strings.Contains(err.Error(), "version") {
-		t.Fatalf("PeekBuildSignature of version-3 file: want a version error, got %v", err)
+		t.Fatalf("PeekBuildSignature of a future-version file: want a version error, got %v", err)
 	}
 }
