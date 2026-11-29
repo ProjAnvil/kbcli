@@ -341,7 +341,7 @@ git commit -m "feat: add kbcli status and kbcli model download"
 - Modify: `README.md`, `README.zh-CN.md`
 - Test: `internal/app/readme_models_test.go` (new file)
 
-Both READMEs get a "Models" section in the first half of the document, after the quick start: where models live (`~/.kbcli/model/`), what `kbcli status` shows (with the four states and `--json`), how `kbcli model download` works, and that no command downloads a model because a question was asked. Every sentence that says a model is downloaded on first use is rewritten to name `kbcli model download`. In "The tree cross-compiles" keep the README's own three targets; do not rewrite the rest. Add one sentence to the dependencies notes: the model downloader follows the file layout of rembed's hub package (Apache-2.0).
+Both READMEs get a "Models" section in the first half of the document, after the quick start: where models live (`~/.kbcli/model/`), what `kbcli status` shows (with the four states and `--json`), how `kbcli model download` works, and that no command downloads a model because a question was asked. Every sentence that says a model is downloaded on first use is rewritten to name `kbcli model download`. So is the sentence at `README.md:117` and `README.zh-CN.md:117` that says kbcli auto-detects a bundled rembed cache and "points `REMBED_CACHE` at it": kbcli no longer writes that variable; it passes the bundled directory to the loader explicitly (Task 1.3). In "The tree cross-compiles" keep the README's own three targets; do not rewrite the rest. Add one sentence to the dependencies notes: the model downloader follows the file layout of rembed's hub package (Apache-2.0).
 
 - [ ] **Step 1: Write the failing test**
 

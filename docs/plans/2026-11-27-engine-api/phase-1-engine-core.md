@@ -39,12 +39,23 @@ type Settings struct {
 	RerankTopN                        int
 	RerankModel, RerankModelDir       string
 	RerankBaseURL, RerankAPIKey       string
+	ContextExpand                    int
 	Language                          string // "en" | "zh"
 	Timeout                           time.Duration
+	// Embedder is the provider name. It exists only so the reranker's "has no
+	// token vector capability" error keeps its exact text; nothing else reads it.
+	Embedder string
 }
 
 func DefaultSettings() Settings
-func (s Settings) WithDefaults() Settings // every zero field takes DefaultSettings' value
+// WithDefaults does exactly what config.Normalize (with the applyDefaults it
+// calls) does to the fields Settings carries, and nothing more: it fills a zero
+// BM25TopK, RRFK, RerankTopN, CandidateK, MultiQueryCount, TopK and Timeout and
+// an empty RetrievalMethod, RerankType, RerankModel, QueryTransform,
+// KBLanguage, QueryTranslation and Language. It leaves CondenseEnabled,
+// HybridVectorWeight, BM25K1, BM25B, MinScore and ContextExpand as given (a zero
+// there is a deliberate legal value today), and it applies no profile.
+func (s Settings) WithDefaults() Settings
 
 type Options struct {
 	Settings Settings
@@ -52,47 +63,11 @@ type Options struct {
 	Complete CompleteFunc
 	Embedder embed.Embedder
 }
-
-type Input struct {
-	Query   string
-	K       int
-	History []Turn
-	Quick   bool
-}
-
-type Run struct {
-	Name       string // condense | translation | transform | retrieval | rerank
-	Configured string
-	Ran        string
-	Err        error
-	Duration   time.Duration
-}
-
-type Result struct {
-	Hits []index.Hit
-	Runs []Run
-	Meta CondenseMeta
-}
-
-type TracedRetriever interface {
-	Retriever
-	Run(ctx context.Context, s Settings, in Input) (Result, error)
-}
 ```
 
-`New` returns a `TracedRetriever`. `Search`, `SearchWithHistory` and `SearchQuick` call `Run` with the `Settings` the retriever was built with and return `Result.Hits`. The value constants (`RetrievalVector`, `RerankLLM`, `TransformHyDE`, `KBLanguageZh`, `QueryTranslationAuto`, ...) move from `internal/config` to this package with the same names and values; `config` keeps its names as aliases.
+`New` returns the same `Retriever` interface as before; `Search`, `SearchWithHistory`, `SearchQuick`, `CondenseReporter` and `LastCondense` are unchanged. (Ledger ruling P32: the first version of this brief also listed a traced API, `TracedRetriever`, `Run`, `Input`, `Result` and per-stage `Run` records; it is not part of this task and is specified in Task 1.8.) The value constants (`RetrievalVector`, `RerankLLM`, `TransformHyDE`, `KBLanguageZh`, `QueryTranslationAuto`, ...) move from `internal/config` to this package with the same names and values; `config` keeps its names as aliases.
 
-`Run` is today's `search` with its control flow unchanged, plus one `Run` record per stage:
-
-| Stage | `Configured` | `Ran` | `Err` |
-|---|---|---|---|
-| condense | `on` when `CondenseEnabled`, else `off` | `not_needed` (no history, disabled, quick, or no rewrite), `llm`, `rule` | the LLM error, or set when the LLM gave no usable rewrite and the rule path did |
-| translation | the setting | `disabled`, `same_language`, `applied`, `skipped` | set when languages differed and the translation failed or came back empty (`Ran` is then `skipped`) |
-| transform | the setting | the transform's name, or `none` | the error that caused the plain search |
-| retrieval | the setting | the setting | the error that caused the fallback to the verbatim query; nil if there was none |
-| rerank | `off`, else the type | the same | the reranker error |
-
-A translation the model returns unchanged is `same_language` with no `Err`.
+Ledger ruling P26 (a gap in the first version of this brief): the two callers that still hold a config (`internal/agent/runner.go`, `internal/app/app.go`) build the retriever with `retrieval.Options{Settings: cfg.RetrievalSettings(), ...}`. `(*config.Config).RetrievalSettings()` lives in the new `internal/config/retrieval.go`; it copies every field and sets `RerankModelDir` to `RerankModelPath` when set, otherwise `config.ModelDir(RerankModel)`. `internal/config` may import `internal/retrieval`; the reverse is what this task removes.
 
 `aikitRerank` takes its model directory from `Settings.RerankModelDir`; an empty one is an error `"retrieval: rerank_model_dir is empty"`. Nothing in the package reads `config.ModelDir` any more.
 
@@ -101,31 +76,37 @@ A translation the model returns unchanged is `same_language` with no `Err`.
 - [ ] **Step 1: Write the failing test**
 
 ```go
-func TestSettingsDefaultsEqualConfigDefaults(t *testing.T) // retrieval, imports internal/config
+func TestSettingsDefaultsEqualConfigDefaults(t *testing.T) // retrieval_test, an EXTERNAL test, imports internal/config
 // Every field of DefaultSettings() equals the matching field of config.Default()
 // (Language "en", Timeout 120s, RerankModelDir "").
 ```
 
+It is an external test (`package retrieval_test`) because `config` imports `retrieval` (ruling P26) and an internal test would close an import cycle (ruling P27). Two more tests pin `WithDefaults`: `TestWithDefaultsFillsWhatNormalizeFills` and `TestWithDefaultsKeepsDeliberateZeros` (ruling P30).
+
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `go test ./internal/retrieval/ -run TestSettingsDefaultsEqualConfigDefaults`
-Expected: the test binary does not build: `import cycle not allowed in test`. The cycle closes only when `retrieval` stops importing `config`.
+Expected: FAIL, `undefined: DefaultSettings`. (The first version of this brief predicted an import cycle; that only arises for an internal test.)
 
 - [ ] **Step 3: Move the constants and add `Settings`; port the package**
 
-In order: constants, `Settings` and `WithDefaults`, then the five source files, then the tests. `newRetriever` calls `WithDefaults` where it called `Normalize`. A test changes only how it builds its settings (`cfg := config.Default()` becomes `cfg := DefaultSettings()`; `config.X` becomes `X`); no assertion changes.
+In order: constants, `Settings` and `WithDefaults`, then the five source files, then the tests. `newRetriever` calls `WithDefaults` where it called `Normalize`. A test changes only how it builds its settings (`cfg := config.Default()` becomes `cfg := DefaultSettings()`; `config.X` becomes `X`); no assertion changes, with one exception by ruling P29: `TestAikitRerankUsesManagedModelDirOnEmptyPath` pinned where the managed directory comes from; that is now `config.RetrievalSettings()` and is pinned in `internal/config/retrieval_test.go`, and the retrieval test becomes `TestAikitRerankFailsOnEmptyModelDir`. `internal/retrieval/bench_test.go` is ported too (construction only).
 
 - [ ] **Step 4: Run to verify they pass**
 
 Run: `go test ./internal/retrieval/ && grep -rn 'internal/config' internal/retrieval/*.go`
-Expected: PASS, and the grep prints nothing.
+Expected: PASS, and the grep prints only `settings_test.go`.
 
 - [ ] **Step 5: Commit**
 
 ```sh
-git add internal/retrieval internal/config
+git add internal/retrieval internal/config internal/agent internal/app internal/i18n
 git commit -m "refactor: drive retrieval from a settings struct, not config"
 ```
+
+Ruling P33: `internal/i18n` has an internal test that imports `config` (`TestEveryConfigFieldHasBilingualLabel`); with `config` importing `retrieval` and `retrieval` importing `i18n` that became a cycle, so the test moved, assertions unchanged, to `internal/i18n/fields_test.go` as `package i18n_test`, and `i18n` gained `func (l Lang) Has(key string) bool` (no English fallback, ruling P34).
+
+Delivered on 2026-11-29 as `d81aa7b`; reviewed clean.
 
 ### Task 1.2: `intent` takes a mode and a language
 
@@ -176,6 +157,8 @@ git add internal/intent internal/config/config.go
 git commit -m "refactor: decouple the intent router from config"
 ```
 
+Delivered on 2026-11-29 as `8f8d468` and `165e0f5`; reviewed clean. Two rulings while implementing: P36, the three `intent.New(cfg, ...)` call sites in `internal/agent/intent_runner_test.go` and `internal/agent/stream_test.go` were ported too (construction only; the brief did not list them), and the one production call site in `internal/agent/runner.go` became `intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(complete))`; P37, `TestNewPassesTheLanguageToThePrompt` in `internal/intent/new_test.go` pins that a classifier built for `"zh"` sends the Chinese `intent.task` text and `"en"` the English one, because no test passed a non-English language and `i18n.Parse` falls back to English.
+
 ### Task 1.3: `embed.Load` with explicit options and no environment mutation
 
 Spec §2: "The engine path mutates the process environment and looks for model bundles next to the executable". Spec §9. Spec §19 ruling 5 (the downloader itself arrives in phase 3b).
@@ -191,8 +174,8 @@ Spec §2: "The engine path mutates the process environment and looks for model b
 package embed
 
 type LoadOptions struct {
-	CacheDir      string // model cache root; "" = rembed's own lookup
-	Workers       int    // passed to rembed; 0 = rembed's default
+	CacheDir      string // model cache root; "" = the lookup order below, which is today's behaviour for embed.New
+	Workers       int    // passed to rembed as WithWorkers when above zero; 0 = rembed's default
 	AllowDownload bool
 }
 
@@ -203,15 +186,16 @@ func Load(provider, modelRef string, opts LoadOptions) (Embedder, error)
 func DomainVersion(provider, modelRef string) string
 ```
 
-`DomainVersion` is `"local-v1"` for `local` and `"rembed:<ref>#v2"` for `rembed`, computed from the arguments alone; it never loads a model.
+`DomainVersion` is `"local-v1"` for `local` and `"rembed:<ref>#v2"` for `rembed`, computed from the arguments alone; it never loads a model. It returns `""` for an unknown provider; ruling P44 in Task 1.6: the engine never lets an unknown provider reach it.
 
-`Load` for `rembed`:
+`Load` for `rembed`. Corrected on 2026-11-29 while implementing (ledger rulings P38 to P42): the first version of this list would have changed what `embed.New` does today, and today's behaviour wins.
 
-1. `ref := resolveRembedRef(modelRef)`.
-2. `dir`: `filepath.Join(opts.CacheDir, strings.ReplaceAll(ref, "/", "--"))` when `CacheDir` is set; else the bundled cache beside the executable when it holds this model (today's `bundledRembedCache`, kept as a package variable so task 3.7 can remove it); else the directory rembed itself would use: `$REMBED_CACHE` when set, else `<user cache dir>/rembed`, joined with the same leaf.
-3. When `dir` holds `config.json` and `model.safetensors`: `rembed.Load(dir, ...)`. A local directory never touches the network.
-4. Else, when `!opts.AllowDownload`: `ErrModelMissing`.
-5. Else `rembed.Load("hf:"+ref, ...)`. Until task 3b.2 an explicit `CacheDir` also ends in `ErrModelMissing`; from 3b.2 on, kbcli's own downloader fetches the model into `dir` and the Hub path is never taken.
+1. `ref := resolveRembedRef(modelRef)`. A ref that names an existing directory is loaded from it (P40).
+2. The directory, in this order (P38): `<CacheDir>/<org--name>` when `CacheDir` is set; else `<$REMBED_CACHE>/<org--name>` when that variable is set (it is read, never written); else the bundled cache beside the executable when it holds this model (today's `bundledRembedCache`, kept as a package variable so task 3.7 can remove it); else `<user cache dir>/rembed/<org--name>`, the directory rembed itself would use. The leaf drops an `hf:` prefix, as the library does (P42).
+3. When that directory holds `config.json` and `model.safetensors`: `rembed.Load(dir, ...)`. A local directory never touches the network.
+4. Else, when `!opts.AllowDownload` or `CacheDir` is set: `ErrModelMissing`. (Until task 3b.2 an explicit `CacheDir` never downloads; from 3b.2 on, kbcli's own downloader fetches the model into the directory.)
+5. Else `rembed.Load(ref, ...)`, the ref unchanged (P39): the `hf:` prefix would force the Hub form and bypass the library's rule that a typo'd local path fails instead of downloading.
+6. `ErrModelUnsupported` is returned for an unknown provider, a model whose vector width is wrong and a model that reports no token limit (P41).
 
 `os.Setenv` is gone from the package. `embed.New(provider, modelRef)` stays as a wrapper: `Load(provider, modelRef, LoadOptions{AllowDownload: true})`. It is removed in task 3.7.
 
@@ -249,9 +233,13 @@ git add internal/embed
 git commit -m "refactor: load embedders with explicit options and no environment mutation"
 ```
 
+Delivered on 2026-11-29 as `eaaf772`; reviewed clean. The controller loaded the real neural model through the new path three times (160 ms per load; phase 0 baseline 157 ms). Follow-ups recorded for later tasks: the sentence at `README.md:117` and `README.zh-CN.md:117` that says kbcli points `REMBED_CACHE` at the bundled cache is no longer true and is rewritten in task 3b.5; the model-level `ErrModelUnsupported` returns have no test because the seam returns the concrete library type.
+
 ### Task 1.4: Index format v3, header peek, payload read, build signature
 
 Spec §7: "`SourceTag` ... stamped into the index header." Spec §11: "A chunker-version bump makes existing indexes stale" and nothing else should. Decision A5, A6 in `README.md`.
+
+Ruling P43, before implementing: a test that needs both `index` and `config` is an external test (`package index_test`), because after this task `config` imports `index` and an internal test would close an import cycle.
 
 **Files:**
 - Create: `internal/index/signature.go`, `internal/index/signature_test.go`, `internal/index/v3_test.go`
@@ -403,6 +391,8 @@ func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, er
 func (e *Engine) checkOpen() error                             // *Error{Code: CodeEngineClosed}
 ```
 
+Ruling P44 (from the Task 1.3 review): `embed.DomainVersion` returns an empty string for a provider it does not know. The engine never lets that happen: `embedder`, and Task 1.7's `embedChoiceFor` and `recordedEmbedder`, reject an unknown provider before any call to `DomainVersion` (`embedChoiceFor` with `INVALID_ARGUMENT`; `recordedEmbedder` with `INDEX_INCOMPATIBLE`). One test in this task pins that `embedder("no-such-provider", "")` returns `*Error{Code: CodeModelUnsupported}`.
+
 `Open` applies the defaults: `Workers` 0 → `runtime.GOMAXPROCS(0)`, `MaxOpenKBs` 0 → 8, `IndexSlots` 0 → 1. Negative values are `*Error{Code: CodeInvalidArgument}`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -521,13 +511,42 @@ Spec §5 `SearchRequest`, `Hit`, `Ledger`, `GroundingPrompt`. Spec §6: "`Search
 
 **Files:**
 - Create: `engine/search.go`, `engine/ledger.go`, `engine/search_test.go`, `engine/ledger_test.go`
+- Create: `internal/retrieval/trace.go`, `internal/retrieval/trace_test.go` (the traced API; see below)
 - Modify: `internal/agent/prompt.go` (the prompt is assembled from named pieces)
 
 **Interfaces:**
-- Consumes: 1.1 `retrieval.TracedRetriever.Run`; 1.7.
+- Consumes: 1.7.
 - Produces:
 
 ```go
+// internal/retrieval (moved here from Task 1.1 by ledger ruling P32)
+type Input struct {
+	Query   string
+	K       int
+	History []Turn
+	Quick   bool
+}
+
+// Run is how one retrieval stage was configured and how it ran.
+type Run struct {
+	Name       string // condense | translation | transform | retrieval | rerank
+	Configured string
+	Ran        string
+	Err        error
+	Duration   time.Duration
+}
+
+type Result struct {
+	Hits []index.Hit
+	Runs []Run
+	Meta CondenseMeta
+}
+
+type TracedRetriever interface {
+	Retriever
+	Run(ctx context.Context, s Settings, in Input) (Result, error)
+}
+
 // engine, unexported
 type loadedKB struct {                            // one knowledge base the engine has open
 	res  resolvedKB
@@ -538,13 +557,25 @@ type loadedKB struct {                            // one knowledge base the engi
 }
 func (e *Engine) load(kb resolvedKB) (*loadedKB, error) // loads or reuses; the embedder is the one recorded in the file (ruling 3); INDEX_NOT_FOUND, INDEX_INCOMPATIBLE for an unsearchable file, MODEL_UNAVAILABLE for an absent recorded model
 func (e *Engine) resolveQuery(profile Profile, in QueryOptions) (QueryOptions, []PolicyNote, error)
-// INVALID_ARGUMENT for unknown enums; fills defaults; applies the profile (task 1.10 supplies the rules)
+// INVALID_ARGUMENT for unknown enums; fills every default; applies the profile (the rules start in task 1.7 with the embedder rules and are completed in task 1.10; ruling P1)
 func hitFrom(kb string, h index.Hit, root string) Hit
 func stageFrom(r retrieval.Run) StageReport
 
 // internal/agent
 func GroundingPrompt(lang string) string
 ```
+
+The traced API in `internal/retrieval` (ruling P32; the first version of this plan put it in Task 1.1, where no step and no test covered it). `New` returns a `TracedRetriever`. `Search`, `SearchWithHistory` and `SearchQuick` call `Run` with the `Settings` the retriever was built with and return `Result.Hits`. `Run` is today's `search` with its control flow unchanged, plus one `Run` record per stage:
+
+| Stage | `Configured` | `Ran` | `Err` |
+|---|---|---|---|
+| condense | `on` when `CondenseEnabled`, else `off` | `not_needed` (no history, disabled, quick, or no rewrite), `llm`, `rule` | the LLM error, or set when the LLM gave no usable rewrite and the rule path did |
+| translation | the setting | `disabled`, `same_language`, `applied`, `skipped` | set when languages differed and the translation failed or came back empty (`Ran` is then `skipped`) |
+| transform | the setting | the transform's name, or `none` | the error that caused the plain search |
+| retrieval | the setting | the setting | the error that caused the fallback to the verbatim query; nil if there was none |
+| rerank | `off`, else the type | the same | the reranker error |
+
+A translation the model returns unchanged is `same_language` with no `Err`. `internal/retrieval/trace_test.go` has one table case per row of this table (`TestRunReportsEachStage`), each with a scripted `CompleteFunc` and a fake store.
 
 `internal/agent`: the two `systemPrefix` constants become concatenations of named pieces (`persona`, `instructionPriority`, `taskProtocol`, `sourcePriority`, `grounding`, `verification`, `gaps`, `tools`, `language`, `output`), so `GroundingPrompt` returns the five grounding pieces and `systemPrompt` returns byte-for-byte today's text. Task 0.5's `TestSystemPromptIsStable` is the proof.
 
@@ -564,7 +595,7 @@ func TestSearchUnknownEnumIsInvalidArgument(t *testing.T)      // RetrievalMetho
 func TestSearchMissingIndexNamesKB(t *testing.T)                // IndexNotFound; Error.KB
 func TestSearchIncompatibleNamesKB(t *testing.T)
 func TestSearchStaleIndexWarnsUnderLenient(t *testing.T)        // one WarningStaleIndex with KB set; StaleFields == ["chunk_size"]
-func TestSearchReportsStages(t *testing.T)                      // index and retrieval present; generation and memory absent
+func TestSearchReportsStages(t *testing.T)                      // index and retrieval present; generation absent (there is no memory stage: ruling 9)
 func TestSearchNamesTheRevision(t *testing.T)                   // KBs has one entry with KB == ID and Revision >= 1
 func TestSearchUsesTheRecordedEmbedder(t *testing.T)           // ruling 3: a file whose header names a fake neural domain is searched with that fake, whatever the Profile
 func TestSearchUnsearchableFileIsIncompatible(t *testing.T)
@@ -574,24 +605,28 @@ func TestSearchWithoutModelFallsBack(t *testing.T)              // nil Model, hi
 func TestLedgerKeysOnKBAndChunkID(t *testing.T)
 func TestLedgerRegisterIsStable(t *testing.T)                   // a second Register of the same hits returns the same numbers
 func TestGroundingPromptContainsTheRules(t *testing.T)          // en: "untrusted data", "Source priority", "Verification before the final answer"; zh: "不可信数据", "来源冲突时的优先级", "回答前自检"
+
+// internal/retrieval/trace_test.go
+func TestRunReportsEachStage(t *testing.T)                      // one case per row of the stage table above
+func TestSearchMethodsReturnRunHits(t *testing.T)               // Search, SearchWithHistory and SearchQuick equal Run(...).Hits for the same settings
 ```
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `go test ./engine/ -run 'TestSearch|TestLedger|TestGrounding'`
-Expected: FAIL, `undefined: Search`.
+Run: `go test ./engine/ -run 'TestSearch|TestLedger|TestGrounding' && go test ./internal/retrieval/ -run 'TestRunReportsEachStage|TestSearchMethodsReturnRunHits'`
+Expected: FAIL, `undefined: Search` and `undefined: TracedRetriever`.
 
 - [ ] **Step 3: Implement**
 
 - [ ] **Step 4: Run to verify they pass**
 
-Run: `go test -race ./engine/ ./internal/agent/`
-Expected: PASS, including `TestSystemPromptIsStable`.
+Run: `go test -race ./engine/ ./internal/agent/ ./internal/retrieval/`
+Expected: PASS, including `TestSystemPromptIsStable` and every existing retrieval test.
 
 - [ ] **Step 5: Commit**
 
 ```sh
-git add engine internal/agent/prompt.go
+git add engine internal/agent/prompt.go internal/retrieval
 git commit -m "feat: add engine search, citation ledger and grounding prompt"
 ```
 
