@@ -476,7 +476,9 @@ func TestIndexZeroChunksWritesNoFile(t *testing.T)              // Chunks 0, nil
 func TestIndexFolderWithoutSupportedFilesSucceeds(t *testing.T) // Chunks 0, nil error, no file
 func TestIndexSourceTagRoundTrip(t *testing.T)                  // Index "v1" -> Status.Index.SourceTag "v1"; Update "v2" -> "v2"; PeekHeader agrees
 func TestExcludeHiddenIndexesSameAsWithout(t *testing.T)
-// A: a.md, .DS_Store, notes.md, .git/x.md, .hidden/b.md. B: a.md, notes.md.
+// A: a.md, .DS_Store, notes.md, .git/x.md, .hidden/b.md, .draft.md. B: a.md, notes.md.
+// (Ledger ruling P65: the hidden .draft.md is what separates "hidden entries skipped" from
+// "the option ignored"; without it the case passes either way.)
 // Index A with ExcludeHidden on and B off: equal Files and Chunks; a.md and notes.md have equal chunk IDs and equal SHA256.
 func TestExcludeHiddenOffByDefault(t *testing.T)                  // a hidden .md file is indexed when the option is off (today's behaviour)
 func TestIndexResolvesSymlinkedRoot(t *testing.T)                 // IndexPath is under the real path; counts equal the real path's
@@ -512,9 +514,20 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```sh
-git add engine internal/ingest
+git add engine internal/ingest internal/index/signature.go internal/index/signature_test.go
 git commit -m "feat: add engine index, update and status"
 ```
+
+Resolved on 2026-11-29 and 2026-11-30 while implementing (ledger rulings P59 to P70):
+
+- `IndexOptions` carries `Profile` (P59), so `indexOptionsFor(in IndexOptions)` takes no separate profile.
+- `internal/index` gains `ParseSignature(stored string) (SignatureInput, bool)` (P60), because `Update` chunks with the ingest options recorded in the file; the `git add` line is widened for it.
+- The knowledge-base cache is a plain map from the resolved `IndexPath` to the live index with one writer mutex per knowledge base; the LRU bound, the revision swap and the off-to-the-side build belong to Tasks 3.5 and 3.6 (P61).
+- The pro profile's default model ref is `embed.DefaultRembedRef`; the signature records `EmbedModel` exactly as the host gave it, and the ref is resolved only to load and to compare domains (P63).
+- `type Lang` with `LangEn` and `LangZh` is declared in `query.go` (P64).
+- A zero `ChunkSize`, `ChunkOverlap`, `SectionSize` or `ChunkStrategy` in a non-nil `IngestOptions` reads as the default (P69, with its cost recorded in the ledger); no profile note for an empty `Embedder` (P70).
+- An `Update` whose `sourceTag` differs from the recorded one rewrites the file even with no file changed; with the same tag and no changed file it keeps today's behaviour until Task 3.3.
+- From the review: a cancel in the `saving` callback is honoured and writes nothing; a target equal to the index file is skipped; a per-knowledge-base I/O error in `Status` reports that knowledge base as `failed` and the call still returns every `KBStatus` (P68).
 
 ### Task 1.8: `Search` over one knowledge base, `Hit`, `Ledger`, `GroundingPrompt`
 
