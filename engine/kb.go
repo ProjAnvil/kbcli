@@ -9,7 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
 )
 
 // KB is one knowledge base in kbcli's own shape: a folder with its index
@@ -164,18 +166,20 @@ type Progress struct {
 
 // IndexInfo describes the index of one knowledge base. Index and Update
 // return it for the index they produced; Status reports it in KBStatus.Index
-// for the index on disk.
+// for the index on disk; Search names in it each knowledge base it searched.
 //
 // Files and Chunks are what the index holds. Changed and Removed count the
 // files an Update re-indexed and dropped; they are 0 for Index and Status.
 // Revision is the revision a search in the same engine names for the index.
 // BuiltAt is when the index was written: the time of the call for Index and
-// Update, and for Status the modification time of the file, which records no
-// time of its own. An Index that wrote nothing returns the zero time.
-// Signature is the index-affecting settings as the file records them, and
-// SourceTag the tag the host stamped. Effective is QueryOptions after the
-// profile's forced changes, and Forced holds the notes of the call. Status
-// alone fills StaleFields, with the settings that drifted since the build.
+// Update, and for Status and Search the modification time of the file, which
+// records no time of its own. An Index that wrote nothing returns the zero
+// time. Signature is the index-affecting settings as the file records them,
+// and SourceTag the tag the host stamped. Effective is QueryOptions after the
+// profile's forced changes, and Forced holds the notes of the call; a Search
+// fills both, and an Index, an Update and a Status report in Forced only what
+// the profile forced of the index. Status and Search alone fill StaleFields,
+// with the settings that drifted since the build.
 type IndexInfo struct {
 	KB          string
 	Files       int
@@ -255,13 +259,32 @@ func newKBCache() *kbCache {
 // start to end, so two writes to one knowledge base never interleave and the
 // second waits for the first.
 //
-// store is the live index: the one the last successful Index or Update saved.
-// It is nil until then in this engine. It is read and replaced under the
-// cache's mutex and never under mu, so a reader never waits for a writer.
+// store is the index in memory: the one the last successful Index or Update
+// saved, or the one the first Search loaded from the file when the engine held
+// none. It is nil until one of them. It is read and replaced under the cache's
+// mutex and never under mu, so a reader never waits for a writer.
+//
+// ret is the retriever over store, with emb, the embedder recorded in the
+// file, and rev the revision it searches. A search builds ret the first time
+// it needs it; a new store in memory makes it nil, so the next search builds
+// one over the new index. In this release that is the whole life of a
+// retriever: the revision swap and the bound of Options.MaxOpenKBs arrive with
+// tasks 3.5 and 3.6.
 type loadedKB struct {
 	res   resolvedKB
 	mu    sync.Mutex
 	store index.Store
+	ret   retrieval.TracedRetriever
+	rev   uint64
+	emb   embed.Embedder
+}
+
+// openIndex is what a search runs over: the knowledge base's index in
+// memory, a retriever over it, and the revision that index is at.
+type openIndex struct {
+	store index.Store
+	ret   retrieval.TracedRetriever
+	rev   uint64
 }
 
 // get returns the entry of res, making it when the engine has none yet. One
@@ -296,11 +319,34 @@ func (c *kbCache) live(kb *loadedKB) index.Store {
 	return kb.store
 }
 
-// setLive makes store the live index of kb. A writer calls it once the file
-// the index was saved to is on disk, so the live index is never ahead of the
-// file.
-func (c *kbCache) setLive(kb *loadedKB, store index.Store) {
+// setLive makes store the index in memory of kb, and emb the embedder it
+// belongs to. A writer calls it once the file the index was saved to is on
+// disk, and a search once it has loaded the file, so the index in memory is
+// never ahead of the file. The retriever over the index that was there before
+// is dropped: the next search builds one over the new index.
+func (c *kbCache) setLive(kb *loadedKB, store index.Store, emb embed.Embedder) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	kb.store = store
+	kb.store, kb.emb = store, emb
+	kb.ret, kb.rev = nil, 0
+}
+
+// open returns what a search over kb runs over, building the retriever when
+// kb has none for the index in memory. The index, the retriever and the
+// revision are read under one lock, so they always describe the same index.
+// A kb that holds no index returns the zero openIndex.
+func (c *kbCache) open(kb *loadedKB) (openIndex, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if kb.store == nil {
+		return openIndex{}, nil
+	}
+	if kb.ret == nil {
+		ret, err := newSearchRetriever(kb.store, kb.emb)
+		if err != nil {
+			return openIndex{}, err
+		}
+		kb.ret, kb.rev = ret, kb.store.Revision()
+	}
+	return openIndex{store: kb.store, ret: kb.ret, rev: kb.rev}, nil
 }

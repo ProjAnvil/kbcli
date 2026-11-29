@@ -477,7 +477,7 @@ func assertModelsOrder(t *testing.T, e *Engine, want [][2]string) {
 func TestClosedEngineRefusesEveryOperation(t *testing.T) {
 	// Tasks 1.8 and 1.9 add Search and Ask and extend this test with each
 	// (ruling P53). In this task the entry points are Models, embedder,
-	// resolveKB, Index, Update and Status.
+	// resolveKB, Index, Update, Status and Search.
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nalpha\n")
 	loader := stubLoader(t, nil)
@@ -519,6 +519,13 @@ func TestClosedEngineRefusesEveryOperation(t *testing.T) {
 		}},
 		{"Status", func() error {
 			_, err := e.Status(context.Background(), []KB{kb}, StatusRequest{})
+			return err
+		}},
+		{"Search", func() error {
+			out, err := e.Search(context.Background(), SearchRequest{KBs: []KB{kb}, Query: "alpha", Policy: PolicyLenient})
+			if out.Hits != nil || out.KBs != nil || out.Stages != nil {
+				t.Errorf("Search after Close returned %+v, want no outcome", out)
+			}
 			return err
 		}},
 	}
@@ -603,9 +610,9 @@ func TestCloseClosesLoadedEmbeddersOnce(t *testing.T) {
 
 func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	// Tasks 1.8 and 1.9 add Search and Ask and extend this test with each
-	// (ruling P53). In this task the work that takes the engine's lock is a
-	// load, so callers load in a loop while Close runs, and one caller builds
-	// a knowledge base in a loop (task 1.7).
+	// (ruling P53). Callers load in a loop while Close runs, one caller builds
+	// a knowledge base in a loop (task 1.7), and one searches it in a loop
+	// (task 1.8): so the test does what its name says.
 	var mu sync.Mutex // guards created
 	var created []*trackedEmbedder
 	loaded := make(chan struct{}, 64)
@@ -625,8 +632,9 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	const callers = 4
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	// Each caller reports at most one error, and so does the builder below.
-	unexpected := make(chan error, callers+1)
+	// Each caller reports at most one error, and so do the builder and the
+	// searcher below.
+	unexpected := make(chan error, callers+2)
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
 		go func() {
@@ -675,6 +683,32 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 			return
 		}
 	}()
+	// A searcher over the knowledge base the builder works on. Until the
+	// builder's first save there is no index file, which is not the engine's
+	// fault; every other failure is.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, err := e.Search(context.Background(), SearchRequest{KBs: []KB{kb}, Query: "alpha", Policy: PolicyLenient})
+			if err == nil {
+				continue
+			}
+			code, ok := errorCode(err)
+			if ok && code == CodeIndexNotFound {
+				continue
+			}
+			if !ok || code != CodeEngineClosed {
+				unexpected <- err
+			}
+			return
+		}
+	}()
 	for i := 0; i < 8; i++ {
 		select {
 		case <-loaded:
@@ -711,7 +745,7 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	_, _, err := e.embedder(embed.ProviderRembed, "0")
 	assertError(t, err, CodeEngineClosed, "")
 
-	// The three operations refuse a closed engine and write nothing. A call
+	// The four operations refuse a closed engine and write nothing. A call
 	// that was inside the engine when Close ran may have finished its build;
 	// whatever is on disk now stays as it is.
 	before := stampTree(t, kbRoot)
@@ -720,6 +754,8 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	_, err = e.Update(context.Background(), kb, "", "late", nil)
 	assertError(t, err, CodeEngineClosed, "")
 	_, err = e.Status(context.Background(), []KB{kb}, StatusRequest{})
+	assertError(t, err, CodeEngineClosed, "")
+	_, err = e.Search(context.Background(), SearchRequest{KBs: []KB{kb}, Query: "alpha", Policy: PolicyLenient})
 	assertError(t, err, CodeEngineClosed, "")
 	if after := stampTree(t, kbRoot); !reflect.DeepEqual(before, after) {
 		t.Errorf("a refused call changed the knowledge base: before %v, after %v", before, after)

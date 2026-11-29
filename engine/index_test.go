@@ -682,12 +682,20 @@ func TestProfileEmbedderRules(t *testing.T) {
 		}
 	})
 
-	t.Run("ApplyProfileOptions leaves the query alone in this release", func(t *testing.T) {
+	t.Run("ApplyProfileOptions forces a build's embedder and, under lite, nothing the query keeps", func(t *testing.T) {
+		// The query-time rules themselves are pinned in query_test.go; this is
+		// the two halves in one call.
 		in := IndexOptions{Embedder: "rembed"}
-		query := QueryOptions{TopK: 10}
-		got, gotQuery, notes := ApplyProfileOptions(in, query)
-		if got.Embedder != "local" || !reflect.DeepEqual(gotQuery, query) || len(notes) != 1 {
-			t.Errorf("ApplyProfileOptions gave %+v, %+v and %+v, want the embedder forced to local, the query as given and one note", got, gotQuery, notes)
+		got, gotQuery, notes := ApplyProfileOptions(in, QueryOptions{TopK: 10})
+		if got.Embedder != "local" {
+			t.Errorf("ApplyProfileOptions gave %+v, want the embedder forced to local", got)
+		}
+		// The query comes back with its defaults filled; a lite user's top_k stays.
+		if gotQuery.TopK != 10 || gotQuery.CandidateK != 40 || gotQuery.RerankEnabled || gotQuery.QueryTranslation != "auto" {
+			t.Errorf("ApplyProfileOptions gave the query %+v, want its defaults with TopK 10", gotQuery)
+		}
+		if !slices.Equal(notes, []PolicyNote{liteNote}) {
+			t.Errorf("ApplyProfileOptions gave the notes %+v, want %+v: only the embedder was forced", notes, []PolicyNote{liteNote})
 		}
 	})
 }

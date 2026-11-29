@@ -76,7 +76,8 @@ type bm25Doc struct {
 }
 
 // bm25Index is an in-memory sparse index built from the vector store's chunk
-// snapshot. It is rebuilt whenever the store revision changes.
+// snapshot. It is rebuilt whenever the store revision or the BM25 parameters
+// change.
 type bm25Index struct {
 	docs     []bm25Doc
 	postings map[string][]bm25Posting
@@ -87,7 +88,20 @@ type bm25Index struct {
 	rev      uint64
 }
 
+// bm25Params keeps the BM25 parameters inside their useful range: a
+// non-positive k1 is 1.5, and b outside 0..1 is 0.75.
+func bm25Params(k1, b float64) (float64, float64) {
+	if k1 <= 0 {
+		k1 = 1.5
+	}
+	if b < 0 || b > 1 {
+		b = 0.75
+	}
+	return k1, b
+}
+
 func newBM25Index(chunks []index.Chunk, k1, b float64, rev uint64) *bm25Index {
+	k1, b = bm25Params(k1, b)
 	idx := &bm25Index{
 		docs:     make([]bm25Doc, 0, len(chunks)),
 		postings: make(map[string][]bm25Posting),
@@ -95,12 +109,6 @@ func newBM25Index(chunks []index.Chunk, k1, b float64, rev uint64) *bm25Index {
 		k1:       k1,
 		b:        b,
 		rev:      rev,
-	}
-	if k1 <= 0 {
-		idx.k1 = 1.5
-	}
-	if b < 0 || b > 1 {
-		idx.b = 0.75
 	}
 
 	totalLen := 0

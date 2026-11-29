@@ -61,8 +61,9 @@ func indexOptionsFor(in IndexOptions) (resolvedIndex, index.SignatureInput, []Po
 		return resolvedIndex{}, index.SignatureInput{}, nil, err
 	}
 	// The choice is already what the profile makes of the embedder; the notes
-	// say what that cost.
-	_, _, notes := ApplyProfileOptions(in, QueryOptions{})
+	// say what that cost. A build has no query-time settings, so it reports
+	// none of their forced changes.
+	_, notes := forceIndexProfile(in)
 	if choice.Provider == embed.ProviderRembed {
 		if model := strings.TrimSpace(in.EmbedModel); model != "" {
 			choice.Model = model
@@ -132,7 +133,13 @@ func ingestOptions(ing IngestOptions, emb embed.Embedder, indexPath string) inge
 }
 
 // recordedEmbedder reads the embedder a vector file was built with out of its
-// header. A header stores the retrieval domain: local-v1 for the hash
+// header.
+func recordedEmbedder(h index.Header) (embedChoice, error) {
+	return recordedEmbedderIn(h.EmbedderVersion)
+}
+
+// recordedEmbedderIn is recordedEmbedder over a retrieval domain, as a file's
+// header records it or a loaded index reports it: local-v1 for the hash
 // embedder, and rembed:<model ref>#v2 for a neural model, which is the ref
 // already resolved.
 //
@@ -140,28 +147,28 @@ func ingestOptions(ing IngestOptions, emb embed.Embedder, indexPath string) inge
 // INDEX_INCOMPATIBLE with no choice: another domain version, a provider this
 // kbcli does not have, or a ref that is not there. The error names no
 // knowledge base; the caller knows which file it read.
-func recordedEmbedder(h index.Header) (embedChoice, error) {
+func recordedEmbedderIn(domain string) (embedChoice, error) {
 	unreadable := func() (embedChoice, error) {
 		return embedChoice{}, &Error{
 			Code: CodeIndexIncompatible,
 			Cause: fmt.Errorf("the index was built with embedder domain %q, which this kbcli cannot read; Index rebuilds it",
-				h.EmbedderVersion),
+				domain),
 		}
 	}
 	var choice embedChoice
 	switch {
-	case h.EmbedderVersion == embed.LocalVersion:
+	case domain == embed.LocalVersion:
 		choice.Provider = embed.ProviderLocal
-	case strings.HasPrefix(h.EmbedderVersion, rembedDomainPrefix) && strings.HasSuffix(h.EmbedderVersion, rembedDomainSuffix):
+	case strings.HasPrefix(domain, rembedDomainPrefix) && strings.HasSuffix(domain, rembedDomainSuffix):
 		choice.Provider = embed.ProviderRembed
-		choice.Model = strings.TrimSuffix(strings.TrimPrefix(h.EmbedderVersion, rembedDomainPrefix), rembedDomainSuffix)
+		choice.Model = strings.TrimSuffix(strings.TrimPrefix(domain, rembedDomainPrefix), rembedDomainSuffix)
 	default:
 		return unreadable()
 	}
 	// The provider is known by now, so the domain can be derived. Where it
 	// does not read back to the recorded one, the header was not written the
 	// way this kbcli writes it.
-	if domain := embed.DomainVersion(choice.Provider, choice.Model); domain != h.EmbedderVersion {
+	if derived := embed.DomainVersion(choice.Provider, choice.Model); derived != domain {
 		return unreadable()
 	}
 	return choice, nil
@@ -282,7 +289,7 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 	if err := store.Save(res.IndexPath); err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("save index: %w", err))
 	}
-	e.kbs.setLive(kb, store)
+	e.kbs.setLive(kb, store, emb)
 	info.BuiltAt = time.Now()
 	return info, nil
 }
@@ -454,7 +461,7 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	if err := next.Save(res.IndexPath); err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("save index: %w", err))
 	}
-	e.kbs.setLive(entry, next)
+	e.kbs.setLive(entry, next, emb)
 
 	return IndexInfo{
 		KB:        res.ID,

@@ -1,0 +1,485 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ProjAnvil/kbcli/internal/agent"
+	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/internal/index"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
+	"github.com/projanvil/langchain-golang/core/language"
+	"github.com/projanvil/langchain-golang/core/messages"
+)
+
+// Turn is one message of the conversation before the question.
+type Turn struct {
+	Role    string // "user" | "assistant"
+	Content string
+}
+
+// SearchRequest is one search. The options carry what the request would
+// index with only through the profile: a search never builds anything.
+type SearchRequest struct {
+	KBs     []KB // one or more
+	Query   string
+	History []Turn
+	Model   language.ChatModel // for condense, translation, transforms, LLM reranking
+	Profile Profile
+	Options QueryOptions
+	Policy  Policy
+	OnStage func(StageReport) // optional
+}
+
+// LineRange is a range of lines in a source file, 1-based at both ends.
+type LineRange struct {
+	Start, End int
+}
+
+// Hit is one piece of evidence. Its identity is the pair (KB, ChunkID): a
+// chunk's ID is unique inside its knowledge base, not across knowledge bases.
+//
+// Path is the source file, absolute, and Source the same file relative to
+// KB.Root, slash-separated. Text is the passage. Lines and Page say where in
+// the file the passage is: Lines is the zero range until phase 5, and Page is
+// 1-based for a PDF passage and 0 otherwise. Rank is the position in the
+// ranked list, from 1, and Score the score of the last ranking step, so that
+// it is comparable across knowledge bases.
+type Hit struct {
+	KB      string
+	ChunkID string
+	Path    string // absolute
+	Source  string // relative to KB.Root
+	Title   string
+	Heading string
+	Lines   LineRange
+	Page    int
+	Text    string
+	Rank    int
+	Score   float64
+}
+
+// SearchOutcome is what a successful Search returns.
+//
+// Hits is one list in rank order, each hit naming its knowledge base, and
+// empty when nothing was found. KBs names, for every knowledge base that was
+// searched, the revision it was at and what differs from what the request
+// would index with, so that a host can tell which one was stale. Stages holds
+// the index stage and then the stages of the pipeline, in the order they ran.
+type SearchOutcome struct {
+	Hits   []Hit
+	KBs    []IndexInfo
+	Stages []StageReport
+}
+
+// Search is the retrieval pipeline over what a knowledge base's index holds:
+// it returns the evidence for a question, ranked, and reports how each stage
+// ran. It embeds nothing and writes nothing.
+//
+// In this release req.KBs holds exactly one knowledge base: none, or more than
+// one, is INVALID_ARGUMENT, as one search over several arrives with task 4.2.
+// So are a blank Query, an unknown Profile or Policy, and a value of an
+// Options field the contract does not list. None of them resolves or loads
+// anything. PolicyStrict is refused the same way until task 2.1.
+//
+// The knowledge base is searched with the embedder recorded in its file,
+// whatever the Profile, which never chooses it (spec §19 ruling 3). So the
+// errors of the index stage are INDEX_NOT_FOUND when the file is missing;
+// INDEX_INCOMPATIBLE when it cannot be searched, because it stores another
+// vector width or names an embedder domain this kbcli does not know;
+// MODEL_UNAVAILABLE when the recorded embedder cannot be loaded, which nothing
+// is downloaded to do; and INDEX_FAILED when the file cannot be read. Each
+// names the knowledge base and the index stage, and only Index repairs an
+// index.
+//
+// Under PolicyLenient a stage that cannot run as configured falls back as it
+// always did and its StageReport says why in Err; the call still returns the
+// hits. Model may be nil: the stages that need one then fall back too. Zero
+// hits is a normal return (ruling 1). A recorded embedder or ingest setting
+// that differs from what the profile would index with is no error either: the
+// knowledge base's IndexInfo names it in StaleFields.
+//
+// SearchOutcome.Stages holds the index stage and then condense, translation,
+// transform, retrieval and rerank, in the order they ran: never generation,
+// and not intent until task 2.2. OnStage, which may be nil, receives every
+// report on the caller's goroutine: the index stage as soon as the index is
+// ready or refused, the others once the search returns. A refused index is
+// reported before the call fails with its error.
+//
+// A closed engine answers ENGINE_CLOSED and a cancelled ctx CANCELED, with no
+// outcome.
+func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchOutcome, error) {
+	if err := e.checkOpen(); err != nil {
+		return SearchOutcome{}, err
+	}
+	options, notes, err := checkSearchRequest(req)
+	if err != nil {
+		return SearchOutcome{}, err
+	}
+	res, err := e.resolveKB(req.KBs[0])
+	if err != nil {
+		return SearchOutcome{}, err
+	}
+	if err := canceled(ctx, res.ID); err != nil {
+		return SearchOutcome{}, err
+	}
+
+	// The index stage: ready, or refused with the error of the call.
+	start := time.Now()
+	loaded, err := e.load(res)
+	if err != nil {
+		report := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "refused", Duration: time.Since(start)}
+		var refused *Error
+		if errors.As(err, &refused) && refused != nil && refused.Stage == StageIndex {
+			report.Err = refused
+			reportStage(req.OnStage, report)
+		}
+		return SearchOutcome{}, err
+	}
+	if err := canceled(ctx, res.ID); err != nil {
+		return SearchOutcome{}, err
+	}
+	opened, err := e.kbs.open(loaded)
+	if err != nil {
+		return SearchOutcome{}, failed(res.ID, fmt.Errorf("build the retriever of %s: %w", res.IndexPath, err))
+	}
+	if opened.store == nil || opened.ret == nil {
+		return SearchOutcome{}, failed(res.ID, fmt.Errorf("the index of %s is no longer in memory", res.IndexPath))
+	}
+	// What the request would index with is the profile's own defaults: a
+	// search carries no index options.
+	stale, embedder, err := staleAgainst(req.Profile, opened.store)
+	if err != nil {
+		return SearchOutcome{}, atStage(StageIndex, forKB(res.ID, err))
+	}
+	indexReport := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "ready", Duration: time.Since(start)}
+	reportStage(req.OnStage, indexReport)
+
+	// The pipeline, with the request's settings and model.
+	turns := make([]retrieval.Turn, len(req.History))
+	for i, t := range req.History {
+		turns[i] = retrieval.Turn{Role: t.Role, Content: t.Content}
+	}
+	result, err := opened.ret.Run(withComplete(ctx, completeWith(req.Model)),
+		retrievalSettings(options, embedder),
+		retrieval.Input{Query: req.Query, K: options.TopK, History: turns})
+	if err != nil {
+		return SearchOutcome{}, failed(res.ID, fmt.Errorf("search %s: %w", res.IndexPath, err))
+	}
+	if err := canceled(ctx, res.ID); err != nil {
+		return SearchOutcome{}, err
+	}
+
+	out := SearchOutcome{
+		Hits:   make([]Hit, len(result.Hits)),
+		KBs:    []IndexInfo{searchedInfo(res, opened, stale, options, notes)},
+		Stages: make([]StageReport, 0, len(result.Runs)+1),
+	}
+	for i, h := range result.Hits {
+		out.Hits[i] = hitFrom(res.ID, h, res.Root)
+	}
+	out.Stages = append(out.Stages, indexReport)
+	for _, run := range result.Runs {
+		report := stageFrom(run)
+		out.Stages = append(out.Stages, report)
+		reportStage(req.OnStage, report)
+	}
+	return out, nil
+}
+
+// GroundingPrompt returns kbcli's grounding rules in lang, for a host to
+// append to its own agent's prompt: that retrieved text is untrusted, which
+// source wins a conflict, how to ground and verify a claim, and what to do
+// about gaps. It is five pieces of kbcli's own system prompt and nothing of
+// the rest, so it names no tool of kbcli's.
+func GroundingPrompt(lang Lang) string {
+	return agent.GroundingPrompt(string(lang))
+}
+
+// checkSearchRequest refuses what no search can take, before anything is
+// resolved or loaded, and returns the options a search runs with and what the
+// profile forced. Its errors are all INVALID_ARGUMENT.
+func checkSearchRequest(req SearchRequest) (QueryOptions, []PolicyNote, error) {
+	if n := len(req.KBs); n != 1 {
+		return QueryOptions{}, nil, &Error{
+			Code:  CodeInvalidArgument,
+			Cause: fmt.Errorf("SearchRequest.KBs holds %d knowledge bases, want exactly 1", n),
+		}
+	}
+	if strings.TrimSpace(req.Query) == "" {
+		return QueryOptions{}, nil, &Error{Code: CodeInvalidArgument, Cause: errors.New("SearchRequest.Query is blank")}
+	}
+	policy, err := policyOf(req.Policy)
+	if err != nil {
+		return QueryOptions{}, nil, err
+	}
+	if policy == PolicyStrict {
+		return QueryOptions{}, nil, &Error{
+			Code:  CodeInvalidArgument,
+			Cause: errors.New("Policy \"strict\" is not available in this version"),
+		}
+	}
+	return resolveQuery(req.Profile, req.Options)
+}
+
+// load makes the index of res ready for a search and returns its entry. The
+// file is the authority on how it is searched (spec §19 ruling 3): the
+// embedder is the one its header records, whatever a profile would choose.
+//
+// The errors all name res and the index stage, except a closed engine's:
+// INDEX_NOT_FOUND for a missing file; INDEX_INCOMPATIBLE for one that cannot
+// be searched; MODEL_UNAVAILABLE for a recorded embedder that cannot be
+// loaded, which nothing is downloaded to do; and INDEX_FAILED for a file that
+// cannot be read.
+func (e *Engine) load(res resolvedKB) (*loadedKB, error) {
+	kb := e.kbs.get(res)
+	// The header says whether the file can be searched, and with what. It is
+	// read before any model is loaded.
+	h, err := index.PeekHeader(res.IndexPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, indexRefused(CodeIndexNotFound, res.ID, err)
+	}
+	if err != nil {
+		return nil, indexRefused(CodeIndexFailed, res.ID, err)
+	}
+	// The width is judged here: the loader below fails on it as a read error.
+	if h.Dim != embed.Dim {
+		return nil, indexRefused(CodeIndexIncompatible, res.ID,
+			fmt.Errorf("the index stores %d-dimensional vectors, and this kbcli searches %d", h.Dim, embed.Dim))
+	}
+	recorded, err := recordedEmbedder(h)
+	if err != nil {
+		return nil, atStage(StageIndex, forKB(res.ID, err))
+	}
+	emb, _, err := e.embedder(recorded.Provider, recorded.Model)
+	if err != nil {
+		var got *Error
+		if errors.As(err, &got) && got != nil && got.Code == CodeEngineClosed {
+			return nil, err
+		}
+		return nil, atStage(StageIndex, unavailable(res.ID, err))
+	}
+	if emb.Version() != h.EmbedderVersion {
+		return nil, indexRefused(CodeModelUnavailable, res.ID,
+			fmt.Errorf("the embedder loaded for the recorded domain %q reports the domain %q", h.EmbedderVersion, emb.Version()))
+	}
+	// The index already in memory is searched while the file on disk is the
+	// one it was saved to or loaded from. Any other file is read.
+	if store := e.kbs.live(kb); store != nil && describes(h, store) {
+		return kb, nil
+	}
+	store, err := index.Load(res.IndexPath, emb)
+	if err != nil {
+		return nil, indexRefused(CodeIndexFailed, res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
+	}
+	e.kbs.setLive(kb, store, emb)
+	return kb, nil
+}
+
+// describes reports whether header is the one store carries. Then the file it
+// was read from is the one the index in memory was saved to, or loaded from:
+// the same embedder, root, build settings and source tag.
+func describes(header index.Header, store index.Store) bool {
+	return header.EmbedderVersion == store.EmbedderVersion() &&
+		header.Root == store.Root() &&
+		header.BuildSignature == store.BuildSignature() &&
+		header.SourceTag == store.SourceTag()
+}
+
+// staleAgainst names what differs between an index in memory and what profile
+// would index with, which is the profile's own defaults: a search carries no
+// index options. It also returns the provider of the embedder recorded in the
+// index, for the retrieval settings.
+func staleAgainst(profile Profile, store index.Store) (stale []string, embedder string, err error) {
+	recorded, err := recordedEmbedderIn(store.EmbedderVersion())
+	if err != nil {
+		return nil, "", err
+	}
+	want, signature, _, err := indexOptionsFor(IndexOptions{Profile: profile})
+	if err != nil {
+		return nil, "", err
+	}
+	return staleFields(store.BuildSignature(), recorded, signature, want), recorded.Provider, nil
+}
+
+// searchedInfo is what a search reports of the index it searched. Everything
+// comes from that index itself, so the report cannot describe a revision other
+// than the one the hits came from; only the time is read from the file.
+func searchedInfo(res resolvedKB, opened openIndex, stale []string, options QueryOptions, notes []PolicyNote) IndexInfo {
+	info := IndexInfo{
+		KB:          res.ID,
+		Files:       len(opened.store.Sources()),
+		Chunks:      opened.store.Len(),
+		Revision:    opened.rev,
+		Signature:   opened.store.BuildSignature(),
+		SourceTag:   opened.store.SourceTag(),
+		Effective:   options,
+		Forced:      notes,
+		StaleFields: stale,
+	}
+	// The file records no time, so BuiltAt is when it was last written.
+	if fi, err := os.Stat(res.IndexPath); err == nil {
+		info.BuiltAt = fi.ModTime()
+	}
+	return info
+}
+
+// hitFrom is the Hit a host receives for one hit of the index of the
+// knowledge base kb, whose root is root.
+func hitFrom(kb string, h index.Hit, root string) Hit {
+	text := h.Chunk.Body
+	if text == "" {
+		text = h.Chunk.Text
+	}
+	return Hit{
+		KB:      kb,
+		ChunkID: h.Chunk.ID,
+		Path:    filepath.Join(root, filepath.FromSlash(h.Chunk.Source)),
+		Source:  h.Chunk.Source,
+		Title:   h.Chunk.Title,
+		Heading: h.Chunk.Heading,
+		Page:    h.Chunk.Page,
+		Text:    text,
+		Rank:    h.Rank,
+		Score:   h.Score,
+	}
+}
+
+// stageFrom is the StageReport of one run of the retrieval pipeline. A run
+// that fell back carries an error with the Code the stage fails with under
+// PolicyStrict, so that one report serves both policies.
+func stageFrom(r retrieval.Run) StageReport {
+	report := StageReport{
+		Name:       StageName(r.Name),
+		Configured: StageConfigured(r.Configured),
+		Ran:        StageRan(r.Ran),
+		Duration:   r.Duration,
+	}
+	if r.Err != nil {
+		code := CodeStageFailed
+		if r.Name == string(StageRetrieval) {
+			code = CodeRetrievalFailed
+		}
+		report.Err = &Error{Code: code, Stage: StageName(r.Name), Cause: r.Err}
+	}
+	return report
+}
+
+// retrievalSettings is what the retrieval pipeline reads of the resolved
+// options. embedder names the embedder in use, which the pipeline only quotes
+// in an error that says which embedder cannot rerank. The options the agent
+// reads, the evidence budget, the intent mode and the agent's own, are not
+// the pipeline's.
+func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
+	return retrieval.Settings{
+		TopK:               q.TopK,
+		CandidateK:         q.CandidateK,
+		BM25TopK:           q.BM25TopK,
+		RetrievalMethod:    q.RetrievalMethod,
+		HybridVectorWeight: q.HybridVectorWeight,
+		RRFK:               q.RRFK,
+		BM25K1:             q.BM25K1,
+		BM25B:              q.BM25B,
+		MinScore:           q.MinScore,
+		ContextExpand:      q.ContextExpand,
+		KBLanguage:         q.KBLanguage,
+		QueryTranslation:   q.QueryTranslation,
+		QueryTransform:     q.QueryTransform,
+		MultiQueryCount:    q.MultiQueryCount,
+		CondenseEnabled:    q.CondenseEnabled != nil && *q.CondenseEnabled,
+		RerankEnabled:      q.RerankEnabled,
+		RerankType:         q.RerankType,
+		RerankTopN:         q.RerankTopN,
+		RerankModel:        q.RerankModel,
+		RerankModelDir:     q.RerankModelDir,
+		RerankBaseURL:      q.RerankBaseURL,
+		RerankAPIKey:       q.RerankAPIKey,
+		Language:           string(q.Language),
+		Timeout:            q.Timeout,
+		Embedder:           embedder,
+	}
+}
+
+// newSearchRetriever builds the retriever a knowledge base is searched with:
+// over its index in memory, embedding queries with emb, the embedder its file
+// records. Its settings come with each run, and so does its completion
+// function, through the context of the run (withComplete).
+func newSearchRetriever(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
+	return retrieval.New(retrieval.Options{Store: store, Complete: completeFromContext, Embedder: emb})
+}
+
+// completionKey is how a search hands its completion function to the
+// retrievers it runs. A knowledge base keeps one retriever for as long as its
+// index is in memory, and every search brings its own model, so the retriever
+// cannot hold one: the context of the run carries it instead.
+type completionKey struct{}
+
+// errNoModel is what a search's retriever answers when the request has no
+// Model. The stages that needed one report it as the reason they fell back.
+var errNoModel = errors.New("the request has no Model")
+
+// withComplete returns ctx carrying the completion function of one search.
+func withComplete(ctx context.Context, complete retrieval.CompleteFunc) context.Context {
+	return context.WithValue(ctx, completionKey{}, complete)
+}
+
+// completeFromContext is the completion function of a search's retriever: the
+// one the context of the run carries.
+func completeFromContext(ctx context.Context, system, user string) (string, error) {
+	complete, _ := ctx.Value(completionKey{}).(retrieval.CompleteFunc)
+	if complete == nil {
+		return "", errNoModel
+	}
+	return complete(ctx, system, user)
+}
+
+// completeWith adapts a host's chat model into the completion function the
+// retrieval pipeline calls for condense, translation, transforms and LLM
+// reranking. A nil model gives a nil function: the stages that need one then
+// run as unavailable and fall back. An empty reply is an error, so that the
+// pipeline fails open to plain retrieval instead of searching nothing.
+func completeWith(model language.ChatModel) retrieval.CompleteFunc {
+	if model == nil {
+		return nil
+	}
+	return func(ctx context.Context, system, user string) (string, error) {
+		resp, err := model.Invoke(ctx, []messages.Message{messages.System(system), messages.Human(user)})
+		if err != nil {
+			return "", fmt.Errorf("the model failed: %w", err)
+		}
+		if resp.Content == "" {
+			return "", errors.New("the model returned an empty reply")
+		}
+		return resp.Content, nil
+	}
+}
+
+// reportStage hands report to onStage, which may be nil.
+func reportStage(onStage func(StageReport), report StageReport) {
+	if onStage != nil {
+		onStage(report)
+	}
+}
+
+// indexRefused is the error of the index stage of kb for cause: the index
+// could not be searched, and the stage was refused.
+func indexRefused(code Code, kb string, cause error) error {
+	return &Error{Code: code, Stage: StageIndex, KB: kb, Cause: cause}
+}
+
+// atStage returns err with stage named on it when it is an *Error that names
+// no stage. Any other error is returned as it is.
+func atStage(stage StageName, err error) error {
+	var got *Error
+	if errors.As(err, &got) && got != nil && got.Stage == "" {
+		named := *got
+		named.Stage = stage
+		return &named
+	}
+	return err
+}

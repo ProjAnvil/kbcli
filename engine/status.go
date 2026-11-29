@@ -122,7 +122,7 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 		st.Index.Revision = loadedRevision
 	}
 
-	st.Index.StaleFields = staleFields(h, recorded, signature, want)
+	st.Index.StaleFields = staleFields(h.BuildSignature, recorded, signature, want)
 	if len(st.Index.StaleFields) > 0 {
 		st.State = KBStale
 		return st, nil
@@ -138,17 +138,17 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 	return st, nil
 }
 
-// staleFields names what differs between the index a header describes and what
-// the request would index with: every key of the stored signature that
-// changed, and embedder, or embed_model, when the recorded embedder is another
-// one. The names are sorted and each appears once; the result is nil when
-// nothing differs.
+// staleFields names what differs between an index and what the request would
+// index with: every key of the stored signature, which is "" for a file that
+// records none, that changed, and embedder, or embed_model, when the recorded
+// embedder is another one. The names are sorted and each appears once; the
+// result is nil when nothing differs.
 //
 // A signature that records nothing, as a version-1 file's does, reports no
 // change. The recorded domain is always there, so an embedder that differs is
 // still reported.
-func staleFields(h index.Header, recorded embedChoice, signature index.SignatureInput, want resolvedIndex) []string {
-	fields := index.SignatureChanges(h.BuildSignature, signature)
+func staleFields(stored string, recorded embedChoice, signature index.SignatureInput, want resolvedIndex) []string {
+	fields := index.SignatureChanges(stored, signature)
 	switch {
 	case recorded.Provider != want.Embedder:
 		fields = append(fields, "embedder")

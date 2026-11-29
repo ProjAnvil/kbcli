@@ -2,6 +2,8 @@ package retrieval
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -60,8 +62,28 @@ func mergeDedupe(lists [][]index.Hit) []index.Hit {
 	return out
 }
 
+// errNoTransformOutput is why a transform was given up although the model
+// answered without error: with nothing that could be searched.
+var errNoTransformOutput = errors.New("retrieval: the transform returned nothing usable")
+
+// errTransformNoHits is why a transform was given up: what it produced found
+// nothing in the index.
+var errTransformNoHits = errors.New("retrieval: what the transform produced found no hits")
+
+// caused returns err, or empty when the model answered without error but with
+// nothing the caller could use.
+func caused(err, empty error) error {
+	if err != nil {
+		return err
+	}
+	return empty
+}
+
 // transformedSearch implements Porto's B4/B5 query transforms. Every LLM
-// failure falls back to a single rawSearch on the original query.
+// failure falls back to a single rawSearch on the original query. trace, when
+// given, is the transform's Run: it records the transform's name when the
+// transform ran, and none with the error that caused the plain search when
+// it did not.
 func transformedSearch(
 	ctx context.Context,
 	query string,
@@ -69,13 +91,24 @@ func transformedSearch(
 	cfg Settings,
 	complete CompleteFunc,
 	rawSearch func(context.Context, string) ([]index.Hit, error),
+	trace *Run,
 ) ([]index.Hit, error) {
-	fallback := func() ([]index.Hit, error) {
+	// giveUp is the plain search every failure falls back to. cause is what
+	// made the transform give up.
+	giveUp := func(cause error) ([]index.Hit, error) {
+		if trace != nil {
+			trace.Ran, trace.Err = "none", cause
+		}
 		hits, err := rawSearch(ctx, query)
 		if err != nil {
 			return nil, err
 		}
 		return nonNil(hits), nil
+	}
+	ran := func() {
+		if trace != nil {
+			trace.Ran = cfg.QueryTransform
+		}
 	}
 	if rawSearch == nil {
 		return []index.Hit{}, nil
@@ -91,9 +124,13 @@ func transformedSearch(
 		transform = TransformNone
 	}
 	if transform == TransformNone || complete == nil {
+		if transform != TransformNone {
+			// A transform is configured, and there is nothing to run it with.
+			return giveUp(errNoCompletion)
+		}
 		hits, err := rawSearch(ctx, q)
 		if err != nil {
-			return fallback()
+			return giveUp(err)
 		}
 		return nonNil(hits), nil
 	}
@@ -104,12 +141,13 @@ func transformedSearch(
 			"Use a factual, document-like style. Output only the passage."
 		doc, err := callLLM(ctx, complete, system, q)
 		if err != nil || doc == "" {
-			return fallback()
+			return giveUp(caused(err, errNoTransformOutput))
 		}
 		hits, err := rawSearch(ctx, doc)
 		if err != nil || len(hits) == 0 {
-			return fallback()
+			return giveUp(caused(err, errTransformNoHits))
 		}
+		ran()
 		return hits, nil
 
 	case TransformMultiQuery:
@@ -122,7 +160,7 @@ func transformedSearch(
 		out, err := callLLM(ctx, complete, system, q)
 		variants := parseLines(out)
 		if err != nil || len(variants) == 0 {
-			return fallback()
+			return giveUp(caused(err, errNoTransformOutput))
 		}
 		if len(variants) > cfg.MultiQueryCount {
 			variants = variants[:cfg.MultiQueryCount]
@@ -133,11 +171,12 @@ func transformedSearch(
 		for _, v := range queries {
 			hits, err := rawSearch(ctx, v)
 			if err != nil {
-				return fallback()
+				return giveUp(err)
 			}
 			lists = append(lists, hits)
 			weights = append(weights, 1)
 		}
+		ran()
 		return fuseRRF(lists, weights, cfg.RRFK), nil
 
 	case TransformDecomposition:
@@ -146,17 +185,18 @@ func transformedSearch(
 		out, err := callLLM(ctx, complete, system, q)
 		subs := parseLines(out)
 		if err != nil || len(subs) == 0 {
-			return fallback()
+			return giveUp(caused(err, errNoTransformOutput))
 		}
 		queries := append([]string{q}, subs...)
 		var lists [][]index.Hit
 		for _, v := range queries {
 			hits, err := rawSearch(ctx, v)
 			if err != nil {
-				return fallback()
+				return giveUp(err)
 			}
 			lists = append(lists, hits)
 		}
+		ran()
 		return mergeDedupe(lists), nil
 
 	case TransformStepBack:
@@ -164,20 +204,21 @@ func transformedSearch(
 			"answer the given question. Output only that question."
 		abstract, err := callLLM(ctx, complete, system, q)
 		if err != nil || abstract == "" {
-			return fallback()
+			return giveUp(caused(err, errNoTransformOutput))
 		}
 		first, err := rawSearch(ctx, abstract)
 		if err != nil {
-			return fallback()
+			return giveUp(err)
 		}
 		second, err := rawSearch(ctx, q)
 		if err != nil {
-			return fallback()
+			return giveUp(err)
 		}
+		ran()
 		return fuseRRF([][]index.Hit{first, second}, []float64{0.5, 0.5}, cfg.RRFK), nil
 
 	default:
-		return fallback()
+		return giveUp(fmt.Errorf("retrieval: unknown query transform %q", transform))
 	}
 }
 

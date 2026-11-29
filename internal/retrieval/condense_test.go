@@ -62,7 +62,7 @@ func TestCondensePromptIsBilingual(t *testing.T) {
 			seen = system
 			return "PASS", nil
 		}
-		_, ok := condenseQuery(context.Background(), "它呢？", history, complete, tc.lang)
+		_, ok, _ := condenseQuery(context.Background(), "它呢？", history, complete, tc.lang)
 		if ok {
 			t.Fatal("PASS must not count as a rewrite")
 		}
@@ -77,11 +77,11 @@ func TestCondenseQueryStripsQuotesAndTrailingPunctuation(t *testing.T) {
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "\"What is the retry policy?\"", nil
 	}
-	got, ok := condenseQuery(context.Background(), "它呢？", history, complete, string(i18n.LangEn))
+	got, ok, _ := condenseQuery(context.Background(), "它呢？", history, complete, string(i18n.LangEn))
 	if !ok || got != "What is the retry policy" {
 		t.Fatalf("cleaned = %q, %v", got, ok)
 	}
-	if _, ok := condenseQuery(context.Background(), "它呢？", history, nil, string(i18n.LangZh)); ok {
+	if _, ok, _ := condenseQuery(context.Background(), "它呢？", history, nil, string(i18n.LangZh)); ok {
 		t.Fatal("nil complete must fail open")
 	}
 }
@@ -94,19 +94,19 @@ func TestResolveQueryPrefersLLMThenRule(t *testing.T) {
 	llm := func(_ context.Context, _, _ string) (string, error) {
 		return "kbcli chunk_size 默认值是多少", nil
 	}
-	q, meta := resolveQuery(context.Background(), "它呢？", history, cfg, llm)
+	q, meta, _ := resolveQuery(context.Background(), "它呢？", history, cfg, llm)
 	if !meta.Applied || meta.Method != "llm" || meta.Rewritten != "kbcli chunk_size 默认值是多少" || q != meta.Rewritten {
 		t.Fatalf("llm meta = %+v, q=%q", meta, q)
 	}
 
 	pass := func(_ context.Context, _, _ string) (string, error) { return "PASS", nil }
-	q, meta = resolveQuery(context.Background(), "它呢？", history, cfg, pass)
+	q, meta, _ = resolveQuery(context.Background(), "它呢？", history, cfg, pass)
 	if !meta.Applied || meta.Method != "rule" || !strings.Contains(q, "chunk_size") {
 		t.Fatalf("rule meta = %+v, q=%q", meta, q)
 	}
 
 	cfg.CondenseEnabled = false
-	q, meta = resolveQuery(context.Background(), "它呢？", history, cfg, nil)
+	q, meta, _ = resolveQuery(context.Background(), "它呢？", history, cfg, nil)
 	if meta.Applied || q != "它呢？" {
 		t.Fatalf("disabled meta = %+v, q=%q", meta, q)
 	}

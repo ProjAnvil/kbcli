@@ -69,8 +69,9 @@ type Retriever interface {
 	SearchWithHistory(ctx context.Context, query string, k int, history []Turn) ([]index.Hit, error)
 }
 
-// New builds a retriever. Implemented in retriever.go.
-func New(opts Options) (Retriever, error) {
+// New builds a retriever that reports how each stage ran (TracedRetriever).
+// Implemented in retriever.go.
+func New(opts Options) (TracedRetriever, error) {
 	return newRetriever(opts)
 }
 

@@ -2,6 +2,7 @@ package retrieval
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"unicode"
 
@@ -90,15 +91,32 @@ func chunkLanguage(chunk index.Chunk) string {
 	return ""
 }
 
+// errTranslationUnchanged is how translateQuery says the model gave the query
+// back as it was: nothing was translated because nothing needed to be.
+var errTranslationUnchanged = errors.New("retrieval: the query came back as it went")
+
+// errNoTranslation is why translateQuery has nothing to offer although the
+// query and the corpus are in different languages: the model answered with
+// nothing usable, or nothing at all.
+var errNoTranslation = errors.New("retrieval: the model returned no usable translation")
+
 // translateQuery adapts a query for the lexical lane when query and corpus
 // languages differ. Literals are never translated. Failure fails open.
+//
+// It returns the translated query, or "" and the error that prevented one: the
+// model's own, errNoCompletion when there is no model, or errNoTranslation.
+// "" and errTranslationUnchanged is no failure: the model found the query to
+// be in the corpus language already.
 func translateQuery(
 	ctx context.Context,
 	query string,
 	from, to string,
 	complete CompleteFunc,
 ) (string, error) {
-	if complete == nil || from == "" || to == "" || from == to {
+	if complete == nil {
+		return "", errNoCompletion
+	}
+	if from == "" || to == "" || from == to {
 		return "", nil
 	}
 	target := "English"
@@ -109,16 +127,22 @@ func translateQuery(
 		"Preserve product names, file paths, error codes, identifiers, version numbers and numbers verbatim. " +
 		"Translate only natural-language concepts. Output only the translated query."
 	out, err := callLLM(ctx, complete, system, query)
-	if err != nil || out == "" {
+	if err != nil {
 		return "", err
+	}
+	if out == "" {
+		return "", errNoTranslation
 	}
 	cleaned := strings.TrimSpace(out)
 	cleaned = strings.Trim(cleaned, "\"'`“”‘’")
-	if cleaned == "" || cleaned == query {
-		return "", nil
+	if cleaned == "" {
+		return "", errNoTranslation
+	}
+	if cleaned == query {
+		return "", errTranslationUnchanged
 	}
 	if len([]rune(cleaned)) > 1000 {
-		return "", nil
+		return "", errNoTranslation
 	}
 	return cleaned, nil
 }

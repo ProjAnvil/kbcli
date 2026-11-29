@@ -47,7 +47,7 @@ func TestOptTransformNoneSearchesOriginalOnce(t *testing.T) {
 		calls = append(calls, q)
 		return optHits("a"), nil
 	}
-	got, err := transformedSearch(context.Background(), "original", nil, cfg, nil, raw)
+	got, err := transformedSearch(context.Background(), "original", nil, cfg, nil, raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestOptHyDEPassesGeneratedDocument(t *testing.T) {
 		calls = append(calls, q)
 		return optHits("a"), nil
 	}
-	if _, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw); err != nil {
+	if _, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 1 || calls[0] != "A hypothetical passage about retry policy." {
@@ -90,7 +90,7 @@ func TestOptHyDEFailsOpen(t *testing.T) {
 				calls = append(calls, q)
 				return optHits("a"), nil
 			}
-			got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw)
+			got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestOptMultiQueryCallsAndFuses(t *testing.T) {
 		calls = append(calls, q)
 		return optHits("a"), nil
 	}
-	got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw)
+	got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestOptMultiQueryNoLinesFallsBack(t *testing.T) {
 		calls = append(calls, q)
 		return optHits("a"), nil
 	}
-	if _, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw); err != nil {
+	if _, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 1 || calls[0] != "retry" {
@@ -170,7 +170,7 @@ func TestOptDecompositionDedupePreservesOrder(t *testing.T) {
 		calls = append(calls, q)
 		return results[q], nil
 	}
-	got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw)
+	got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestOptStepBackFusesAbstractThenOriginal(t *testing.T) {
 		calls = append(calls, q)
 		return optHits("a"), nil
 	}
-	got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw)
+	got, err := transformedSearch(context.Background(), "retry", nil, cfg, complete, raw, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestOptNilCompleteFallsBackForEveryTransform(t *testing.T) {
 				calls = append(calls, q)
 				return optHits("a"), nil
 			}
-			got, err := transformedSearch(context.Background(), "retry", nil, cfg, nil, raw)
+			got, err := transformedSearch(context.Background(), "retry", nil, cfg, nil, raw, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -241,7 +241,7 @@ func TestOptTransformReportsRawSearchError(t *testing.T) {
 	raw := func(_ context.Context, _ string) ([]index.Hit, error) {
 		return nil, errors.New("store down")
 	}
-	_, err := transformedSearch(context.Background(), "retry", nil, cfg, nil, raw)
+	_, err := transformedSearch(context.Background(), "retry", nil, cfg, nil, raw, nil)
 	if err == nil {
 		t.Fatal("expected an error when the original search fails")
 	}

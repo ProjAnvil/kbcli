@@ -31,9 +31,10 @@ var loadAikitCrossEncoder = func(dir string) (aikitCrossEncoder, error) {
 	return encoder.LoadCrossEncoder(dir)
 }
 
-// rerankHits applies Porto's post-retrieval reranker. Any external failure
-// returns the input hits unchanged with a nil error, so chat never breaks when
-// a rerank service is misconfigured or offline.
+// rerankHits applies Porto's post-retrieval reranker and never fails: any
+// external failure returns the input hits unchanged with a nil error, so
+// callers that do not report stages see chat never break when a rerank
+// service is misconfigured or offline.
 func rerankHits(
 	ctx context.Context,
 	query string,
@@ -41,9 +42,14 @@ func rerankHits(
 	cfg Settings,
 	complete CompleteFunc,
 ) ([]index.Hit, error) {
-	return rerankHitsWithEmbedder(ctx, query, hits, cfg, complete, nil)
+	out, _ := rerankHitsWithEmbedder(ctx, query, hits, cfg, complete, nil)
+	return out, nil
 }
 
+// rerankHitsWithEmbedder reranks hits as cfg says, with emb for the local
+// MaxSim reranker. Any failure returns the input hits unchanged, and the
+// reranker's error with them: the order falls back to the input, and the
+// caller decides whether to report it.
 func rerankHitsWithEmbedder(
 	ctx context.Context,
 	query string,
@@ -69,7 +75,7 @@ func rerankHitsWithEmbedder(
 		out, err = crossEncoderRerank(ctx, query, hits, cfg)
 	}
 	if err != nil || len(out) == 0 {
-		return hits, nil
+		return hits, err
 	}
 
 	// Cross-encoder logits and 0..1 relevance scores must share one scale with
@@ -382,7 +388,7 @@ func llmRerank(ctx context.Context, query string, hits []index.Hit, complete Com
 	user := "Question: " + query + "\n\nPassages:\n" + b.String()
 	out, err := callLLM(ctx, complete, system, user)
 	if err != nil || out == "" {
-		return nil, fmt.Errorf("retrieval: llm rerank failed: %v", err)
+		return nil, fmt.Errorf("retrieval: llm rerank failed: %w", err)
 	}
 
 	seen := make(map[int]bool)

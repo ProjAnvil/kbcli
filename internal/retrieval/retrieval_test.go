@@ -543,7 +543,7 @@ func TestMultiQueryFusionAndCondense(t *testing.T) {
 		}
 		return "one variant", nil
 	}
-	q, ok := condenseQuery(context.Background(), "what about it", []Turn{{Role: "user", Content: "retries"}}, rewritten, string(i18n.LangEn))
+	q, ok, _ := condenseQuery(context.Background(), "what about it", []Turn{{Role: "user", Content: "retries"}}, rewritten, string(i18n.LangEn))
 	if !ok || q != "What is the retry policy" {
 		t.Fatalf("condense = %q, %v", q, ok)
 	}
