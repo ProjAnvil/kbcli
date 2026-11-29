@@ -24,7 +24,9 @@ const (
 // Policy is what the engine does when a stage cannot run as it was configured.
 // Under PolicyLenient the stage falls back and its report says so; under
 // PolicyStrict the call fails instead. The lenient policy is kbcli's own
-// behaviour. A host names the policy it wants: an empty one is refused.
+// behaviour, and it is the default: an empty Policy reads as PolicyLenient, as
+// an empty Profile reads as ProfileLite, so a host that fills nothing gets
+// kbcli's defaults (ruling P73). Any other value is INVALID_ARGUMENT.
 type Policy string
 
 const (
@@ -153,17 +155,19 @@ func profileOf(p Profile) (Profile, error) {
 	}
 }
 
-// policyOf reads p as one of the two policies. Unlike a Profile, an empty
-// Policy is no default: the policy is a host's decision, and any value but the
-// two is INVALID_ARGUMENT.
+// policyOf reads p as one of the two policies. An empty Policy is
+// PolicyLenient, kbcli's default, as an empty Profile is ProfileLite (ruling
+// P73). Any other value but the two is INVALID_ARGUMENT.
 func policyOf(p Policy) (Policy, error) {
 	switch p {
+	case "":
+		return PolicyLenient, nil
 	case PolicyLenient, PolicyStrict:
 		return p, nil
 	}
 	return "", &Error{
 		Code:  CodeInvalidArgument,
-		Cause: fmt.Errorf("Policy %q is not one of %q or %q", p, PolicyLenient, PolicyStrict),
+		Cause: fmt.Errorf("Policy %q is not one of %q or %q, or empty", p, PolicyLenient, PolicyStrict),
 	}
 }
 

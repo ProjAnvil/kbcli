@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -239,6 +240,91 @@ func TestStrictIsRejectedUntilPhase2(t *testing.T) {
 	if got.Cause == nil || !strings.Contains(got.Cause.Error(), "strict") {
 		t.Errorf("the cause is %v, want one that says the strict policy is not served yet", got.Cause)
 	}
+}
+
+func TestSearchWithAnEmptyPolicyRunsLenient(t *testing.T) {
+	// Ruling P73: an empty Policy reads as PolicyLenient, as an empty Profile
+	// reads as ProfileLite. A host that fills nothing gets kbcli's defaults.
+	// So a zero SearchRequest policy searches, and a stage that cannot run
+	// falls back, as it does under lenient. The condense stage is the one made
+	// to fall back here: there is a history and no model.
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := KB{ID: kbID, Root: searchDocs(t)}
+	indexed(t, e, kb.Root, "v1")
+
+	req := SearchRequest{KBs: []KB{kb}, Query: "does it need a rebuild?", History: searchHistory} // Policy is the zero value
+	out, err := e.Search(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Search with a zero policy: %v, want no error: an empty policy is the lenient one", err)
+	}
+	if len(out.Hits) == 0 {
+		t.Fatal("Search with a zero policy returned no hits, want the hits of a lenient search")
+	}
+	if condense := stageNamed(t, out.Stages, StageCondense); condense.Ran != "rule" || condense.Err == nil {
+		t.Errorf("the condense stage ran %q with the error %v under a zero policy, want rule and the reason it fell back: the lenient behaviour", condense.Ran, condense.Err)
+	}
+
+	// It is the lenient policy and no other: the same search with the policy
+	// spelled out runs the same stages and returns the same hits.
+	req.Policy = PolicyLenient
+	spelled, err := e.Search(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Search under lenient: %v", err)
+	}
+	var zeroRan, lenientRan []string
+	for _, st := range out.Stages {
+		zeroRan = append(zeroRan, string(st.Name)+"="+string(st.Configured)+"/"+string(st.Ran))
+	}
+	for _, st := range spelled.Stages {
+		lenientRan = append(lenientRan, string(st.Name)+"="+string(st.Configured)+"/"+string(st.Ran))
+	}
+	if !slices.Equal(zeroRan, lenientRan) {
+		t.Errorf("a zero policy ran the stages %v, lenient ran %v, want the same", zeroRan, lenientRan)
+	}
+	if !slices.Equal(hitNames(out.Hits), hitNames(spelled.Hits)) {
+		t.Errorf("a zero policy returned the hits %v and lenient %v, want the same", hitNames(out.Hits), hitNames(spelled.Hits))
+	}
+}
+
+func TestSearchUnknownPolicyIsInvalidArgument(t *testing.T) {
+	// Any value but lenient and strict is unknown, and an unknown policy is
+	// refused before anything is resolved or loaded. The empty value is not
+	// unknown: it reads as lenient (TestSearchWithAnEmptyPolicyRunsLenient).
+	loader := stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := KB{ID: kbID, Root: searchDocs(t)}
+	indexed(t, e, kb.Root, "v1")
+	loads := loader.count()
+
+	for _, policy := range []Policy{"fuzzy", "Lenient", "lenient ", "off"} {
+		req := lenient(kb, "retry policy")
+		req.Policy = policy
+		out, err := e.Search(context.Background(), req)
+		if out.Hits != nil || out.KBs != nil || out.Stages != nil {
+			t.Errorf("Search under the policy %q returned %+v, want no outcome", policy, out)
+		}
+		got := assertError(t, err, CodeInvalidArgument, "")
+		if got.Stage != "" {
+			t.Errorf("Search under the policy %q returned %v, want no stage on it: nothing ran", policy, err)
+		}
+		if got.Cause == nil || !strings.Contains(got.Cause.Error(), strconv.Quote(string(policy))) {
+			t.Errorf("the cause is %v, want one that names the value %q", got.Cause, policy)
+		}
+	}
+	if n := loader.count(); n != loads {
+		t.Errorf("the loader was called %d times in all, want the %d of the build: a refused search loads nothing", n, loads)
+	}
+}
+
+// hitNames names each hit by knowledge base, chunk ID and rank: the evidence
+// of one search and its order, in a form two searches can be compared by.
+func hitNames(hits []Hit) []string {
+	out := make([]string, len(hits))
+	for i, h := range hits {
+		out[i] = fmt.Sprintf("%s/%s#%d", h.KB, h.ChunkID, h.Rank)
+	}
+	return out
 }
 
 func TestSearchMissingIndexNamesKB(t *testing.T) {
