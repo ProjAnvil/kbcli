@@ -662,6 +662,7 @@ Resolved on 2026-11-30 while implementing (ledger rulings P66 to P73):
 - `ApplyProfileOptions` fills the query defaults before it applies the profile, so its notes carry the `Old` values today's `config.ApplyProfile` records (P72; it supersedes the Task 1.7 sentence that said `IndexInfo.Effective` carries no defaults).
 - An empty `Policy` reads as `PolicyLenient` (P73), as an empty `Profile` reads as `ProfileLite` (P59).
 - No intent stage in `Search` until Task 2.2.
+- From the review: a `Search` loads the recorded embedder with `AllowDownload: false` whatever `Options.AllowDownload` says (P74, spec §19 ruling 4); a raw-search error is attributed to the retrieval run only (P75); a stage that did not run because `Model` was nil reports `MODEL_REQUIRED` under both policies (P77). The edge `engine -> internal/agent -> internal/config` is a transient violation accepted until Task 1.9 removes `agent -> config` (P76); Task 1.9's report shows `go list -deps ./engine` naming neither `internal/config` nor `gopkg.in/yaml.v3`.
 
 ### Task 1.9: `Ask` on a per-answer object; `agent` stops importing `config`
 
@@ -767,6 +768,14 @@ Expected: PASS; the grep prints nothing.
 git add engine internal/agent internal/app/model.go internal/app/host.go internal/cli/eval.go
 git commit -m "refactor: answer with a per-answer object and an injected model"
 ```
+
+Resolved before dispatch on 2026-11-30 (ledger rulings P78 to P81):
+
+- `AskRequest` is declared with `KBs []KB`; in this task the engine accepts exactly one entry, and more is `INVALID_ARGUMENT` until Task 4.4 (P78).
+- `Outcome.Status` in this task is `refused`, `extractive` or `answered`; the `degraded` derivation from the stage reports is Tasks 2.3 and 2.4 (P79). Under `PolicyStrict`, `Ask` returns `INVALID_ARGUMENT` until the phase 2 task that brings strict asking (P80).
+- The session orchestration leaves `internal/agent` here and lands in the host at once: `internal/app/session.go` (P81), with `internal/app/app.go` ported at its call sites (construction only), so the TUI and the CLI keep their memory while `internal/app` is not yet a host of the engine. The `git add` line is widened for those two files.
+- `Ask` sets the request's completion function in the context it hands the answer runner (P71); `engine.completeWith` delegates to `agent.CompleteWith`, and the completion-context mechanism moves to its own file in `engine`.
+- The report shows `go list -deps ./engine` naming neither `internal/config` nor `gopkg.in/yaml.v3` (P76).
 
 ### Task 1.10: Settings catalog, profile rules, and the TUI catalog derived from them
 
