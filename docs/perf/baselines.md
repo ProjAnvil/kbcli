@@ -1,0 +1,71 @@
+# Performance baselines
+
+Spec §12 of `docs/specs/2026-11-25-engine-api-spec.md`. These numbers are the
+baseline every later phase of the engine API plan is compared against.
+
+## How to use this file
+
+- There is one row per §12 path and phase. At each phase gate, re-run the
+  commands and append one row per path with the phase's name.
+- A number may not regress by more than 20 percent against its phase 0 row
+  without a note saying why.
+- Run every command from the repository root, one after another, with nothing
+  else heavy on the machine. The `pro` benchmarks use every CPU, so the
+  `Machine` column matters when two phases are compared.
+- The `pro` rows need the neural model, which the benchmarks never download.
+  They skip, and the row is written `not measured: model absent`, unless
+  `KBCLI_BENCH_MODEL_ROOT` names a cache root that already holds the six files
+  of `intfloat/multilingual-e5-small`:
+
+  ```sh
+  export KBCLI_BENCH_MODEL_ROOT="$HOME/.kbcli/model/rembed"
+  ```
+
+- Every benchmark runs over the fixed corpus in `internal/testcorpus`: 2,124
+  chunks in 59 documents, half Chinese and half English, bodies of 600 to 669
+  bytes. A digest in that package's test pins it. One op is one search, one
+  rerank, one full build or one model load.
+- "Median" is the middle of the five (or three) runs that `-count` produces.
+
+Machines:
+
+- `apple-m5-pro`: Apple M5 Pro, 18 CPUs (`hw.ncpu` 18;
+  `hw.perflevel0.physicalcpu` 6, `hw.perflevel1.physicalcpu` 12), 64 GiB,
+  macOS 27.0.1, go1.27.4.
+
+## §12 baselines
+
+| Path | Phase | Date | Machine | Value | Command |
+|---|---|---|---|---|---|
+| `lite` retrieval, no model calls | 0 | 2026-11-29 | apple-m5-pro | 1.37 ms per hybrid search: median 1,368,080 ns/op over five runs, min 1,361,960, max 1,374,012. 861,204 B/op, 182 allocs/op. | `go test ./internal/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 0 | 2026-11-29 | apple-m5-pro | 33.03 s per full build of 2,124 chunks: the median of three runs (30.07 s, 33.03 s, 35.50 s). 64.3 chunks per second (59.8 to 70.6). One op is a fresh index with every chunk embedded through the neural model, then the file saved. | `go test ./internal/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 0 | 2026-11-29 | apple-m5-pro | 2,711 bytes per chunk with the hash embedder (5,759,097 bytes for 2,124 chunks); 3,638 bytes per chunk with the neural embedder (7,728,086 bytes). Every `Update` rewrites the whole file. | `go test ./internal/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 0 | 2026-11-29 | apple-m5-pro | not measured: capability arrives in phase 4 | none until phase 4 |
+| `Status` check, nothing changed | 0 | 2026-11-29 | apple-m5-pro | not measured: arrives in phase 3 | none until phase 3 |
+| Search latency during a full `pro` rebuild | 0 | 2026-11-29 | apple-m5-pro | `BenchmarkProHybridSearch`. Idle: 1.49 s per search, the p50 (median) of five runs at 1,492,125,042 ns/op, min 1.28 s, max 1.55 s. During a full `pro` rebuild: not measured until phase 3. | `go test ./internal/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| `pro` `local_maxsim` rerank, 50 candidates | 0 | 2026-11-29 | apple-m5-pro | `BenchmarkProLocalMaxSimRerank`. 1.20 s per query: median 1,197,725,542 ns/op over five runs, min 1.15 s, max 1.23 s. 32,002,280 to 32,066,120 B/op, 290,833 to 290,966 allocs/op. | `go test ./internal/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 0 | 2026-11-29 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.2 ns per load (median 2.232 ns/op over five runs; it is an empty struct, 0 B/op). `BenchmarkProModelLoad`, neural embedder: 157 ms per load (median 156,561,423 ns/op over five runs, min 153.0 ms, max 172.1 ms; 1.06 GB allocated per load), with the model's files already in the page cache. | `go test ./internal/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
+
+Run-to-run variance on `apple-m5-pro`, from other runs of the same commands:
+the `pro` rerank measured a median of 1.49 s per query (1.48 to 1.68 s) in a
+run taken straight after the three full builds, against the 1.20 s recorded
+above, and the five hybrid-search runs above climb from 1.28 s to 1.55 s,
+each of them after a full neural build in its own setup. The `lite` search
+measured a median of 1.29 ms (1.28 to 1.30 ms) on a lightly loaded machine,
+against the 1.37 ms recorded right after the `pro` runs.
+
+## Cross-compile record
+
+The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
+Run the loop with bash:
+
+```sh
+for spec in "darwin amd64" "darwin arm64" "linux amd64" "linux arm64" "windows amd64"; do
+  set -- $spec
+  GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build ./...
+done
+```
+
+| Phase | Date | Machine | darwin/amd64 | darwin/arm64 | linux/amd64 | linux/arm64 | windows/amd64 |
+|---|---|---|---|---|---|---|---|
+| 0 | 2026-11-29 | apple-m5-pro | ok | ok | ok | ok | ok |
