@@ -243,9 +243,11 @@ Ruling P43, before implementing: a test that needs both `index` and `config` is 
 
 **Files:**
 - Create: `internal/index/signature.go`, `internal/index/signature_test.go`, `internal/index/v3_test.go`
-- Create: `internal/index/testdata/v1.kbvec`, `internal/index/testdata/v2.kbvec` (small files with two chunks, written by hand with the documented layouts)
+- Create: `internal/index/testdata/v1.kbvec`, `v2.kbvec`, `v3.kbvec` (small files with the same two chunks and two sources; v1 and v2 are produced with the writer at the base commit before any code changes, v3 with this task's writer; `.gitignore` ignores `*.kbvec`, so they are force-added)
 - Modify: `internal/index/types.go`, `format.go`, `header.go`, `store.go`, and the tests in `internal/index` that assert the file version
-- Modify: `internal/ingest/types.go` (`const ChunkerVersion = "per-ext-v1"`), `internal/config/config.go` (`ChunkerVersion = ingest.ChunkerVersion`; `IndexSignature` and `IndexSignatureChanges` delegate)
+- Modify: `internal/ingest/types.go` (`const ChunkerVersion = index.ChunkerVersion`), `internal/config/config.go` (`ChunkerVersion = ingest.ChunkerVersion`; `IndexSignature` and `IndexSignatureChanges` delegate). The one definition is `index.ChunkerVersion = "per-ext-v1"` in `signature.go` (ledger ruling P49: `ingest` imports `index`, so the literal cannot live in `ingest` and serve `index.Signature`)
+- Modify: `internal/retrieval/retrieval_test.go` (`fakeStore` gains the two `Store` methods)
+- Create: `internal/tui/stub_store_test.go` (`stubStore` gains the two methods; the existing `app_test.go` is protected, ruling P45)
 
 **Interfaces:**
 - Produces:
@@ -282,19 +284,21 @@ SourceTag() string
 SetSourceTag(tag string)
 ```
 
-Header layout for v3: the v2 layout, then one length-prefixed `SourceTag` string, then the gob payload. `readHeader` accepts 1, 2 and 3; the error for anything else names all three. `PeekRoot` and `PeekBuildSignature` are rewritten on `PeekHeader`.
+Header layout for v3: the v2 layout, then one length-prefixed `SourceTag` string, then the gob payload. `readHeader` accepts 1, 2 and 3; the error for anything else names all three. `PeekRoot` and `PeekBuildSignature` are rewritten on `PeekHeader`. The comparisons that mean "has a build signature" and "has a source tag" use the named constants `signatureFileVersion = 2` and `sourceTagFileVersion = 3`, never `FileVersion` (ledger ruling P51: a comparison against `FileVersion` misreads the previous version the day the constant moves).
 
-`Signature` emits today's keys in today's order, then `|exclude_hidden=true` only when `ExcludeHidden` is on. `SignatureChanges` reads a missing `exclude_hidden` as `false`.
+`Signature` emits today's keys in today's order, then `|exclude_hidden=true` only when `ExcludeHidden` is on. `SignatureChanges` reads a missing `exclude_hidden` as `false`. `Signature` appends `embed_domain=` + `embed.RembedDomainVersion` for the rembed provider itself, since `SignatureInput` has no field for it (ruling P46), and `chunker=` from `index.ChunkerVersion` (ruling P49).
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
 func TestV3RoundTrip(t *testing.T)            // Save writes Version 3; Load and PeekHeader return the SourceTag
-func TestV1AndV2FilesLoad(t *testing.T)       // both fixtures load with a 384-wide fake embedder; SourceTag ""; v1 BuildSignature ""
-func TestSignatureMatchesConfigSignature(t *testing.T) // for a 3x2x3 matrix of chunk sizes, strategies and embedders
+func TestV1AndV2FilesLoad(t *testing.T)       // both fixtures load with a 384-wide fake embedder; SourceTag ""; v1 BuildSignature ""; each fixture's version bytes are asserted
+func TestV3FixtureLoads(t *testing.T)         // the committed v3 fixture: version bytes 3, PeekHeader and Load return its tag (ruling P51)
+func TestSignatureMatchesConfigSignature(t *testing.T) // package index_test; 18 cells (3x2x3) compare cfg.IndexSignature() with a string the test writes out key by key (ruling P50), plus the v0.4.1 default literals for local and rembed (ruling P48) and two full exclude_hidden-on literals
 func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T)
 // stored "chunk_size=4000|...|embedder=local|embed_model=" with ExcludeHidden false -> nil;
 // with ExcludeHidden true -> []string{"exclude_hidden"}.
+func TestV2FixtureWithV041SignatureIsNotStale(t *testing.T) // Review Focus 1 in its literal form: the signature peeked from v2.kbvec, compared with config.Default(), reports no change
 func TestReadPayloadNeedsNoEmbedder(t *testing.T) // returns the two chunks and two sources of v2.kbvec
 ```
 
@@ -313,9 +317,12 @@ Expected: PASS. An existing `index` test that asserts a different file version i
 - [ ] **Step 5: Commit**
 
 ```sh
-git add internal/index internal/ingest/types.go internal/config/config.go
+git add internal/index internal/ingest/types.go internal/config/config.go internal/retrieval/retrieval_test.go internal/tui/stub_store_test.go
+git add -f internal/index/testdata/v1.kbvec internal/index/testdata/v2.kbvec internal/index/testdata/v3.kbvec
 git commit -m "feat: add index format v3 with a source tag and a shared build signature"
 ```
+
+Corrected on 2026-11-29 while implementing (ledger rulings P43 to P51). The first version of this task: put `ChunkerVersion` in `ingest`, which cannot serve `index.Signature`; did not name the two existing `Store` fakes, one of them in a protected TUI test file; said the fixtures are "written by hand", which cannot produce a gob record; and let the parity test compare `config.IndexSignature` with `index.Signature` across a mapper written in the test, which proves only that two mappers agree once `config` delegates. `TestUnsupportedFileVersion` moved from a hard-coded version 3 to `FileVersion + 1`.
 
 ### Task 1.5: Vocabularies and `Error`
 
@@ -334,7 +341,7 @@ Spec §5 "Typed vocabularies", "Errors are `*engine.Error{Code, Stage, Cause}` w
 ```go
 func TestCodesAreUnique(t *testing.T)                 // 16 codes, no duplicates
 func TestVocabulariesAreStable(t *testing.T)          // each enumeration returns its declared values in declared order
-func TestEveryStageRanValueIsKnown(t *testing.T)      // for each StageName, every RanValues entry is one of contract §6's row for that stage
+func TestEveryStageRanValueIsKnown(t *testing.T)      // for each StageName, every RanValues entry is one of spec §6's table for that stage, read without its memory row
 func TestErrorUnwrapAndIs(t *testing.T)               // errors.Is(err, cause); errors.Is(&Error{Code: CodeCanceled}, ErrCanceled); not for another code
 func TestErrorMessage(t *testing.T)                   // "engine: INDEX_INCOMPATIBLE in index (docs): built with another embedder"
 ```
@@ -357,6 +364,8 @@ Expected: PASS.
 git add engine
 git commit -m "feat: add the engine vocabularies and error type"
 ```
+
+Resolved on 2026-11-29 while implementing: `IntentMode` and its four constants are declared in `report.go` (no `query.go` exists yet); `type WarningKind string` with `WarningStaleIndex` as its only kind and no `StageMemory`, because the engine keeps no conversation memory (spec §19 ruling 9); the per-stage `ConfiguredValues` and `RanValues` are the cells of spec §6's table without its memory row (translation adds `skipped` from the fallback column, generation adds `extractive`, index is `host-managed` / `ready`, `refused`); every enumeration returns a fresh slice; there are no exported constants for stage values, since the contract names none. Ledger ruling P52: `(*Error).Error`, `Unwrap` and `Is` are nil-receiver safe, because `StageReport.Err` is a `*Error` that is nil for a stage that did not fail and a host that puts it into an `error` must not panic `errors.Is`, `errors.As` or `fmt`.
 
 ### Task 1.6: Engine skeleton: `Open`, `Close`, `Models`, knowledge-base validation
 
