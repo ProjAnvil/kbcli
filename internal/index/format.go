@@ -63,6 +63,8 @@ const (
 	// signature. FileVersion moves on with every field the format gains; this
 	// one does not, so "has a signature" keeps meaning version 2 or newer.
 	signatureFileVersion = 2
+	// sourceTagFileVersion is likewise the first version that carries a source tag.
+	sourceTagFileVersion = 3
 )
 
 // diskPayload is the one gob record that follows the header. Fields are
@@ -110,7 +112,7 @@ func writeHeader(w io.Writer, h Header) error {
 		}
 	}
 	// Version 3 and newer append the source tag after the signature.
-	if h.Version >= FileVersion {
+	if h.Version >= sourceTagFileVersion {
 		if err := writeLPString(w, h.SourceTag); err != nil {
 			return fmt.Errorf("index: write source tag: %w", err)
 		}
@@ -165,7 +167,7 @@ func readHeader(r io.Reader) (Header, error) {
 		h.BuildSignature = sig
 	}
 	// Only version 3 and newer carry a source tag; the same rule applies.
-	if h.Version >= FileVersion {
+	if h.Version >= sourceTagFileVersion {
 		tag, err := readLPString(r)
 		if err != nil {
 			return h, fmt.Errorf("index: read source tag: %w", err)

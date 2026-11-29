@@ -6,7 +6,9 @@ package index_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,36 +24,55 @@ import (
 const (
 	v041LiteSignature = "chunk_size=4000|chunk_overlap=200|section_size=1000|chunk_strategy=auto|chunker=per-ext-v1|embedder=local|embed_model="
 	v041ProSignature  = "chunk_size=4000|chunk_overlap=200|section_size=1000|chunk_strategy=auto|chunker=per-ext-v1|embedder=rembed|embed_model=|embed_domain=v2"
+
+	// The same two settings with hidden files excluded. exclude_hidden is the
+	// one key added since v0.4.1, and it comes last, after embed_domain.
+	liteExcludeHiddenSignature = "chunk_size=4000|chunk_overlap=200|section_size=1000|chunk_strategy=auto|chunker=per-ext-v1|embedder=local|embed_model=|exclude_hidden=true"
+	proExcludeHiddenSignature  = "chunk_size=4000|chunk_overlap=200|section_size=1000|chunk_strategy=auto|chunker=per-ext-v1|embedder=rembed|embed_model=|embed_domain=v2|exclude_hidden=true"
 )
 
-// inputFor fills a SignatureInput from the index-affecting fields of cfg.
-// ExcludeHidden stays off: no config field controls it yet (decision A6).
-func inputFor(cfg *config.Config) index.SignatureInput {
+// defaultInput is the default index-affecting settings as Signature takes
+// them: the values of config.Default(), written out here so that no mapper of
+// this file's own stands between the literals and the code under test.
+func defaultInput() index.SignatureInput {
 	return index.SignatureInput{
-		ChunkSize:     cfg.ChunkSize,
-		ChunkOverlap:  cfg.ChunkOverlap,
-		SectionSize:   cfg.SectionSize,
-		ChunkStrategy: cfg.ChunkStrategy,
-		Embedder:      cfg.Embedder,
-		EmbedModel:    cfg.EmbedModel,
+		ChunkSize:     4000,
+		ChunkOverlap:  200,
+		SectionSize:   1000,
+		ChunkStrategy: "auto",
+		Embedder:      "local",
 	}
 }
 
+// TestSignatureMatchesConfigSignature checks two things. Signature turns the
+// default settings into the signatures v0.4.1 wrote, and into those plus
+// exclude_hidden=true when hidden files are excluded. And across varied
+// settings, config.IndexSignature carries every config field into the
+// signature: each cell of the matrix compares it with a string this file
+// writes out key by key (ruling P50).
 func TestSignatureMatchesConfigSignature(t *testing.T) {
-	t.Run("v0.4.1 literals", func(t *testing.T) {
-		if got := index.Signature(inputFor(config.Default())); got != v041LiteSignature {
+	t.Run("literals", func(t *testing.T) {
+		if got := index.Signature(defaultInput()); got != v041LiteSignature {
 			t.Errorf("lite signature:\n want %s\n got  %s", v041LiteSignature, got)
 		}
-		// The rembed row pins the embed_domain tail (ruling P46).
-		pro := config.Default()
-		pro.Embedder = config.ProviderRembed
-		if got := index.Signature(inputFor(pro)); got != v041ProSignature {
+		// The rembed rows pin the embed_domain tail (ruling P46).
+		pro := defaultInput()
+		pro.Embedder = "rembed"
+		if got := index.Signature(pro); got != v041ProSignature {
 			t.Errorf("pro signature:\n want %s\n got  %s", v041ProSignature, got)
+		}
+		liteOn := defaultInput()
+		liteOn.ExcludeHidden = true
+		if got := index.Signature(liteOn); got != liteExcludeHiddenSignature {
+			t.Errorf("lite signature with ExcludeHidden:\n want %s\n got  %s", liteExcludeHiddenSignature, got)
+		}
+		pro.ExcludeHidden = true
+		if got := index.Signature(pro); got != proExcludeHiddenSignature {
+			t.Errorf("pro signature with ExcludeHidden:\n want %s\n got  %s", proExcludeHiddenSignature, got)
 		}
 	})
 
-	// A 3x2x3 matrix of chunk sizes, strategies and embedders against the
-	// signature config computes for the same settings.
+	// A 3x2x3 matrix of chunk sizes, strategies and embedders.
 	sizes := []struct{ chunk, overlap, section int }{
 		{4000, 200, 1000},
 		{1200, 50, 700},
@@ -73,14 +94,36 @@ func TestSignatureMatchesConfigSignature(t *testing.T) {
 					cfg := config.Default()
 					cfg.ChunkSize, cfg.ChunkOverlap, cfg.SectionSize = sz.chunk, sz.overlap, sz.section
 					cfg.ChunkStrategy, cfg.Embedder, cfg.EmbedModel = strategy, e.provider, e.model
-					want := cfg.IndexSignature()
 
-					in := inputFor(cfg)
-					if got := index.Signature(in); got != want {
-						t.Errorf("Signature:\n want %s\n got  %s", want, got)
+					// The signature of these settings, written out key by key
+					// from the config's fields. chunker and embed_domain are
+					// not settings: their values are the code's own.
+					want := "chunk_size=" + strconv.Itoa(cfg.ChunkSize) +
+						"|chunk_overlap=" + strconv.Itoa(cfg.ChunkOverlap) +
+						"|section_size=" + strconv.Itoa(cfg.SectionSize) +
+						"|chunk_strategy=" + cfg.ChunkStrategy +
+						"|chunker=per-ext-v1" +
+						"|embedder=" + cfg.Embedder +
+						"|embed_model=" + cfg.EmbedModel
+					if e.provider == config.ProviderRembed {
+						want += "|embed_domain=v2"
 					}
-					// The one key v0.4.1 never wrote is appended, and only
-					// when the option is on.
+					// With hidden files still indexed there is no exclude_hidden
+					// key at all.
+					if got := cfg.IndexSignature(); got != want {
+						t.Errorf("config.IndexSignature:\n want %s\n got  %s", want, got)
+					}
+
+					// With them excluded, exclude_hidden=true is appended
+					// last, after embed_domain.
+					in := index.SignatureInput{
+						ChunkSize:     sz.chunk,
+						ChunkOverlap:  sz.overlap,
+						SectionSize:   sz.section,
+						ChunkStrategy: strategy,
+						Embedder:      e.provider,
+						EmbedModel:    e.model,
+					}
 					in.ExcludeHidden = true
 					if got, wantOn := index.Signature(in), want+"|exclude_hidden=true"; got != wantOn {
 						t.Errorf("Signature with ExcludeHidden:\n want %s\n got  %s", wantOn, got)
@@ -103,10 +146,27 @@ func TestChunkerVersionHasOneDefinition(t *testing.T) {
 	}
 }
 
+// TestV2FixtureWithV041SignatureIsNotStale is plan Review Focus 1 in its
+// literal form: the index v0.4.1 built, read back from its file, is not stale
+// under today's default config. The signature is checked against the literal
+// first, because an empty one also reports no change and would let this pass.
+func TestV2FixtureWithV041SignatureIsNotStale(t *testing.T) {
+	sig, err := index.PeekBuildSignature(filepath.Join("testdata", "v2.kbvec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig != v041LiteSignature {
+		t.Fatalf("v2.kbvec carries %q, want the signature v0.4.1 wrote for config.Default()", sig)
+	}
+	if got := config.IndexSignatureChanges(sig, config.Default()); got != nil {
+		t.Fatalf("the index v0.4.1 built is reported stale under today's config: %v", got)
+	}
+}
+
 func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T) {
 	// v2.kbvec carries exactly this signature: v0.4.1 never wrote an
 	// exclude_hidden key, and the index it built must not be reported stale.
-	off := inputFor(config.Default())
+	off := defaultInput()
 	if got := index.SignatureChanges(v041LiteSignature, off); got != nil {
 		t.Fatalf("a v0.4.1 index with hidden files still indexed: want no change, got %v", got)
 	}
@@ -128,10 +188,10 @@ func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T) {
 }
 
 func TestSignatureChangesReportsSortedFieldNames(t *testing.T) {
-	current := inputFor(config.Default())
+	current := defaultInput()
 
-	// Every drifted key is named, in path order regardless of where it sits
-	// in the signature, including keys no setting edits directly.
+	// Every drifted key is named, sorted, regardless of where it sits in the
+	// signature, including keys no setting edits directly.
 	stored := "chunk_size=300|chunk_overlap=200|section_size=1000|chunk_strategy=fixed|chunker=per-ext-v1|embedder=local|embed_model=x-large"
 	if got, want := index.SignatureChanges(stored, current), []string{"chunk_size", "chunk_strategy", "embed_model"}; !slices.Equal(got, want) {
 		t.Errorf("drifted fields: want %v, got %v", want, got)

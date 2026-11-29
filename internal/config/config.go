@@ -91,9 +91,9 @@ const (
 	ChunkStrategyFixed = "fixed"
 
 	// ChunkerVersion is the SPLITTER_VERSION equivalent for the per-extension
-	// chunker registry. It is defined in internal/ingest, which owns the
-	// chunkers. The name stays so the rest of kbcli keeps reading it from
-	// here.
+	// chunker registry. It is defined in internal/index, whose build signature
+	// seals it into the vector file, and re-exported by internal/ingest. The
+	// name stays so the rest of kbcli keeps reading it from here.
 	ChunkerVersion = ingest.ChunkerVersion
 
 	// Retrieval profiles are product tiers: supported combinations of
