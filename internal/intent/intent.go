@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/i18n"
 )
 
@@ -27,6 +26,15 @@ const (
 	EngineOff  = "off"
 	EngineLLM  = "llm"
 	EngineRule = "rule"
+)
+
+// Mode values are the configured intent modes. Off disables routing, binary
+// chooses between direct and RAG, and adaptive also splits RAG into quick and
+// deep.
+const (
+	ModeOff      = "off"
+	ModeBinary   = "binary"
+	ModeAdaptive = "adaptive"
 )
 
 // Decision is the routing result for one message.
@@ -47,15 +55,16 @@ type Classifier struct {
 	complete CompleteFunc
 }
 
-// New builds a classifier. An empty mode or config disables routing, which
-// keeps zero-value test configs on the original full-RAG path.
-func New(cfg *config.Config, complete CompleteFunc) *Classifier {
-	if cfg == nil || cfg.IntentMode == "" || cfg.IntentMode == config.IntentOff {
-		return &Classifier{mode: config.IntentOff, lang: i18n.LangEn}
+// New builds a classifier. An empty mode disables routing, which keeps
+// zero-value configurations on the original full-RAG path. The language is
+// normalized by i18n.Parse.
+func New(mode, lang string, complete CompleteFunc) *Classifier {
+	if mode == "" || mode == ModeOff {
+		return &Classifier{mode: ModeOff, lang: i18n.LangEn}
 	}
 	return &Classifier{
-		mode:     cfg.IntentMode,
-		lang:     i18n.Parse(cfg.Language),
+		mode:     mode,
+		lang:     i18n.Parse(lang),
 		complete: complete,
 	}
 }
@@ -63,7 +72,7 @@ func New(cfg *config.Config, complete CompleteFunc) *Classifier {
 // Classify returns a routing decision for message. It never returns an error:
 // an unusable LLM response falls back to the deterministic rule router.
 func (c *Classifier) Classify(ctx context.Context, message string) Decision {
-	if c == nil || c.mode == config.IntentOff {
+	if c == nil || c.mode == ModeOff {
 		return Decision{Intent: RAG, Engine: EngineOff, Reason: "disabled"}
 	}
 	msg := strings.TrimSpace(message)
@@ -87,7 +96,7 @@ func (c *Classifier) Classify(ctx context.Context, message string) Decision {
 }
 
 func (c *Classifier) allowed() []string {
-	if c.mode == config.IntentBinary {
+	if c.mode == ModeBinary {
 		return []string{Direct, RAG}
 	}
 	return []string{Direct, QuickRAG, DeepRAG}
@@ -95,7 +104,7 @@ func (c *Classifier) allowed() []string {
 
 func (c *Classifier) llmRoute(ctx context.Context, msg string) (Decision, bool) {
 	descKey := "intent.desc_adaptive"
-	if c.mode == config.IntentBinary {
+	if c.mode == ModeBinary {
 		descKey = "intent.desc_binary"
 	}
 	system := c.lang.T("intent.task") + "\n" + c.lang.T(descKey)
@@ -128,7 +137,7 @@ func (c *Classifier) ruleRoute(msg string) Decision {
 	if smalltalkRE.MatchString(lower) && !domainHintRE.MatchString(lower) {
 		return Decision{Intent: Direct, Engine: EngineRule, Reason: "smalltalk_or_help"}
 	}
-	if c.mode == config.IntentBinary {
+	if c.mode == ModeBinary {
 		return Decision{Intent: RAG, Engine: EngineRule, Reason: "default"}
 	}
 	if deepHintRE.MatchString(lower) {

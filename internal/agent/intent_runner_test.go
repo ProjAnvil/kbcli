@@ -29,7 +29,7 @@ func intentRunner(t *testing.T, choice string, completeText string) (*runner, *f
 		retriever:  ret,
 		sink:       newSink(),
 		agent:      stub,
-		classifier: intent.New(cfg, intent.CompleteFunc(completion)),
+		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(completion)),
 		complete:   completion,
 	}
 	return r, ret, stub
@@ -96,7 +96,7 @@ func TestAskDirectFallsBackWhenClassifierOffline(t *testing.T) {
 		cfg:        cfg,
 		retriever:  &fakeRetriever{},
 		sink:       newSink(),
-		classifier: intent.New(cfg, intent.CompleteFunc(offline)),
+		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(offline)),
 		complete:   offline,
 	}
 	answer, hits, err := r.Ask(context.Background(), nil, "hello")

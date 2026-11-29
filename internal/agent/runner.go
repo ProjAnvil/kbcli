@@ -161,7 +161,7 @@ func newRunner(cfg *config.Config, store index.Store, sink Sink, sess *session.S
 		streamer:   ag,
 		sess:       sess,
 		ledger:     ledger,
-		classifier: intent.New(cfg, intent.CompleteFunc(complete)),
+		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(complete)),
 		complete:   complete,
 		activeLang: i18n.Parse(cfg.Language),
 	}, nil

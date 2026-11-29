@@ -218,7 +218,7 @@ func TestAskStreamDirectKeepsShortAnswer(t *testing.T) {
 		sink:       newSink(),
 		agent:      stub,
 		streamer:   stub,
-		classifier: intent.New(cfg, intent.CompleteFunc(completion)),
+		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(completion)),
 		complete:   completion,
 	}
 

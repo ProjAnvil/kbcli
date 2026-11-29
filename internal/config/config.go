@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/internal/intent"
 	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"gopkg.in/yaml.v3"
 )
@@ -43,9 +44,12 @@ const (
 	// IntentProviderInherit reuses the global chat provider, model and key.
 	IntentProviderInherit = "inherit"
 
-	IntentOff      = "off"
-	IntentBinary   = "binary"
-	IntentAdaptive = "adaptive"
+	// The intent modes are defined in internal/intent, which must not depend
+	// on this package. These names stay so the rest of kbcli keeps reading
+	// them from here.
+	IntentOff      = intent.ModeOff
+	IntentBinary   = intent.ModeBinary
+	IntentAdaptive = intent.ModeAdaptive
 
 	DefaultOpenAIBaseURL    = "https://api.openai.com/v1"
 	DefaultAnthropicBaseURL = "https://api.anthropic.com/v1"
