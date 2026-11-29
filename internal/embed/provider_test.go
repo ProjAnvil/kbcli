@@ -1,6 +1,7 @@
 package embed
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,63 +111,87 @@ func TestNewRembedInvalidRefOffline(t *testing.T) {
 	}
 }
 
-// When neither cache variable is configured, newRembed sets REMBED_CACHE to
-// <user cache dir>/rembed before Load. The ref is an invalid local path so
-// Load fails offline; the side effect is what this test asserts.
-func TestNewRembedConfiguresCache(t *testing.T) {
-	t.Setenv("HF_HOME", "")
+// When REMBED_CACHE is unset, New looks where rembed itself downloads: the
+// user cache directory. Before Load existed, newRembed set REMBED_CACHE to
+// <user cache dir>/rembed and left rembed to find the model there. The
+// directory is the same; what changed is that nothing is written any more.
+func TestNewRembedUsesTheUserCacheDir(t *testing.T) {
+	isolateHome(t)
+	useEmptyExecutableDir(t)
 	t.Setenv("REMBED_CACHE", "")
-	ref := filepath.Join(t.TempDir(), "missing-model")
-	if _, err := New(ProviderRembed, ref); err == nil {
-		t.Fatal("New(rembed, invalid ref): expected an offline Load error")
-	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatalf("os.UserCacheDir: %v", err)
 	}
-	want := filepath.Join(cache, "rembed")
-	if got := os.Getenv("REMBED_CACHE"); got != want {
-		t.Errorf("REMBED_CACHE = %q, want %q", got, want)
+	dir := filepath.Join(cache, "rembed", "intfloat--multilingual-e5-small")
+	plantModel(t, dir)
+	rec := recordRembedLoads(t)
+
+	before := envSnapshot()
+	if _, err := New(ProviderRembed, ""); !errors.Is(err, errLoadStub) {
+		t.Fatalf("New(rembed) error = %v, want the stub's error", err)
 	}
+	rec.assertLoadedFrom(t, dir)
+	assertEnvUnchanged(t, before)
 }
 
-// An already-configured cache must be left untouched.
-func TestNewRembedRespectsExistingCache(t *testing.T) {
-	t.Setenv("HF_HOME", "")
-	t.Setenv("REMBED_CACHE", "/custom/cache")
-	ref := filepath.Join(t.TempDir(), "missing-model")
-	_, _ = New(ProviderRembed, ref)
-	if got := os.Getenv("REMBED_CACHE"); got != "/custom/cache" {
-		t.Errorf("REMBED_CACHE = %q, want %q (existing value must be preserved)", got, "/custom/cache")
+// An already-configured REMBED_CACHE names the cache the model is read from,
+// and New leaves the variable exactly as it found it.
+func TestNewRembedUsesRembedCache(t *testing.T) {
+	isolateHome(t)
+	useEmptyExecutableDir(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "intfloat--multilingual-e5-small")
+	plantModel(t, dir)
+	t.Setenv("REMBED_CACHE", root)
+	rec := recordRembedLoads(t)
+
+	before := envSnapshot()
+	if _, err := New(ProviderRembed, ""); !errors.Is(err, errLoadStub) {
+		t.Fatalf("New(rembed) error = %v, want the stub's error", err)
 	}
+	rec.assertLoadedFrom(t, dir)
+	assertEnvUnchanged(t, before)
 }
 
 // A full offline archive ships the pro-tier weights in rembed cache layout
-// beside the binary. configureRembedCache must prefer it over the Hub.
-func TestConfigureRembedCachePrefersOfflineBundle(t *testing.T) {
+// beside the binary. Load must prefer it over the Hub: the model is read from
+// the archive, with downloads disabled, and the environment is not touched.
+func TestLoadPrefersOfflineBundle(t *testing.T) {
+	isolateHome(t)
 	root := t.TempDir()
 	dir := filepath.Join(root, "model", "rembed", "intfloat--multilingual-e5-small")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []string{"config.json", "model.safetensors"} {
-		if err := os.WriteFile(filepath.Join(dir, f), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	orig := executableDir
-	executableDir = func() string { return root }
-	t.Cleanup(func() { executableDir = orig })
+	plantModel(t, dir)
+	useExecutableDir(t, root)
 	t.Setenv("REMBED_CACHE", "")
-	t.Setenv("HF_HOME", "")
+	rec := recordRembedLoads(t)
 
-	if err := configureRembedCache(DefaultRembedRef); err != nil {
-		t.Fatalf("configureRembedCache: %v", err)
+	before := envSnapshot()
+	if _, err := Load(ProviderRembed, DefaultRembedRef, LoadOptions{}); !errors.Is(err, errLoadStub) {
+		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
 	}
-	want := filepath.Join(root, "model", "rembed")
-	if got := os.Getenv("REMBED_CACHE"); got != want {
-		t.Fatalf("REMBED_CACHE = %q, want %q", got, want)
+	rec.assertLoadedFrom(t, dir)
+	assertEnvUnchanged(t, before)
+}
+
+// An explicitly configured REMBED_CACHE outranks the bundle, as it always has
+// for New: the variable is how an operator points kbcli at a copy of the model
+// of their own instead of the one shipped beside the binary.
+func TestLoadPrefersRembedCacheOverOfflineBundle(t *testing.T) {
+	isolateHome(t)
+	bundle := t.TempDir()
+	plantModel(t, filepath.Join(bundle, "model", "rembed", "intfloat--multilingual-e5-small"))
+	useExecutableDir(t, bundle)
+	root := t.TempDir()
+	dir := filepath.Join(root, "intfloat--multilingual-e5-small")
+	plantModel(t, dir)
+	t.Setenv("REMBED_CACHE", root)
+	rec := recordRembedLoads(t)
+
+	if _, err := Load(ProviderRembed, DefaultRembedRef, LoadOptions{}); !errors.Is(err, errLoadStub) {
+		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
 	}
+	rec.assertLoadedFrom(t, dir)
 }
 
 // A partial or unrelated bundle must not be trusted, and an explicit cache
@@ -196,13 +221,18 @@ func TestBundledRembedCacheRejectsIncompleteAndUnsafeRefs(t *testing.T) {
 		}
 	}
 
-	t.Setenv("REMBED_CACHE", "/explicit/cache")
-	if err := configureRembedCache(DefaultRembedRef); err != nil {
-		t.Fatalf("configureRembedCache: %v", err)
+	// An explicit cache wins over a bundle, and is left as it was.
+	cache := t.TempDir()
+	cached := filepath.Join(cache, "intfloat--multilingual-e5-small")
+	plantModel(t, cached)
+	t.Setenv("REMBED_CACHE", cache)
+	rec := recordRembedLoads(t)
+	before := envSnapshot()
+	if _, err := New(ProviderRembed, DefaultRembedRef); !errors.Is(err, errLoadStub) {
+		t.Fatalf("New(rembed) error = %v, want the stub's error", err)
 	}
-	if got := os.Getenv("REMBED_CACHE"); got != "/explicit/cache" {
-		t.Fatalf("explicit cache overwritten: %q", got)
-	}
+	rec.assertLoadedFrom(t, cached)
+	assertEnvUnchanged(t, before)
 }
 
 // The default neural ref must be one rembed actually supports. The offline

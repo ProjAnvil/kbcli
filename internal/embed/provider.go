@@ -1,22 +1,12 @@
 package embed
 
-import (
-	"fmt"
-	"strings"
-)
+import "strings"
 
-// newForProvider dispatches a provider name to its constructor. modelRef is
-// ignored by the local provider.
+// newForProvider is the body of New. New predates Load and keeps what it has
+// always done: a missing model may be downloaded, and the cache is rembed's
+// own. Load takes both decisions as arguments.
 func newForProvider(provider, modelRef string) (Embedder, error) {
-	switch provider {
-	case ProviderLocal:
-		return newLocal(), nil
-	case ProviderRembed:
-		return newRembed(resolveRembedRef(modelRef))
-	default:
-		return nil, fmt.Errorf("embed: unknown provider %q (valid providers: %q, %q)",
-			provider, ProviderLocal, ProviderRembed)
-	}
+	return Load(provider, modelRef, LoadOptions{AllowDownload: true})
 }
 
 // resolveRembedRef trims the model reference and falls back to the default

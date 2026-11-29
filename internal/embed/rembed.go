@@ -53,17 +53,11 @@ var executableDir = func() string {
 	return filepath.Dir(exe)
 }
 
-// bundledRembedCache locates a rembed cache shipped next to the executable.
-// Offline archives place weights at model/rembed/<org>--<name>/, the exact
-// layout hub.Ensure uses below $REMBED_CACHE. Pointing REMBED_CACHE at that
-// root makes every file look already present, so pro indexing and querying
-// need no network access. Only a directory containing both config.json and
-// model.safetensors is trusted; a partial bundle falls through to the Hub.
-func bundledRembedCache(ref string) string {
-	root := executableDir()
-	if root == "" {
-		return ""
-	}
+// rembedCacheLeaf is the directory name rembed gives the model named by ref
+// below a cache root: the Hub model id with every "/" replaced by "--". It is
+// empty when ref cannot name a cached model, so that a path, or an id
+// containing "..", is never joined under a cache root.
+func rembedCacheLeaf(ref string) string {
 	name := strings.TrimPrefix(ref, "hf:")
 	if filepath.IsAbs(name) || !strings.Contains(name, "/") || strings.Contains(name, "..") {
 		return ""
@@ -72,67 +66,78 @@ func bundledRembedCache(ref string) string {
 	if leaf == "" || strings.ContainsAny(leaf, `\/:`) {
 		return ""
 	}
-	dir := filepath.Join(root, "model", "rembed", leaf)
+	return leaf
+}
+
+// rembedModelPresent reports whether dir holds a model rembed can load as is.
+// Only config.json and model.safetensors are required: they are what a
+// finished download and a bundled archive always have, and a directory with
+// both is loaded rather than fetched again.
+func rembedModelPresent(dir string) bool {
 	for _, f := range []string{"config.json", "model.safetensors"} {
 		fi, err := os.Stat(filepath.Join(dir, f))
 		if err != nil || !fi.Mode().IsRegular() {
-			return ""
+			return false
 		}
+	}
+	return true
+}
+
+// bundledRembedCache locates a rembed cache shipped next to the executable.
+// Offline archives place weights at model/rembed/<org>--<name>/, the exact
+// layout hub.Ensure uses below $REMBED_CACHE. Loading the model from that
+// directory means pro indexing and querying need no network access. Only a
+// directory containing both config.json and model.safetensors is trusted; a
+// partial bundle falls through to the next cache.
+//
+// It is a package variable because the lookup is leaving this package: a host
+// that knows where its bundle is passes the directory as LoadOptions.CacheDir
+// instead.
+var bundledRembedCache = func(ref string) string {
+	root := executableDir()
+	if root == "" {
+		return ""
+	}
+	leaf := rembedCacheLeaf(ref)
+	if leaf == "" {
+		return ""
+	}
+	if !rembedModelPresent(filepath.Join(root, "model", "rembed", leaf)) {
+		return ""
 	}
 	return filepath.Join(root, "model", "rembed")
 }
 
-// configureRembedCache picks the weight source before rembed.Load. Priority:
-// an explicitly configured REMBED_CACHE, a bundled offline archive next to the
-// executable, then the user cache directory. HF_HOME alone only affects the
-// auth token, so it does not suppress the user cache default.
-func configureRembedCache(ref string) error {
-	if os.Getenv("REMBED_CACHE") != "" {
-		return nil
+// loadRembedModel is the one call into rembed.Load. It is a variable so that
+// tests can record what Load asks for instead of reading or downloading
+// weights.
+//
+// Weight-only int8 cuts weight traffic about 4x with cosine >= 0.999 against
+// fp32. rembed falls back to fp32 on CPUs without AVX2+FMA. A positive workers
+// caps the CPU one embed call uses; zero is rembed's own default and is not
+// passed.
+var loadRembedModel = func(ref string, workers int) (*rembed.Embedder, error) {
+	opts := []rembed.Option{rembed.WithInt8()}
+	if workers > 0 {
+		opts = append(opts, rembed.WithWorkers(workers))
 	}
-	if bundled := bundledRembedCache(ref); bundled != "" {
-		if err := os.Setenv("REMBED_CACHE", bundled); err != nil {
-			return fmt.Errorf("embed: set REMBED_CACHE for bundled model: %w", err)
-		}
-		return nil
-	}
-	if os.Getenv("HF_HOME") != "" {
-		return nil
-	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return fmt.Errorf("embed: resolve user cache dir for rembed: %w", err)
-	}
-	if err := os.Setenv("REMBED_CACHE", filepath.Join(cache, "rembed")); err != nil {
-		return fmt.Errorf("embed: set REMBED_CACHE: %w", err)
-	}
-	return nil
+	return rembed.Load(ref, opts...)
 }
 
-// newRembed loads the neural model identified by ref. Nothing is downloaded at
-// package init; rembed.Load may fetch weights from the Hugging Face Hub on the
-// first explicit New(rembed, ...) call.
-//
-// Cache layout: a full offline release ships the model under model/rembed/
-// beside the binary and is preferred automatically. Otherwise, when neither
-// REMBED_CACHE nor HF_HOME is set, REMBED_CACHE is set to
-// <user cache dir>/rembed so downloaded weights are reused across runs. This
-// mirrors rembed's own default but is set explicitly via the environment so
-// the location is predictable for operators.
-func newRembed(ref string) (*rembedEmbedder, error) {
-	if err := configureRembedCache(ref); err != nil {
-		return nil, err
-	}
-
-	// Weight-only int8 cuts weight traffic about 4x with cosine >= 0.999
-	// against fp32. rembed falls back to fp32 on CPUs without AVX2+FMA.
-	m, err := rembed.Load(ref, rembed.WithInt8())
+// newRembed opens the model rembed.Load is pointed at by loadRef and adapts it
+// to the Embedder contract. ref is the configured model reference: it names
+// the retrieval domain and the errors, whichever directory or Hub id the
+// weights come from. Nothing is downloaded at package init; rembedLoadRef
+// decides whether loadRef may reach the Hub at all.
+func newRembed(ref, loadRef string, workers int) (*rembedEmbedder, error) {
+	m, err := loadRembedModel(loadRef, workers)
 	if err != nil {
 		return nil, fmt.Errorf("embed: load rembed model %q: %w", ref, err)
 	}
 	if got := m.Dim(); got != Dim {
 		_ = m.Close()
-		return nil, fmt.Errorf("embed: rembed model %q has dimension %d, want %d", ref, got, Dim)
+		return nil, fmt.Errorf("embed: rembed model %q has dimension %d, want %d: %w",
+			ref, got, Dim, ErrModelUnsupported)
 	}
 	// Probe the model's real input limit once. rembed.Tokenize truncates at the
 	// model's MaxSeqLen, so a long input saturates at the exact limit. This
@@ -142,7 +147,7 @@ func newRembed(ref string) (*rembedEmbedder, error) {
 	maxTokens := len(m.Tokenize(strings.Repeat("a ", 2048)))
 	if maxTokens <= 0 {
 		_ = m.Close()
-		return nil, fmt.Errorf("embed: rembed model %q reported no token limit", ref)
+		return nil, fmt.Errorf("embed: rembed model %q reported no token limit: %w", ref, ErrModelUnsupported)
 	}
 	return &rembedEmbedder{model: m, version: rembedVersion(ref), maxTokens: maxTokens}, nil
 }
