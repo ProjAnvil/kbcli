@@ -1,9 +1,14 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -470,10 +475,11 @@ func assertModelsOrder(t *testing.T, e *Engine, want [][2]string) {
 }
 
 func TestClosedEngineRefusesEveryOperation(t *testing.T) {
-	// Tasks 1.7 to 1.9 add Index, Update, Status, Search and Ask, and extend
-	// this test with each (ruling P53). In this task the entry points are
-	// Models, embedder and resolveKB.
+	// Tasks 1.8 and 1.9 add Search and Ask and extend this test with each
+	// (ruling P53). In this task the entry points are Models, embedder,
+	// resolveKB, Index, Update and Status.
 	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nalpha\n")
 	loader := stubLoader(t, nil)
 	e := mustOpen(t, Options{})
 	if _, _, err := e.embedder(embed.ProviderLocal, ""); err != nil {
@@ -483,6 +489,7 @@ func TestClosedEngineRefusesEveryOperation(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
+	kb := KB{ID: "docs", Root: root}
 	entryPoints := []struct {
 		name string
 		call func() error
@@ -499,7 +506,19 @@ func TestClosedEngineRefusesEveryOperation(t *testing.T) {
 			return err
 		}},
 		{"resolveKB for a root that exists", func() error {
-			_, err := e.resolveKB(KB{ID: "docs", Root: root})
+			_, err := e.resolveKB(kb)
+			return err
+		}},
+		{"Index", func() error {
+			_, err := e.Index(context.Background(), kb, IndexOptions{SourceTag: "v1"}, nil)
+			return err
+		}},
+		{"Update", func() error {
+			_, err := e.Update(context.Background(), kb, "", "v1", nil)
+			return err
+		}},
+		{"Status", func() error {
+			_, err := e.Status(context.Background(), []KB{kb}, StatusRequest{})
 			return err
 		}},
 	}
@@ -513,6 +532,22 @@ func TestClosedEngineRefusesEveryOperation(t *testing.T) {
 		// Decided in this task: a closed engine reports no model, as a nil slice.
 		if got := e.Models(); got != nil {
 			t.Errorf("Models() after Close = %+v, want nil", got)
+		}
+	})
+
+	t.Run("nothing was written", func(t *testing.T) {
+		// The root holds the one file the test wrote, and nothing else: no
+		// index, and no temporary file a save left behind.
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatalf("read %s: %v", root, err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if want := []string{"a.md"}; !slices.Equal(names, want) {
+			t.Errorf("the root holds %v after the refused calls, want %v", names, want)
 		}
 	})
 
@@ -567,9 +602,10 @@ func TestCloseClosesLoadedEmbeddersOnce(t *testing.T) {
 }
 
 func TestCloseDuringSearchDoesNotRace(t *testing.T) {
-	// Tasks 1.7 to 1.9 add Index, Update, Status, Search and Ask, and extend
-	// this test with each (ruling P53). In this task the work that takes the
-	// engine's lock is a load, so callers load in a loop while Close runs.
+	// Tasks 1.8 and 1.9 add Search and Ask and extend this test with each
+	// (ruling P53). In this task the work that takes the engine's lock is a
+	// load, so callers load in a loop while Close runs, and one caller builds
+	// a knowledge base in a loop (task 1.7).
 	var mu sync.Mutex // guards created
 	var created []*trackedEmbedder
 	loaded := make(chan struct{}, 64)
@@ -589,7 +625,8 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	const callers = 4
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	unexpected := make(chan error, callers)
+	// Each caller reports at most one error, and so does the builder below.
+	unexpected := make(chan error, callers+1)
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
 		go func() {
@@ -613,6 +650,31 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 			}
 		}()
 	}
+	// A builder at work on one knowledge base. Its first call loads the local
+	// embedder; the ones after it reuse it and build.
+	kbRoot := t.TempDir()
+	writeFile(t, filepath.Join(kbRoot, "a.md"), "# A\n\nalpha\n")
+	kb := KB{ID: "docs", Root: kbRoot}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, err := e.Index(context.Background(), kb, IndexOptions{SourceTag: strconv.Itoa(n)}, nil)
+			if err == nil {
+				continue
+			}
+			code, ok := errorCode(err)
+			if !ok || code != CodeEngineClosed {
+				unexpected <- err
+			}
+			return
+		}
+	}()
 	for i := 0; i < 8; i++ {
 		select {
 		case <-loaded:
@@ -648,6 +710,20 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 
 	_, _, err := e.embedder(embed.ProviderRembed, "0")
 	assertError(t, err, CodeEngineClosed, "")
+
+	// The three operations refuse a closed engine and write nothing. A call
+	// that was inside the engine when Close ran may have finished its build;
+	// whatever is on disk now stays as it is.
+	before := stampTree(t, kbRoot)
+	_, err = e.Index(context.Background(), kb, IndexOptions{SourceTag: "late"}, nil)
+	assertError(t, err, CodeEngineClosed, "")
+	_, err = e.Update(context.Background(), kb, "", "late", nil)
+	assertError(t, err, CodeEngineClosed, "")
+	_, err = e.Status(context.Background(), []KB{kb}, StatusRequest{})
+	assertError(t, err, CodeEngineClosed, "")
+	if after := stampTree(t, kbRoot); !reflect.DeepEqual(before, after) {
+		t.Errorf("a refused call changed the knowledge base: before %v, after %v", before, after)
+	}
 }
 
 func TestCloseDuringALoadIsStillRefused(t *testing.T) {

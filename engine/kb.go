@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
@@ -115,4 +117,190 @@ func rootContains(parent, dir string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// IngestOptions are the settings of chunking. Each one changes the text the
+// embedder sees, so each is sealed into the index file and compared by Status.
+//
+// A nil *IngestOptions is the defaults, and so is every zero field inside one,
+// as the contract's ingest defaults say: chunk_size 4000, chunk_overlap 200,
+// section_size 1000, chunk_strategy auto and exclude_hidden off.
+type IngestOptions struct {
+	ChunkSize     int
+	ChunkOverlap  int
+	SectionSize   int
+	ChunkStrategy string // "auto" | "fixed"
+	ExcludeHidden bool
+}
+
+// IndexOptions are what an Index builds with, and what a StatusRequest says
+// the host would index with. They are index-affecting: sealed into the file,
+// and compared on every later call.
+type IndexOptions struct {
+	Profile    Profile        // ProfileLite | ProfilePro | ProfileCustom; "" reads as ProfileLite
+	Embedder   string         // "local" | "rembed"; "" = the profile's default
+	EmbedModel string         // model ref for a neural embedder; "" = the default model
+	Ingest     *IngestOptions // nil = defaults
+	SourceTag  string         // the host's fingerprint of the folder; stamped into the index
+}
+
+// The phases an Index and an Update report, in order.
+const (
+	PhaseLoadingModel = "loading_model"
+	PhaseScanning     = "scanning"
+	PhaseIndexing     = "indexing"
+	PhaseSaving       = "saving"
+)
+
+// Progress is one checkpoint of an Index or an Update, handed to its progress
+// callback on the caller's goroutine. Current is the name of the file at hand
+// while files are indexed, and Chunks is how many chunks the index holds.
+type Progress struct {
+	Phase                 string // one of the four Phase constants
+	FilesDone, FilesTotal int
+	Chunks                int
+	Current               string
+}
+
+// IndexInfo describes the index of one knowledge base. Index and Update
+// return it for the index they produced; Status reports it in KBStatus.Index
+// for the index on disk.
+//
+// Files and Chunks are what the index holds. Changed and Removed count the
+// files an Update re-indexed and dropped; they are 0 for Index and Status.
+// Revision is the revision a search in the same engine names for the index.
+// BuiltAt is when the index was written: the time of the call for Index and
+// Update, and for Status the modification time of the file, which records no
+// time of its own. An Index that wrote nothing returns the zero time.
+// Signature is the index-affecting settings as the file records them, and
+// SourceTag the tag the host stamped. Effective is QueryOptions after the
+// profile's forced changes, and Forced holds the notes of the call. Status
+// alone fills StaleFields, with the settings that drifted since the build.
+type IndexInfo struct {
+	KB          string
+	Files       int
+	Chunks      int
+	Revision    uint64
+	Changed     int
+	Removed     int
+	BuiltAt     time.Time
+	Signature   string
+	SourceTag   string
+	Effective   QueryOptions
+	Forced      []PolicyNote
+	StaleFields []string
+}
+
+// StatusRequest is what Status compares each index with: the profile, the
+// embedder, the model and the ingest options the host would index with.
+//
+// Deep asks for a hash of every supported file whatever its size and
+// modification time. The size-and-time check it would bypass arrives with
+// task 3.3, so every file is hashed either way in this release.
+type StatusRequest struct {
+	Profile    Profile
+	Embedder   string         // the embedder the host would index with; "" = the profile's default
+	EmbedModel string         // the model the host would index with
+	Ingest     *IngestOptions // the ingest options the host would index with; nil = defaults
+	Deep       bool           // hash every supported file; default compares size and modification time first
+}
+
+// KBState is the state of one knowledge base's index, as Status reports it.
+type KBState string
+
+const (
+	KBReady        KBState = "ready"
+	KBUpdating     KBState = "updating"
+	KBBuilding     KBState = "building"
+	KBMissing      KBState = "missing"
+	KBIncompatible KBState = "incompatible"
+	KBStale        KBState = "stale"
+	KBFailed       KBState = "failed"
+)
+
+// KBStatus is what Status reports for one knowledge base.
+//
+// The state is missing when there is no index file; failed when the file
+// cannot be read; incompatible when the file cannot be searched, because it
+// stores another vector width or names an embedder domain this kbcli does not
+// know; stale when a recorded setting or embedder differs from what the
+// request would index with; and ready otherwise. updating and building are
+// reported from task 3.5 on.
+//
+// Changed and Removed are filled for a ready index only.
+type KBStatus struct {
+	KB      string
+	State   KBState
+	Changed []string // supported files that differ from the index; relative to KB.Root, slash-separated
+	Removed []string // files the index holds that are no longer on disk; relative to KB.Root, slash-separated
+	Index   IndexInfo
+}
+
+// kbCache is the knowledge bases the engine holds an index for in memory, by
+// the IndexPath each was resolved to. It only grows in this release: the bound
+// of Options.MaxOpenKBs and the eviction of the least recently used knowledge
+// base arrive with task 3.6.
+type kbCache struct {
+	mu  sync.Mutex
+	kbs map[string]*loadedKB
+}
+
+func newKBCache() *kbCache {
+	return &kbCache{kbs: make(map[string]*loadedKB)}
+}
+
+// loadedKB is one knowledge base the engine has open.
+//
+// mu is the knowledge base's writer lock: an Index or an Update holds it from
+// start to end, so two writes to one knowledge base never interleave and the
+// second waits for the first.
+//
+// store is the live index: the one the last successful Index or Update saved.
+// It is nil until then in this engine. It is read and replaced under the
+// cache's mutex and never under mu, so a reader never waits for a writer.
+type loadedKB struct {
+	res   resolvedKB
+	mu    sync.Mutex
+	store index.Store
+}
+
+// get returns the entry of res, making it when the engine has none yet. One
+// IndexPath always gives the same entry, which is what makes a second writer
+// wait for the first.
+func (c *kbCache) get(res resolvedKB) *loadedKB {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if kb, ok := c.kbs[res.IndexPath]; ok {
+		return kb
+	}
+	kb := &loadedKB{res: res}
+	c.kbs[res.IndexPath] = kb
+	return kb
+}
+
+// lookup returns the entry of res, or nil when the engine has none. It makes
+// nothing, so a read-only call cannot grow the cache.
+func (c *kbCache) lookup(res resolvedKB) *loadedKB {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.kbs[res.IndexPath]
+}
+
+// live returns the live index of kb, or nil when kb is nil or holds none.
+func (c *kbCache) live(kb *loadedKB) index.Store {
+	if kb == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return kb.store
+}
+
+// setLive makes store the live index of kb. A writer calls it once the file
+// the index was saved to is on disk, so the live index is never ahead of the
+// file.
+func (c *kbCache) setLive(kb *loadedKB, store index.Store) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kb.store = store
 }

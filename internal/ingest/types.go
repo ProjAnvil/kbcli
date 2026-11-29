@@ -34,6 +34,10 @@ type Options struct {
 	// ChunkStrategy selects the chunker: "auto" uses the per-extension registry
 	// and "fixed" forces the legacy single-size splitter for every format.
 	ChunkStrategy string
+	// ExcludeHidden keeps every entry whose name starts with a dot out of the
+	// walk: hidden files as well as the hidden directories that are always
+	// skipped. It is off by default, so a folder indexes as it always did.
+	ExcludeHidden bool
 	// TokenCounter, when non-nil, caps chunk bodies by the embedder's real
 	// token limit. The local hashing embedder leaves it nil and keeps the
 	// existing rune-based chunking.

@@ -70,9 +70,10 @@ func maxPDFPages(opts Options) int {
 
 // walk lists supported files under root as sorted absolute paths. It always
 // skips dot-prefixed directories, the configured exclusion directories, the
-// vector index file itself, and files larger than MaxFileBytes. A root that is
-// a symbolic link is followed; the paths returned, and those named in errors,
-// start with the root as it was given.
+// vector index file itself, and files larger than MaxFileBytes; with
+// ExcludeHidden set it skips dot-prefixed files too. A root that is a symbolic
+// link is followed; the paths returned, and those named in errors, start with
+// the root as it was given.
 func walk(root string, opts Options) ([]string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -123,6 +124,11 @@ func walk(root string, opts Options) ([]string, error) {
 			if _, bad := excludeSet[name]; bad {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		// A dot-prefixed directory is never walked, so only a file is left
+		// for the option to decide.
+		if opts.ExcludeHidden && strings.HasPrefix(d.Name(), ".") {
 			return nil
 		}
 		if d.Name() == index.DefaultFileName {

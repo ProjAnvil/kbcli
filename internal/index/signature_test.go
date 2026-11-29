@@ -187,6 +187,61 @@ func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T) {
 	}
 }
 
+// TestParseSignature: Update chunks with the ingest options a file records, so
+// a stored signature must read back into the settings that produced it
+// (ruling P60). The wanted value is written out by hand, key for key.
+func TestParseSignature(t *testing.T) {
+	t.Run("every key", func(t *testing.T) {
+		stored := "chunk_size=1200|chunk_overlap=50|section_size=700|chunk_strategy=fixed" +
+			"|chunker=per-ext-v1|embedder=rembed|embed_model=acme/x|embed_domain=v2|exclude_hidden=true"
+		want := index.SignatureInput{
+			ChunkSize:     1200,
+			ChunkOverlap:  50,
+			SectionSize:   700,
+			ChunkStrategy: "fixed",
+			ExcludeHidden: true,
+			Embedder:      "rembed",
+			EmbedModel:    "acme/x",
+		}
+		got, ok := index.ParseSignature(stored)
+		if !ok || got != want {
+			t.Errorf("ParseSignature(every key) = %+v, %v, want %+v, true", got, ok, want)
+		}
+	})
+
+	t.Run("a signature without exclude_hidden reads as off", func(t *testing.T) {
+		got, ok := index.ParseSignature(v041LiteSignature)
+		want := defaultInput()
+		if !ok || got != want {
+			t.Errorf("ParseSignature(a v0.4.1 signature) = %+v, %v, want %+v, true", got, ok, want)
+		}
+	})
+
+	t.Run("a key that is no setting is not read", func(t *testing.T) {
+		// chunker and embed_domain are derived keys; an unknown key may be one
+		// a later kbcli wrote. Neither changes the settings that come back.
+		got, ok := index.ParseSignature(v041LiteSignature + "|chunker=per-ext-v9|future_key=1")
+		if want := defaultInput(); !ok || got != want {
+			t.Errorf("ParseSignature(with derived and unknown keys) = %+v, %v, want %+v, true", got, ok, want)
+		}
+	})
+
+	t.Run("a signature that cannot be read", func(t *testing.T) {
+		unreadable := map[string]string{
+			"empty":                                "",
+			"no chunk_size":                        "chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"a chunk_size that is not a number":    "chunk_size=big|chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"a chunk_overlap that is not a number": "chunk_size=4000|chunk_overlap=many|section_size=1000|chunk_strategy=auto",
+			"a section_size that is not a number":  "chunk_size=4000|chunk_overlap=200|section_size=wide|chunk_strategy=auto",
+		}
+		for name, stored := range unreadable {
+			if got, ok := index.ParseSignature(stored); ok || got != (index.SignatureInput{}) {
+				t.Errorf("ParseSignature(%s) = %+v, %v, want the zero SignatureInput, false", name, got, ok)
+			}
+		}
+	})
+}
+
 func TestSignatureChangesReportsSortedFieldNames(t *testing.T) {
 	current := defaultInput()
 

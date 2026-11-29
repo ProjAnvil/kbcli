@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -379,6 +380,39 @@ func TestIngestWalkExclusions(t *testing.T) {
 		if paths[i-1] > paths[i] {
 			t.Errorf("paths are not sorted: %v", paths)
 		}
+	}
+}
+
+func TestIngestWalkExcludeHidden(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a.md", "sub/b.txt"} {
+		writeFile(t, dir, n, []byte("x"))
+	}
+	// Hidden entries: a supported file at the top, one inside a sub-directory,
+	// and a dot-directory holding a supported file. The walk always skips the
+	// directory; only ExcludeHidden decides the fate of the two files.
+	for _, n := range []string{".draft.md", "sub/.note.txt", ".git/config.md"} {
+		writeFile(t, dir, n, []byte("x"))
+	}
+
+	paths, err := Walk(dir, DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".draft.md", "a.md", "sub/.note.txt", "sub/b.txt"}
+	if got := relNames(t, dir, paths); !slices.Equal(got, want) {
+		t.Errorf("hidden files indexed (the default): got %v, want %v", got, want)
+	}
+
+	opts := DefaultOptions()
+	opts.ExcludeHidden = true
+	paths, err = Walk(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []string{"a.md", "sub/b.txt"}
+	if got := relNames(t, dir, paths); !slices.Equal(got, want) {
+		t.Errorf("hidden files excluded: got %v, want %v", got, want)
 	}
 }
 

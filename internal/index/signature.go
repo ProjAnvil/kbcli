@@ -107,3 +107,46 @@ func parseSignature(sig string) map[string]string {
 	}
 	return out
 }
+
+// ParseSignature reads a stored signature back into the settings that
+// produced it, for a caller that must chunk the way an index was chunked. It
+// is the inverse of Signature for the keys that are settings. The derived
+// keys, chunker and embed_domain, are not returned, and neither is a key this
+// version does not know, so a signature a later kbcli wrote still reads.
+//
+// ok is false when the settings cannot be read: an empty signature, which a
+// version-1 file carries; one without a chunk_size that is a number; or one
+// whose chunk_overlap or section_size, where it has them, is no number. A
+// caller then falls back to its defaults.
+func ParseSignature(stored string) (SignatureInput, bool) {
+	parts := parseSignature(stored)
+	size, err := strconv.Atoi(parts["chunk_size"])
+	if err != nil {
+		return SignatureInput{}, false
+	}
+	in := SignatureInput{
+		ChunkSize:     size,
+		ChunkStrategy: parts["chunk_strategy"],
+		ExcludeHidden: parts["exclude_hidden"] == "true",
+		Embedder:      parts["embedder"],
+		EmbedModel:    parts["embed_model"],
+	}
+	for _, key := range []struct {
+		name string
+		to   *int
+	}{
+		{"chunk_overlap", &in.ChunkOverlap},
+		{"section_size", &in.SectionSize},
+	} {
+		raw, present := parts[key.name]
+		if !present {
+			continue
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return SignatureInput{}, false
+		}
+		*key.to = n
+	}
+	return in, true
+}

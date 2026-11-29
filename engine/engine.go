@@ -44,6 +44,7 @@ type Engine struct {
 	opts      Options
 	mu        sync.Mutex
 	embedders map[embedKey]*embedEntry
+	kbs       *kbCache // the knowledge bases with an index in memory, by IndexPath
 	closed    atomic.Bool
 }
 
@@ -93,6 +94,7 @@ func Open(opts Options) (*Engine, error) {
 	return &Engine{
 		opts:      opts,
 		embedders: make(map[embedKey]*embedEntry),
+		kbs:       newKBCache(),
 	}, nil
 }
 
@@ -146,9 +148,9 @@ func compareModelInfo(a, b ModelInfo) int {
 // one key at the same time wait for that one load and get the same embedder.
 //
 // A caller passes a resolved model ref. For rembed, "" and the default ref
-// would be two keys, so Task 1.7's embedChoiceFor turns "" into the default
-// ref before calling. The local provider takes no model: whatever ref is
-// passed with it, there is one key and Models reports no model.
+// would be two keys, so indexOptionsFor turns "" into the default ref before
+// calling. The local provider takes no model: whatever ref is passed with it,
+// there is one key and Models reports no model.
 //
 // A load is made with the engine's CacheDir, Workers and AllowDownload. A
 // model that is missing is PROFILE_UNSUPPORTED, one that cannot be used is
