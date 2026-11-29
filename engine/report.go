@@ -84,8 +84,12 @@ type Error struct {
 
 // Error returns "engine: " and the Code, then " in " and the Stage when one is
 // set, then " (" and the KB and ")" when one is set, then ": " and the cause
-// when one is set.
+// when one is set. A nil *Error reads as "engine: <nil>".
 func (e *Error) Error() string {
+	// A nil *Error, such as StageReport.Err of a stage that did not fail, must read as an engine error, not panic.
+	if e == nil {
+		return "engine: <nil>"
+	}
 	msg := "engine: " + string(e.Code)
 	if e.Stage != "" {
 		msg += " in " + string(e.Stage)
@@ -99,12 +103,22 @@ func (e *Error) Error() string {
 	return msg
 }
 
-// Unwrap returns the Cause.
-func (e *Error) Unwrap() error { return e.Cause }
+// Unwrap returns the Cause. A nil *Error ends the chain.
+func (e *Error) Unwrap() error {
+	// A nil *Error inside an error must not panic errors.Is or errors.As; nil ends the chain.
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
 
 // Is reports whether the error matches target: an Error whose Code is
-// CodeCanceled matches ErrCanceled.
+// CodeCanceled matches ErrCanceled. A nil *Error matches nothing.
 func (e *Error) Is(target error) bool {
+	// A nil *Error inside an error must not panic errors.Is; it matches nothing.
+	if e == nil {
+		return false
+	}
 	return target == ErrCanceled && e.Code == CodeCanceled
 }
 

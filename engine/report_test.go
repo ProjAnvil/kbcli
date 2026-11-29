@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -203,6 +204,47 @@ func TestErrorMessage(t *testing.T) {
 	}
 }
 
+func TestNilErrorIsSafe(t *testing.T) {
+	// StageReport.Err is this for a stage that did not fail. Inside an error
+	// value the nil pointer is not a nil error, so every method must take it.
+	var e *engine.Error
+	var err error = e
+	if err == nil {
+		t.Fatal("a nil *Error passed as an error is not a nil error; the checks below would test nothing")
+	}
+
+	if got := resultOf(t, "Error()", func() string { return err.Error() }); got != "engine: <nil>" {
+		t.Errorf("Error() of a nil *Error = %q, want %q", got, "engine: <nil>")
+	}
+	if got := resultOf(t, "fmt.Sprint", func() string { return fmt.Sprint(err) }); got != "engine: <nil>" {
+		t.Errorf("fmt.Sprint of a nil *Error = %q, want %q", got, "engine: <nil>")
+	}
+	if got := resultOf(t, "Unwrap()", func() error { return errors.Unwrap(err) }); got != nil {
+		t.Errorf("Unwrap() of a nil *Error = %v, want nil", got)
+	}
+	if resultOf(t, "Is(ErrCanceled)", func() bool { return e.Is(engine.ErrCanceled) }) {
+		t.Errorf("Is(ErrCanceled) of a nil *Error = true, want false")
+	}
+	if resultOf(t, "errors.Is(err, ErrCanceled)", func() bool { return errors.Is(err, engine.ErrCanceled) }) {
+		t.Errorf("errors.Is of a nil *Error and ErrCanceled = true, want false")
+	}
+	if resultOf(t, `errors.Is(err, errors.New("x"))`, func() bool { return errors.Is(err, errors.New("x")) }) {
+		t.Errorf("errors.Is of a nil *Error and another error = true, want false")
+	}
+
+	// errors.As asks whether the chain holds a value of the target's type, and
+	// it does: the nil *Error itself. So it reports true and leaves that nil
+	// pointer in target. A host that goes on to read target compares it with
+	// nil first.
+	var target *engine.Error
+	if !resultOf(t, "errors.As", func() bool { return errors.As(err, &target) }) {
+		t.Errorf("errors.As of a nil *Error into a **Error = false, want true: the chain holds a *Error")
+	}
+	if target != nil {
+		t.Errorf("errors.As left %v in target, want the nil *Error", target)
+	}
+}
+
 // assertVocabulary fails when enum does not return want, in that order. It
 // fails as well when a caller's write into an earlier result reaches a later
 // call.
@@ -220,4 +262,16 @@ func assertVocabulary[T ~string](t *testing.T, what string, enum func() []T, wan
 	if again := enum(); !slices.Equal(again, want) {
 		t.Errorf("%s() = %q after a caller wrote into an earlier result, want %q", what, again, want)
 	}
+}
+
+// resultOf returns what call returns. A panic in call fails the test, named,
+// instead of ending the whole test binary.
+func resultOf[T any](t *testing.T, what string, call func() T) (got T) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s panicked: %v", what, r)
+		}
+	}()
+	return call()
 }
