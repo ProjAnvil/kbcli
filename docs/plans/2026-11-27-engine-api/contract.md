@@ -66,7 +66,8 @@ type IngestOptions struct {
 }
 
 type IndexOptions struct {
-	Embedder   string         // "local" | "rembed"; "" = the profile's default
+	Profile    Profile        // ProfileLite | ProfilePro | ProfileCustom; "" reads as ProfileLite (spec §5; ruling P59)
+	Embedder   string         // "local" | "rembed"; "" = the profile's default (spec §19 ruling 2, a new field beside Profile)
 	EmbedModel string         // model ref for a neural embedder; "" = the default model
 	Ingest     *IngestOptions // nil = defaults
 	SourceTag  string         // the host's fingerprint of the folder; stamped into the index

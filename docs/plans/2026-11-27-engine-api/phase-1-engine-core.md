@@ -455,8 +455,8 @@ type embedChoice struct{ Provider, Model string }
 func embedChoiceFor(profile Profile, explicit string) (embedChoice, error) // lite -> local; pro -> rembed + default ref; custom -> explicit or local
 func recordedEmbedder(h index.Header) (embedChoice, error)                // the provider and model a file was built with; an unknown domain -> INDEX_INCOMPATIBLE
 type resolvedIndex struct{ Ingest IngestOptions; Embedder, EmbedModel, SourceTag string }
-func indexOptionsFor(profile Profile, in IndexOptions) (resolvedIndex, index.SignatureInput, []PolicyNote, error)
-// validates enum values; nil Ingest -> defaults; returns the forced notes (task 1.10 supplies the rules)
+func indexOptionsFor(in IndexOptions) (resolvedIndex, index.SignatureInput, []PolicyNote, error)
+// validates enum values; nil Ingest -> defaults; reads the profile from in.Profile (ledger ruling P59: the contract had dropped the field; an empty profile reads as ProfileLite, any other unknown value is INVALID_ARGUMENT); returns the forced notes (task 1.10 supplies the rules)
 ```
 
 Behaviour:
@@ -464,6 +464,8 @@ Behaviour:
 - `Index` emits `loading_model`, `scanning`, `indexing` per file and `saving`; it loads the embedder, walks, chunks and embeds, sets the signature and the source tag, saves, and makes the result the knowledge base's live index. Zero chunks (ruling 6): success, no `saving`, no file written. A model the build needs that is absent while `AllowDownload` is false: `PROFILE_UNSUPPORTED`. `ctx` cancelled: `CANCELED`, nothing written.
 - `Update` reads the recorded signature and the recorded embedder from the header, so it chunks with the options and embeds with the embedder the index was built with (ruling 3). It compares each file's full hash (today's behaviour; the cheap check is task 3.3). It writes the new source tag. `Changed` and `Removed` are set on `IndexInfo`. An unsearchable file (vector width other than 384, or an embedder domain version this kbcli does not know) is `INDEX_INCOMPATIBLE`; a recorded embedder that is not present is `MODEL_UNAVAILABLE`.
 - `Status`: `missing` when the file is absent; `failed` when `PeekHeader` or `ReadPayload` fails; `incompatible` only for an unsearchable file (vector width other than 384, or an embedder domain version this kbcli does not know); `stale` when `SignatureChanges` is non-empty or the recorded embedder differs from what the request would index with (`embedder` or `embed_model` then appears in `StaleFields`); else `ready`. `Changed` and `Removed` come from a walk plus a full hash of every supported file. `updating` and `building` are reported in task 3.5.
+
+Ledger ruling P59 (2026-11-29, found before dispatch; a defect in `contract.md` against the spec): `IndexOptions` carries `Profile Profile` as its first field, as spec §5 defines it, beside the `Embedder` that spec §19 ruling 2 adds ("a new `IndexOptions.Embedder`", "`""` is the profile's default"). `Engine.Index` takes no other profile argument (spec §5:268), so without the field "`""` is the profile's default" has nothing to default to and `indexOptionsFor` could not be called. An empty `Profile` reads as `ProfileLite` (kbcli's default profile); any other value outside the three constants is `INVALID_ARGUMENT`. The same applies to `StatusRequest.Profile`. `EnsureModel(ctx, opts, profile, index, progress)` keeps the contract's signature; its explicit `profile` parameter is the authority (a note for task 3b.2).
 - `ExcludeHidden` (in `ingest.Options`): when on, the walk skips every directory and file whose name starts with a dot. Off by default.
 
 - [ ] **Step 1: Write the failing tests**
