@@ -1,0 +1,208 @@
+package engine
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ProjAnvil/kbcli/internal/embed"
+)
+
+// Options configures an Engine. A zero Workers, MaxOpenKBs or IndexSlots takes
+// the default named on the field; Open rejects a negative one.
+type Options struct {
+	CacheDir      string // model cache root; "" = rembed's own lookup. Never set through the process environment.
+	Workers       int    // cap on embedding and inference workers; 0 = GOMAXPROCS
+	MaxOpenKBs    int    // LRU bound on loaded knowledge bases; 0 = 8
+	IndexSlots    int    // concurrent index jobs across the engine; 0 = 1
+	AllowDownload bool   // may a missing model be downloaded? Default false.
+}
+
+// ModelInfo describes one embedder the engine has loaded, as Models reports it.
+type ModelInfo struct {
+	Provider  string // "local" | "rembed"
+	Model     string // the model ref; "" for the hash embedder
+	Precision string // "hash" | "int8" | "fp32"
+	MaxTokens int    // input token limit; 0 when the provider has none
+	LoadedAt  time.Time
+}
+
+const (
+	defaultMaxOpenKBs = 8
+	defaultIndexSlots = 1
+)
+
+// Engine is kbcli's engine. It owns the embedders it loads, and it is safe for
+// use by several goroutines at once. Create one with Open; a zero Engine is not
+// ready for use.
+type Engine struct {
+	opts      Options
+	mu        sync.Mutex
+	embedders map[embedKey]*embedEntry
+	closed    atomic.Bool
+}
+
+// embedKey identifies one loaded embedder: the provider it came from and the
+// model ref it was asked for.
+type embedKey struct{ Provider, Model string }
+
+// embedEntry is one loaded embedder and what Models reports about it.
+type embedEntry struct {
+	emb  embed.Embedder
+	info ModelInfo
+}
+
+// loadEmbedder builds an embedder for a provider and a model ref. It is a
+// package variable so that tests can stand in for the real loader.
+var loadEmbedder = embed.Load
+
+// Open creates an engine configured by opts. A zero Workers, MaxOpenKBs or
+// IndexSlots takes its default: GOMAXPROCS, 8 and 1. A negative one is
+// INVALID_ARGUMENT. No model and no knowledge base is loaded until first use.
+func Open(opts Options) (*Engine, error) {
+	for _, count := range []struct {
+		name  string
+		value int
+	}{
+		{"Workers", opts.Workers},
+		{"MaxOpenKBs", opts.MaxOpenKBs},
+		{"IndexSlots", opts.IndexSlots},
+	} {
+		if count.value < 0 {
+			return nil, &Error{
+				Code:  CodeInvalidArgument,
+				Cause: fmt.Errorf("Options.%s is %d; it must be 0 or more", count.name, count.value),
+			}
+		}
+	}
+	if opts.Workers == 0 {
+		opts.Workers = runtime.GOMAXPROCS(0)
+	}
+	if opts.MaxOpenKBs == 0 {
+		opts.MaxOpenKBs = defaultMaxOpenKBs
+	}
+	if opts.IndexSlots == 0 {
+		opts.IndexSlots = defaultIndexSlots
+	}
+	return &Engine{
+		opts:      opts,
+		embedders: make(map[embedKey]*embedEntry),
+	}, nil
+}
+
+// Close marks the engine closed and releases every embedder it has loaded. A
+// closed engine answers every call that follows with ENGINE_CLOSED, except
+// Close itself. Close may be called again, and at the same time as any other
+// call: it lets a call that is inside the engine finish, then refuses the
+// next. Close returns nil.
+func (e *Engine) Close() error {
+	e.closed.Store(true)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, entry := range e.embedders {
+		delete(e.embedders, key)
+		// An embedder's Close only releases memory. A failure has no Code to
+		// be reported under, and there is nothing a host could do about it.
+		_ = entry.emb.Close()
+	}
+	return nil
+}
+
+// Models reports the embedders the engine has loaded, one entry each, ordered
+// by Provider and then by Model so that a host can compare two snapshots. The
+// slice is the caller's to change. There is no entry after Open and none after
+// Close.
+func (e *Engine) Models() []ModelInfo {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var infos []ModelInfo
+	for _, entry := range e.embedders {
+		infos = append(infos, entry.info)
+	}
+	slices.SortFunc(infos, func(a, b ModelInfo) int {
+		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
+	})
+	return infos
+}
+
+// embedder returns the embedder for provider and model, loading it the first
+// time it is asked for. One embedder is loaded per key: callers that ask for
+// one key at the same time wait for that one load and get the same embedder.
+// A load is made with the engine's CacheDir, Workers and AllowDownload. A
+// model that is missing is PROFILE_UNSUPPORTED and one that cannot be used is
+// MODEL_UNSUPPORTED; a failed load is not kept.
+func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, error) {
+	// The lock is held across the load: callers that arrive together wait for
+	// it and find the entry it makes.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.checkOpen(); err != nil {
+		return nil, ModelInfo{}, err
+	}
+	key := embedKey{Provider: provider, Model: model}
+	if entry, ok := e.embedders[key]; ok {
+		return entry.emb, entry.info, nil
+	}
+	emb, err := loadEmbedder(provider, model, embed.LoadOptions{
+		CacheDir:      e.opts.CacheDir,
+		Workers:       e.opts.Workers,
+		AllowDownload: e.opts.AllowDownload,
+	})
+	if err != nil {
+		return nil, ModelInfo{}, loadError(err)
+	}
+	// Close may have been called while the model was loading. That load is
+	// not kept: the caller is refused like any other, and the embedder is
+	// released here instead of being left loaded in a closed engine.
+	if e.closed.Load() {
+		_ = emb.Close()
+		return nil, ModelInfo{}, &Error{Code: CodeEngineClosed}
+	}
+	entry := &embedEntry{emb: emb, info: newModelInfo(provider, model, emb, time.Now())}
+	e.embedders[key] = entry
+	return entry.emb, entry.info, nil
+}
+
+// checkOpen answers ENGINE_CLOSED once Close has been called. Every entry point
+// that can fail asks it before it does anything.
+func (e *Engine) checkOpen() error {
+	if e.closed.Load() {
+		return &Error{Code: CodeEngineClosed}
+	}
+	return nil
+}
+
+// newModelInfo describes the embedder a load returned. The local embedder
+// hashes and takes no model. A neural embedder's precision is not reported
+// yet.
+func newModelInfo(provider, model string, emb embed.Embedder, loadedAt time.Time) ModelInfo {
+	info := ModelInfo{Provider: provider, Model: model, LoadedAt: loadedAt}
+	if provider == embed.ProviderLocal {
+		info.Model = ""
+		info.Precision = "hash"
+	}
+	if counter, ok := embed.TokenCounterOf(emb); ok {
+		info.MaxTokens = counter.MaxTokens()
+	}
+	return info
+}
+
+// loadError turns a loader failure into an Error with the Code the contract
+// gives it: a model that is missing while nothing may be downloaded, an
+// embedder or model that cannot be used, and any other failure to load a
+// model.
+func loadError(err error) error {
+	code := CodeModelUnavailable
+	switch {
+	case errors.Is(err, embed.ErrModelMissing):
+		code = CodeProfileUnsupported
+	case errors.Is(err, embed.ErrModelUnsupported):
+		code = CodeModelUnsupported
+	}
+	return &Error{Code: code, Cause: err}
+}
