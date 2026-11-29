@@ -52,19 +52,24 @@ Run at the end of every phase, in the worktree root. All must pass before the ne
 
 ```sh
 make fmt vet race test
-git diff --stat v0.4.1 -- 'internal/cli/*_test.go' 'internal/tui/*_test.go'   # only added files may appear
-for spec in "darwin amd64" "darwin arm64" "linux amd64" "linux arm64" "windows amd64"; do
-  set -- $spec
-  GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build ./...
-done
+git diff --name-status v0.4.1 -- 'internal/cli/*_test.go' 'internal/tui/*_test.go'   # only added (A) files may appear
+while read -r os arch; do GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build ./... && echo "ok $os/$arch"; done <<'EOF'
+darwin amd64
+darwin arm64
+linux amd64
+linux arm64
+windows amd64
+EOF
 go test ./engine/ -run TestAPIGoldenMatches                         # from phase 1 on
 go test -race ./engine/... -run 'Concurrent|Race|During|Swap|CatchUp'  # from phase 3 on
 ```
 
+Run `make fmt vet race test` with `KBCLI_BENCH_MODEL_ROOT` unset, so the no-model path is what the gate tests. The cross-compile loop uses `while read` on purpose: it runs under bash and zsh (a `set -- $spec` loop does not split the word under zsh and fails all five targets).
+
 Then update two records and commit them as `docs: record <phase> gate`:
 
 1. **§13 checklist.** Tick the items this phase delivered in the table below, naming the test that pins each.
-2. **§12 baselines.** Re-run the benchmarks in `docs/perf/baselines.md` and append the numbers for this phase. No number may regress by more than 20% against the phase 0 baseline without a note explaining why. `pro` rows run only when the model is present at `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/`; otherwise write `not measured: model absent`.
+2. **§12 baselines.** Re-run the benchmarks in `docs/perf/baselines.md` and append the numbers for this phase. No number may regress by more than 20% against the phase 0 baseline without a note explaining why. `pro` rows run only when the model is present at `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/`; otherwise write `not measured: model absent`. Compare `pro` rows on the minimum of five runs, taken in phase 0's order (the build benchmark last): a run straight after the three builds measured a rerank median 24% above the recorded one, as much as the gate itself.
 
 The five cross-compile targets are the ones `.github/workflows/release.yml` builds. `README.md` lists three and `ci.yml` two; the spec's "five targets" is the release set.
 
@@ -119,6 +124,7 @@ engine/                         public package (the facade)
   testdata/outcomes/*.json      one golden Outcome per Status
 engine/enginetest/              public: Model, Faults, RunStrictMatrix
 internal/apigolden/             the golden dumper
+internal/testcorpus/            the deterministic benchmark corpus shared by every phase's benchmarks
 internal/modelstore/            model downloader, progress state file
 internal/index/signature.go     build signature and drift
 internal/index/revision.go      published revision (phase 3)
@@ -145,7 +151,7 @@ docs/perf/baselines.md          §12 baselines
 | Pinned intent: `IntentModeDeepRAG` never constructs a classifier; stage reports `deep_rag` / `deep_rag` | 2.2 |
 | Concurrency: `-race`, asks during `Index` and `Update` | 3.7 |
 | Hygiene: `HOME` in a temp dir untouched; environment snapshot equal; `AllowDownload=false` with an absent model yields `PROFILE_UNSUPPORTED` with no socket | 1.3, 3.7 |
-| Symlinked root indexes the same chunk count as the real path | 0.3 |
+| Symlinked root indexes the same chunk count as the real path | 0.3. **Done in phase 0:** `TestWalkFollowsSymlinkedRoot`, `TestBuildSymlinkedRootIndexesSameChunkCount`, `TestScanFollowsSymlinkedRoot`, `TestScanRecognisesProtectedDirectoryThroughSymlink` |
 | `ExcludeHidden`: `.DS_Store` and `.git` present indexes and hashes the same as without | 1.7 |
 | `SourceTag` round trip through `Index`, `Update` and `Status` | 1.7 |
 | Several knowledge bases: same relative path stays two hits; overlap and repeated ID are rejected; a missing `.kbvec` is named; knowledge bases with different embedders are searched together; an unsearchable file is `INDEX_INCOMPATIBLE`; the reranker is invoked once | 4.3 |
@@ -157,8 +163,14 @@ docs/perf/baselines.md          §12 baselines
 | `StatusRequest.Deep` finds a change that kept its size and modification time | 3.4 |
 | Hits report line ranges and PDF pages | 5.1, 5.2 |
 | Index format: v3 round trip; v1 and v2 files load | 1.4 (v3 write and read), 5.3 |
-| CLI and TUI suites pass unchanged | every task; phase gate |
+| CLI and TUI suites pass unchanged | every task; phase gate. Phase 0: green, see the gate log |
 | Cross-compile matrix unchanged (`CGO_ENABLED=0`, five targets) | phase gate |
+
+## Gate log
+
+Each entry is written once, at the end of the phase, and names the commit the gate ran on.
+
+- **Phase 0, 2026-11-29, `ccea482`.** Six tasks, each reviewed clean (Tasks 0.2 and 0.3 after one fix round). `make fmt vet race test` with `KBCLI_BENCH_MODEL_ROOT` unset: 18 packages ok under `-race`, `go vet` silent, `gofmt` changed nothing. Existing CLI and TUI test files against `v0.4.1`: three added (`internal/cli/golden_test.go`, `internal/cli/index_zero_test.go`, `internal/tui/reindex_zero_test.go`), none modified or deleted. Cross-compile `CGO_ENABLED=0`: darwin/amd64, darwin/arm64, linux/amd64, linux/arm64, windows/amd64 all ok. §13: `Symlinked root` delivered. §12: every row filled in `docs/perf/baselines.md` or carries its reason; the `pro` model was downloaded once, as the owner approved, and its six files match `assets/model.sha256`. Exit criteria of spec §14 phase 0: regression tests for the symlinked root (`internal/ingest/walk_symlink_test.go`, `internal/app/build_symlink_test.go`, `internal/scan/scan_symlink_test.go`) and for the zero-chunk write (`internal/app/zero_chunk_test.go`, `internal/cli/index_zero_test.go`, `internal/tui/reindex_zero_test.go`); the API golden dumper exists and is tested (`internal/apigolden`). Delivered beyond the plan's letter, each with a ledger ruling: the preflight scan and its protected-directory guard follow a symlinked root too (P11, P15); the TUI keeps its stale banner on a zero-chunk reindex (P16); a live-adapter streaming test pins the upgraded model library (P5).
 
 ## Owner's rulings, 2026-11-28
 

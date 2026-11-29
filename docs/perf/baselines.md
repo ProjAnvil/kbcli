@@ -57,15 +57,40 @@ against the 1.37 ms recorded right after the `pro` runs.
 ## Cross-compile record
 
 The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
-Run the loop with bash:
+The loop below runs under bash and under zsh (a `set -- $spec` loop does not
+split the word under zsh and then fails every target):
 
 ```sh
-for spec in "darwin amd64" "darwin arm64" "linux amd64" "linux arm64" "windows amd64"; do
-  set -- $spec
-  GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build ./...
-done
+while read -r os arch; do
+  GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build ./... && echo "ok $os/$arch"
+done <<'EOF'
+darwin amd64
+darwin arm64
+linux amd64
+linux arm64
+windows amd64
+EOF
 ```
 
 | Phase | Date | Machine | darwin/amd64 | darwin/arm64 | linux/amd64 | linux/arm64 | windows/amd64 |
 |---|---|---|---|---|---|---|---|
 | 0 | 2026-11-29 | apple-m5-pro | ok | ok | ok | ok | ok |
+
+## Phase gate record
+
+One entry per phase, written at the gate. The commands are the ones in the
+table above; each entry records the commit the gate ran on.
+
+### Phase 0, 2026-11-29, commit `ccea482`
+
+- The rows dated 2026-11-29 above are the phase 0 baseline.
+- Comparing later phases against it: take the `pro` numbers on the minimum of
+  five runs, in the order used here (the search and rerank runs first, the
+  build benchmark last). The variance paragraph above shows why: a rerank run
+  straight after three full builds measured a median 24 percent above the
+  recorded one, more than the 20 percent gate.
+- The `pro` model was downloaded once for this phase, as the owner approved:
+  six files in `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/`, each
+  SHA-256 equal to its line in `assets/model.sha256`.
+- `make fmt vet race test` with `KBCLI_BENCH_MODEL_ROOT` unset: 18 packages ok,
+  so the no-model path is green.

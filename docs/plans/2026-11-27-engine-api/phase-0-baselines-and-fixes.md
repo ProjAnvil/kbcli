@@ -112,7 +112,7 @@ func TestWalkFollowsSymlinkedRoot(t *testing.T) // ingest
 // every path has link as its prefix.
 
 func TestBuildSymlinkedRootIndexesSameChunkCount(t *testing.T) // app
-// Build(ctx, link, "", nil) and Build(ctx, dir, "", nil) return the same count, and it is 2.
+// Build(ctx, link, "") and Build(ctx, dir, "") return the same count, and it is 2.
 ```
 
 - [ ] **Step 2: Run to verify they fail**
@@ -122,7 +122,9 @@ Expected: FAIL, `got 0 paths, want 2` and `got 0 chunks, want 2`.
 
 - [ ] **Step 3: Implement**
 
-In `walk`: after `absRoot`, `resolved, err := filepath.EvalSymlinks(absRoot)`; on success and when `resolved != absRoot`, walk `resolved` and rewrite every collected path back under `absRoot` with `filepath.Rel` and `filepath.Join`. The two root checks inside the callback (`p == absRoot`, skipping the walk root) must compare against the directory actually walked.
+In `walk`: after `absRoot`, `resolved, err := filepath.EvalSymlinks(absRoot)`; on success and when `resolved != absRoot`, walk `resolved` and rewrite every collected path back under `absRoot` with `filepath.Rel` and `filepath.Join`. The root check inside the callback (`p == absRoot`) must compare against the directory actually walked. An error returned from under the walk names the root as it was given.
+
+Delivered with this task on 2026-11-29 (ledger rulings P11 and P15, found while implementing): the preflight scan had the same blind spot, and once the walk follows a symlink the size and home-directory guards would not have protected a user who typed a symlink. `internal/scan/scan.go` resolves its root the same way (`Report.Root` stays the path as given), `assess` compares both the given and the resolved path against the protected roots, and `internal/scan/scan_symlink_test.go` pins that `Scan(link)` equals `Scan(real)` field by field except `Root` and `Elapsed`. Commits `268a804`, `c141325`, `8092cdf`.
 
 - [ ] **Step 4: Run to verify they pass, then the whole suite**
 
@@ -147,14 +149,15 @@ Verified on `v0.4.1`: a folder with no supported files, or whose only supported 
 - Test: `internal/app/zero_chunk_test.go` (new file), `internal/cli/index_zero_test.go` (new file)
 
 **Interfaces:**
-- Produces: no signature change. `App.Build` returns `(0, nil)` and does not save when the build produced zero chunks. The workspace setting is still recorded, as today.
+- Produces: no signature change. `App.Build` returns `(0, nil)` and does not save when the build produced zero chunks. The workspace setting is still recorded, as today. (Ledger ruling P18, found in review: a pointer to a file that was never written is wrong; task 1.11, which re-implements the host on the engine, stops a zero-chunk build from moving the workspace pointer.)
 
 - [ ] **Step 1: Write the failing tests**
 
 ```go
 func TestBuildZeroChunksWritesNoIndex(t *testing.T) // app
-// dir holds an empty a.md and a whitespace-only b.txt. Build(ctx, dir, "", nil) returns 0 and a nil error;
-// <dir>/.kbvec does not exist.
+// dir holds an empty a.md and a whitespace-only b.md. Build(ctx, dir, "") returns 0 and a nil error;
+// <dir>/.kbvec does not exist. (A whitespace-only .txt is indexed as one blank chunk today;
+// the plan first said b.txt, which was wrong: ledger ruling P13.)
 
 func TestBuildFolderWithoutSupportedFilesWritesNoIndex(t *testing.T) // app
 // dir holds only notes.exe. Same result: 0, nil, no .kbvec.
@@ -189,6 +192,8 @@ git add internal/app/app.go internal/app/zero_chunk_test.go internal/cli/index.g
 git commit -m "fix: write no index file for a build that produced zero chunks"
 ```
 
+Delivered with this task on 2026-11-29 (ledger rulings P14, P16 and P17, found while implementing): four more tests pin what the brief states (`reindex` prints the same two lines, progress is still reported, an existing index is left untouched, the workspace setting is still recorded). And the TUI consequence of ruling 6: with zero chunks `:reindex` keeps the stale-index banner instead of clearing it while the old index stays loaded, and both `:reindex` and the first `:index` say that no index was written, through two new keys in both string catalogs. Files `internal/tui/app.go`, `internal/tui/confirm.go`, `internal/i18n/strings_en.go`, `internal/i18n/strings_zh.go`, and the new `internal/tui/reindex_zero_test.go`. Commit `3dc7487`.
+
 ### Task 0.5: Behaviour anchors for the migration
 
 These are characterization tests. They pass on the first run; that is their check. They exist so phases 1 to 5 can prove the CLI text output, the settings catalog and the agent prompt did not move.
@@ -197,6 +202,7 @@ These are characterization tests. They pass on the first run; that is their chec
 - Create: `internal/cli/golden_test.go`, `internal/cli/testdata/golden/{index,reindex,search,update}.golden`
 - Create: `internal/config/catalog_golden_test.go`, `internal/config/testdata/catalog.golden.json`
 - Create: `internal/agent/prompt_stable_test.go`
+- Create: `internal/agent/stream_live_test.go` (added to this task by ledger ruling P5, after Task 0.1's review)
 - Test fixture: `internal/cli/testdata/corpus/` (three short `.md` files with distinct keywords; one Chinese)
 
 `search --json` has no golden: its shape changes in task 4.4 (ruling 8).
@@ -211,7 +217,8 @@ func TestCliOutputGolden(t *testing.T) // cli
 // Each case builds a fresh temp copy of testdata/corpus and runs the command through NewRootCmd
 // with SetOut/SetErr captured. Before comparing, replace the temp root with "<dir>" and the
 // "elapsed: ..." line with "elapsed: <elapsed>".
-// cases: index <dir> --yes | reindex | search "retry backoff" --top-k 2 | update <dir>
+// cases: index <dir> --yes | reindex --dir <dir> | search "retry backoff" --top-k 2 --dir <dir> | update <dir>
+// (the last three carry --dir so that they target the temporary copy)
 
 func TestFieldCatalogGolden(t *testing.T) // config
 // json.Marshal(config.Fields()) equals testdata/catalog.golden.json; 52 entries; 8 groups.
@@ -221,7 +228,9 @@ func TestSystemPromptIsStable(t *testing.T) // agent
 // computed from the current text. Comment each constant with the first line of the prompt.
 ```
 
-Use `t.TempDir()` plus `t.Setenv("HOME", tmp)` for every CLI case so `~/.kbcli` is never touched. Pass a `config.Config` with `QueryTranslation: "off"` and `CondenseEnabled: false`, so no case can reach a language model; `HTTPS_PROXY` set to `http://127.0.0.1:1` makes any attempt fail loudly.
+Use `t.TempDir()` plus `t.Setenv("HOME", tmp)` for every CLI case so `~/.kbcli` is never touched. Pass a `config.Config` with `Profile: ProfileCustom`, `QueryTranslation: "off"` and `CondenseEnabled: false`, so no case can reach a language model. (Ledger ruling P19, a plan defect: the `lite` and `pro` profiles force `query_translation` back to `auto`, so with the default profile the guarantee held only because the corpus is detected as English.) `HTTPS_PROXY` set to `http://127.0.0.1:1` is a secondary guard: retrieval fails open, so the proxy alone does not make an attempt fail loudly, and Go reads the proxy environment once per process.
+
+The live-adapter streaming test (ruling P5): Task 0.1 moved langchain-golang to v0.14.4, which changes the streaming code, and no test drove a real adapter over a stream. `internal/agent/stream_live_test.go` starts an `httptest.Server` that answers `POST /chat/completions` with a server-sent-events stream in the format the v0.14.4 adapter decodes, builds a real `openai.NewChatModel(...).WithChatCompletions()` against it, and runs it through the real runner (`agent.NewWithEmbedder` over a small store built with the hash embedder). Two cases through `AskStreamHooked`: a plain answer (deltas in order, their concatenation equals the answer, one request) and a `kb_search` tool round followed by the answer (`OnReset` exactly once, the preamble is not part of the answer, two requests). Both pass on v0.14.4.
 
 - [ ] **Step 2: Run to verify they pass against `v0.4.1` behaviour**
 
@@ -241,18 +250,19 @@ Spec §12. The owner approved downloading the `pro` embedding model on 2026-11-2
 
 **Files:**
 - Create: `internal/retrieval/bench_test.go`, `internal/embed/bench_test.go`
-- Create: `internal/index/size_test.go`
+- Create: `internal/index/size_test.go`, `internal/testcorpus/testcorpus.go`, `internal/testcorpus/testcorpus_test.go`
 - Create: `docs/perf/baselines.md`
 
 **Interfaces:**
 - Produces (test only):
   - `BenchmarkLiteHybridSearch`: 2,124 chunks built with the local hash embedder; one hybrid search per op, no LLM.
-  - `TestIndexBytesPerChunk`: logs `size / chunks` for a 2,124-chunk index; asserts nothing.
-  - `BenchmarkProIndexBuild` (in `internal/embed`): embeds the 2,124-chunk corpus through the neural model with `embed.Load("rembed", "", LoadOptions{CacheDir: os.Getenv("KBCLI_BENCH_MODEL_ROOT")})`; one full build per op. It exists only from task 1.3 on; until then measure with the v0.4.1 path described in step 3.
+  - `TestIndexBytesPerChunk`: logs `size / chunks` for a 2,124-chunk index and asserts a sane bound, 1 KiB ≤ bytes per chunk ≤ 64 KiB (ledger ruling P4; the plan first said it asserts nothing).
+  - `BenchmarkProIndexBuild` (in `internal/embed`): embeds the 2,124-chunk corpus through the neural model; one full build per op.
+  - `BenchmarkLiteModelLoad`, `BenchmarkProModelLoad` (in `internal/embed`, ledger ruling P21): one `embed.New` for the provider plus its `Close`.
   - `BenchmarkProLocalMaxSimRerank`, `BenchmarkProHybridSearch` (in `internal/retrieval`): 50 candidates through `local_maxsim`; one hybrid search over a 2,124-chunk neural index.
-  - Every `pro` benchmark and the `pro` setup skip with `t.Skip("set KBCLI_BENCH_MODEL_ROOT to the model cache root")` when the variable is empty.
+  - Every `pro` benchmark and the `pro` setup skip with `t.Skip("set KBCLI_BENCH_MODEL_ROOT to the model cache root")` when the variable is empty or names a root without the model (ledger ruling P25).
 
-Since task 0.6 runs before task 1.3, write the `pro` benchmarks in this task against today's API (`embed.New("rembed", "")`, `retrieval.New` with `RerankType: config.RerankLocalMaxSim`), gated by `KBCLI_BENCH_MODEL_ROOT` through `t.Setenv("REMBED_CACHE", root)`. Tasks 1.1 and 1.3 port them with the rest of their packages.
+Since task 0.6 runs before task 1.3, write the `pro` benchmarks in this task against today's API (`embed.New("rembed", "")`, `retrieval.New` with `RerankType: config.RerankLocalMaxSim` and the embedder passed, so the reranker really runs), gated by `KBCLI_BENCH_MODEL_ROOT` through `b.Setenv("REMBED_CACHE", root)`. Tasks 1.1 and 1.3 port them with the rest of their packages.
 
 - [ ] **Step 1: Write the benchmark and the size test**
 
@@ -268,15 +278,18 @@ sysctl -n machdep.cpu.brand_string; sysctl -n hw.ncpu
 
 - [ ] **Step 3: Download the `pro` model once, to its final place**
 
+Corrected on 2026-11-29 while implementing (ledger rulings P20 and P23; the first form could not work): `kbcli index` takes a directory, not a file; under a fresh `HOME` there is no config, so the default `lite` profile forces the embedder back to the hash embedder; and in zsh `REMBED_CACHE="$HOME/..."` on that line would expand to the temporary `HOME`, so the absolute path is written out.
+
 ```sh
 go build -o /tmp/kbcli-v041 ./cmd/kbcli
 mkdir -p "$HOME/.kbcli/model/rembed"
 tmp=$(mktemp -d); printf '# probe\n\nprobe text\n' > "$tmp/p.md"
-HOME="$tmp/home" REMBED_CACHE="$HOME/.kbcli/model/rembed" /tmp/kbcli-v041 index "$tmp/p.md" --yes --embedder rembed
+mkdir -p "$tmp/home/.kbcli"; printf 'profile: pro\n' > "$tmp/home/.kbcli/config.yaml"
+HOME="$tmp/home" REMBED_CACHE="/Users/yuhaochen/.kbcli/model/rembed" /tmp/kbcli-v041 index "$tmp" --yes --embedder rembed
 ls -la "$HOME/.kbcli/model/rembed/intfloat--multilingual-e5-small/"
 ```
 
-Expected: six files, `model.safetensors` about 450 MB. This is a network download the owner approved. If it fails, write `not measured: download failed (<error>)` in every `pro` row and continue; do not retry in a loop.
+Expected: six files, `model.safetensors` about 450 MB, each file's SHA-256 equal to its line in `assets/model.sha256`. This is a network download the owner approved, at most two attempts. If it fails, write `not measured: download failed (<error>)` in every `pro` row and continue; do not retry in a loop.
 
 - [ ] **Step 4: Measure `pro`**
 
@@ -286,9 +299,11 @@ go test ./internal/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x 
 go test ./internal/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5 | tee /tmp/bench-pro-search.txt
 ```
 
+Take the build benchmark last: a run straight after three builds measured a rerank median 24% above the one recorded (ledger ruling P24). Later phases compare `pro` rows on the minimum of five runs, taken in this order.
+
 - [ ] **Step 5: Write `docs/perf/baselines.md`**
 
-One table with a row per spec §12 path and these columns: `Phase`, `Date`, `Machine`, `Value`, `Command`. Fill every row: `lite` retrieval (median, min and max of five runs), `pro` embedding (seconds per full build of 2,124 chunks and chunks per second), `Update` rewrite (bytes per chunk), `Search` over several knowledge bases (`not measured: capability arrives in phase 4`), `Status` check (`arrives in phase 3`), search latency during a full `pro` rebuild (`idle p50 recorded here; during-rebuild from phase 3`), `pro` `local_maxsim` rerank (median ns per query), model load (hash and neural). Add a second table for the cross-compile record with the five targets.
+One table with a row per spec §12 path and these columns: `Path`, `Phase`, `Date`, `Machine`, `Value`, `Command` (the leading `Path` column is ledger ruling P25). Fill every row: `lite` retrieval (median, min and max of five runs), `pro` embedding (seconds per full build of 2,124 chunks and chunks per second), `Update` rewrite (bytes per chunk), `Search` over several knowledge bases (`not measured: capability arrives in phase 4`), `Status` check (`arrives in phase 3`), search latency during a full `pro` rebuild (`idle p50 recorded here; during-rebuild from phase 3`), `pro` `local_maxsim` rerank (median ns per query), model load (hash and neural). Add a second table for the cross-compile record with the five targets.
 
 - [ ] **Step 6: Commit**
 
