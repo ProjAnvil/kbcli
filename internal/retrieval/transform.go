@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -67,7 +66,7 @@ func transformedSearch(
 	ctx context.Context,
 	query string,
 	history []Turn,
-	cfg *config.Config,
+	cfg Settings,
 	complete CompleteFunc,
 	rawSearch func(context.Context, string) ([]index.Hit, error),
 ) ([]index.Hit, error) {
@@ -78,7 +77,7 @@ func transformedSearch(
 		}
 		return nonNil(hits), nil
 	}
-	if cfg == nil || rawSearch == nil {
+	if rawSearch == nil {
 		return []index.Hit{}, nil
 	}
 
@@ -89,9 +88,9 @@ func transformedSearch(
 
 	transform := cfg.QueryTransform
 	if transform == "" {
-		transform = config.TransformNone
+		transform = TransformNone
 	}
-	if transform == config.TransformNone || complete == nil {
+	if transform == TransformNone || complete == nil {
 		hits, err := rawSearch(ctx, q)
 		if err != nil {
 			return fallback()
@@ -100,7 +99,7 @@ func transformedSearch(
 	}
 
 	switch transform {
-	case config.TransformHyDE:
+	case TransformHyDE:
 		system := "Write a short passage that would answer the question. " +
 			"Use a factual, document-like style. Output only the passage."
 		doc, err := callLLM(ctx, complete, system, q)
@@ -113,7 +112,7 @@ func transformedSearch(
 		}
 		return hits, nil
 
-	case config.TransformMultiQuery:
+	case TransformMultiQuery:
 		system := "Rewrite the question into exactly " + strconv.Itoa(cfg.MultiQueryCount) +
 			" alternative phrasings for semantic retrieval. Include cross-language variants: " +
 			"if the question is Chinese, include an English translation; if the question is English, " +
@@ -141,7 +140,7 @@ func transformedSearch(
 		}
 		return fuseRRF(lists, weights, cfg.RRFK), nil
 
-	case config.TransformDecomposition:
+	case TransformDecomposition:
 		system := "Break the question into short sub-questions. " +
 			"Output one per line, no numbering, no explanation."
 		out, err := callLLM(ctx, complete, system, q)
@@ -160,7 +159,7 @@ func transformedSearch(
 		}
 		return mergeDedupe(lists), nil
 
-	case config.TransformStepBack:
+	case TransformStepBack:
 		system := "Write one more general, abstract question that would help " +
 			"answer the given question. Output only that question."
 		abstract, err := callLLM(ctx, complete, system, q)

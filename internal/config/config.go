@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"gopkg.in/yaml.v3"
 )
 
@@ -49,32 +50,35 @@ const (
 	DefaultOpenAIBaseURL    = "https://api.openai.com/v1"
 	DefaultAnthropicBaseURL = "https://api.anthropic.com/v1"
 
-	RetrievalVector = "vector"
-	RetrievalBM25   = "bm25"
-	RetrievalHybrid = "hybrid"
+	// The retrieval vocabularies are defined in internal/retrieval, which must
+	// not depend on this package (see RetrievalSettings). These names stay so
+	// the rest of kbcli keeps reading them from here.
+	RetrievalVector = retrieval.RetrievalVector
+	RetrievalBM25   = retrieval.RetrievalBM25
+	RetrievalHybrid = retrieval.RetrievalHybrid
 
-	RerankCrossEncoder = "cross_encoder"
-	RerankLLM          = "llm"
-	RerankAikit        = "aikit"
-	RerankLocalMaxSim  = "local_maxsim"
+	RerankCrossEncoder = retrieval.RerankCrossEncoder
+	RerankLLM          = retrieval.RerankLLM
+	RerankAikit        = retrieval.RerankAikit
+	RerankLocalMaxSim  = retrieval.RerankLocalMaxSim
 
 	// DefaultRerankModel is the built-in cross-encoder model name used by the
 	// local aikit reranker when no model is configured.
-	DefaultRerankModel = "ms-marco-MiniLM-L-6-v2"
+	DefaultRerankModel = retrieval.DefaultRerankModel
 
-	TransformNone          = "none"
-	TransformHyDE          = "hyde"
-	TransformMultiQuery    = "multi_query"
-	TransformDecomposition = "decomposition"
-	TransformStepBack      = "step_back"
+	TransformNone          = retrieval.TransformNone
+	TransformHyDE          = retrieval.TransformHyDE
+	TransformMultiQuery    = retrieval.TransformMultiQuery
+	TransformDecomposition = retrieval.TransformDecomposition
+	TransformStepBack      = retrieval.TransformStepBack
 
-	KBLanguageAuto = "auto"
-	KBLanguageEn   = "en"
-	KBLanguageZh   = "zh"
+	KBLanguageAuto = retrieval.KBLanguageAuto
+	KBLanguageEn   = retrieval.KBLanguageEn
+	KBLanguageZh   = retrieval.KBLanguageZh
 
-	QueryTranslationAuto = "auto"
-	QueryTranslationOn   = "on"
-	QueryTranslationOff  = "off"
+	QueryTranslationAuto = retrieval.QueryTranslationAuto
+	QueryTranslationOn   = retrieval.QueryTranslationOn
+	QueryTranslationOff  = retrieval.QueryTranslationOff
 
 	// ChunkStrategyAuto selects a structure-aware chunker per file extension.
 	// ChunkStrategyFixed forces the legacy single-size splitter for every

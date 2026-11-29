@@ -1030,7 +1030,7 @@ func (a *App) install(root, indexPath string, emb embed.Embedder, store index.St
 		return fmt.Errorf("app: create agent: %w", err)
 	}
 	searcher, err := retrieval.New(retrieval.Options{
-		Config:   a.cfg,
+		Settings: a.cfg.RetrievalSettings(),
 		Store:    store,
 		Complete: agent.NewCompletion(a.cfg),
 		Embedder: emb,

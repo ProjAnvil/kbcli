@@ -6,7 +6,6 @@ package retrieval
 import (
 	"context"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
@@ -17,7 +16,9 @@ type CompleteFunc func(ctx context.Context, system, user string) (string, error)
 
 // Options configures a Retriever.
 type Options struct {
-	Config   *config.Config
+	// Settings drives the pipeline. New fills the fields that are left unset
+	// (see WithDefaults).
+	Settings Settings
 	Store    index.Store
 	Complete CompleteFunc
 	// Embedder is optional. When it supports token embeddings, the local

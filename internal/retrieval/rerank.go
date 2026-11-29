@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
 	"github.com/townsendmerino/aikit/encoder"
@@ -38,7 +38,7 @@ func rerankHits(
 	ctx context.Context,
 	query string,
 	hits []index.Hit,
-	cfg *config.Config,
+	cfg Settings,
 	complete CompleteFunc,
 ) ([]index.Hit, error) {
 	return rerankHitsWithEmbedder(ctx, query, hits, cfg, complete, nil)
@@ -48,22 +48,22 @@ func rerankHitsWithEmbedder(
 	ctx context.Context,
 	query string,
 	hits []index.Hit,
-	cfg *config.Config,
+	cfg Settings,
 	complete CompleteFunc,
 	emb embed.Embedder,
 ) ([]index.Hit, error) {
-	if cfg == nil || !cfg.RerankEnabled || len(hits) == 0 {
+	if !cfg.RerankEnabled || len(hits) == 0 {
 		return hits, nil
 	}
 
 	var out []index.Hit
 	var err error
 	switch cfg.RerankType {
-	case config.RerankLLM:
+	case RerankLLM:
 		out, err = llmRerank(ctx, query, hits, complete)
-	case config.RerankAikit:
+	case RerankAikit:
 		out, err = aikitRerank(ctx, query, hits, cfg)
-	case config.RerankLocalMaxSim:
+	case RerankLocalMaxSim:
 		out, err = localMaxSimRerank(ctx, query, hits, cfg, emb)
 	default:
 		out, err = crossEncoderRerank(ctx, query, hits, cfg)
@@ -77,15 +77,15 @@ func rerankHitsWithEmbedder(
 	// meaningless after reranking (aikit logits are unbounded). llmRerank only
 	// reorders and keeps the original 0..1 scores, so it needs no conversion.
 	switch cfg.RerankType {
-	case config.RerankAikit:
+	case RerankAikit:
 		for i := range out {
 			out[i].Score = sigmoid(out[i].Score)
 		}
-	case config.RerankLocalMaxSim:
+	case RerankLocalMaxSim:
 		for i := range out {
 			out[i].Score = clamp01(out[i].Score)
 		}
-	case config.RerankCrossEncoder:
+	case RerankCrossEncoder:
 		for i := range out {
 			out[i].Score = clamp01(out[i].Score)
 		}
@@ -95,7 +95,7 @@ func rerankHitsWithEmbedder(
 	// reranker would change the numbers without changing which k hits reach the
 	// prompt. llmRerank already returns the LLM's preferred order, so preserve
 	// it instead of re-sorting on the untouched vector scores.
-	if cfg.RerankType != config.RerankLLM {
+	if cfg.RerankType != RerankLLM {
 		sortByScore(out)
 	}
 	if cfg.RerankTopN > 0 && cfg.RerankTopN < len(out) {
@@ -125,16 +125,17 @@ func clamp01(x float64) float64 {
 	return x
 }
 
-// aikitRerank runs a locally loaded cross-encoder model. An explicit
-// cfg.RerankModelPath overrides the managed directory resolved from
-// cfg.RerankModel; the model directory must contain config.json,
+// aikitRerank runs a locally loaded cross-encoder model from
+// cfg.RerankModelDir. Resolving an unset model to a managed directory is the
+// caller's job, because only it knows where models are kept, so an empty
+// directory is an error. The directory must contain config.json,
 // model.safetensors and tokenizer files (for example
 // cross-encoder/ms-marco-MiniLM-L-6-v2). Any failure is returned so
 // rerankHits fails open to the original hit order.
-func aikitRerank(ctx context.Context, query string, hits []index.Hit, cfg *config.Config) ([]index.Hit, error) {
-	dir := strings.TrimSpace(cfg.RerankModelPath)
+func aikitRerank(ctx context.Context, query string, hits []index.Hit, cfg Settings) ([]index.Hit, error) {
+	dir := strings.TrimSpace(cfg.RerankModelDir)
 	if dir == "" {
-		dir = config.ModelDir(cfg.RerankModel)
+		return nil, errors.New("retrieval: rerank_model_dir is empty")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("retrieval: aikit rerank canceled: %w", err)
@@ -181,7 +182,7 @@ func localMaxSimRerank(
 	ctx context.Context,
 	query string,
 	hits []index.Hit,
-	cfg *config.Config,
+	cfg Settings,
 	emb embed.Embedder,
 ) ([]index.Hit, error) {
 	if emb == nil {
@@ -275,7 +276,7 @@ func dotF32(a, b []float32) float64 {
 
 // crossEncoderRerank posts to an OpenAI-compatible /rerank endpoint. Expected
 // response: {"results":[{"index":0,"relevance_score":0.93}, ...]}.
-func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg *config.Config) ([]index.Hit, error) {
+func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg Settings) ([]index.Hit, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.RerankBaseURL), "/")
 	if base == "" {
 		return nil, fmt.Errorf("retrieval: rerank_base_url is empty")
@@ -317,7 +318,7 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 		req.Header.Set("Authorization", "Bearer "+cfg.RerankAPIKey)
 	}
 
-	timeout := time.Duration(cfg.TimeoutSeconds) * time.Second
+	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}

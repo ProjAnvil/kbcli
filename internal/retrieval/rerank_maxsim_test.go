@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
@@ -34,9 +33,9 @@ func (f *tokenFake) EmbedTokensWithPrefix(_ context.Context, text, prefix string
 }
 
 func TestLocalMaxSimReranksWithSameEmbedder(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankLocalMaxSim
+	cfg.RerankType = RerankLocalMaxSim
 	cfg.RerankTopN = 2
 
 	fake := &tokenFake{tokens: map[string]embed.TokenEmbeddings{
@@ -75,9 +74,9 @@ func TestLocalMaxSimReranksWithSameEmbedder(t *testing.T) {
 }
 
 func TestLocalMaxSimFailsOpenWithoutTokenEmbedder(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankLocalMaxSim
+	cfg.RerankType = RerankLocalMaxSim
 	hits := []index.Hit{{Rank: 1, Chunk: index.Chunk{Body: "x"}}}
 
 	out, err := rerankHits(context.Background(), "q", hits, cfg, nil)

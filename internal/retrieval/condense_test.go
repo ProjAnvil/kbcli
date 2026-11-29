@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
+	"github.com/ProjAnvil/kbcli/internal/i18n"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -54,8 +54,8 @@ func TestCondensePromptIsBilingual(t *testing.T) {
 		lang string
 		want string
 	}{
-		{config.LangEn, "PASS"},
-		{config.LangZh, "它"},
+		{string(i18n.LangEn), "PASS"},
+		{string(i18n.LangZh), "它"},
 	} {
 		var seen string
 		complete := func(_ context.Context, system, _ string) (string, error) {
@@ -77,18 +77,18 @@ func TestCondenseQueryStripsQuotesAndTrailingPunctuation(t *testing.T) {
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "\"What is the retry policy?\"", nil
 	}
-	got, ok := condenseQuery(context.Background(), "它呢？", history, complete, config.LangEn)
+	got, ok := condenseQuery(context.Background(), "它呢？", history, complete, string(i18n.LangEn))
 	if !ok || got != "What is the retry policy" {
 		t.Fatalf("cleaned = %q, %v", got, ok)
 	}
-	if _, ok := condenseQuery(context.Background(), "它呢？", history, nil, config.LangZh); ok {
+	if _, ok := condenseQuery(context.Background(), "它呢？", history, nil, string(i18n.LangZh)); ok {
 		t.Fatal("nil complete must fail open")
 	}
 }
 
 func TestResolveQueryPrefersLLMThenRule(t *testing.T) {
 	history := []Turn{{Role: "user", Content: "chunk_size 的默认值？"}}
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.CondenseEnabled = true
 
 	llm := func(_ context.Context, _, _ string) (string, error) {
@@ -113,7 +113,7 @@ func TestResolveQueryPrefersLLMThenRule(t *testing.T) {
 }
 
 func TestRetrieverReportsLastCondense(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.CondenseEnabled = true
 	store := &fakeStore{
 		chunks: []index.Chunk{mkChunk("a", "a.md", "chunk_size defaults to 600 runes", 0)},
@@ -123,7 +123,7 @@ func TestRetrieverReportsLastCondense(t *testing.T) {
 		root: "/kb",
 		rev:  1,
 	}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}

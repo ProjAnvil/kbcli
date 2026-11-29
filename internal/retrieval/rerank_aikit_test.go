@@ -8,7 +8,6 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -59,11 +58,11 @@ func aikitHits() []index.Hit {
 	}
 }
 
-func aikitConfig() *config.Config {
-	cfg := config.Default()
+func aikitConfig() Settings {
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankAikit
-	cfg.RerankModelPath = "/models/cross-encoder"
+	cfg.RerankType = RerankAikit
+	cfg.RerankModelDir = "/models/cross-encoder"
 	cfg.RerankTopN = 10
 	return cfg
 }
@@ -95,8 +94,8 @@ func TestAikitRerankNormalizesScoresAndReorders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fake.dir != cfg.RerankModelPath {
-		t.Fatalf("model path = %q, want %q", fake.dir, cfg.RerankModelPath)
+	if fake.dir != cfg.RerankModelDir {
+		t.Fatalf("model path = %q, want %q", fake.dir, cfg.RerankModelDir)
 	}
 	if fake.query != "the query" {
 		t.Fatalf("query = %q, want %q", fake.query, "the query")
@@ -191,26 +190,26 @@ func TestAikitRerankFailsOpenOnLoadError(t *testing.T) {
 	assertAikitIDs(t, out, "a", "b", "c")
 }
 
-func TestAikitRerankUsesManagedModelDirOnEmptyPath(t *testing.T) {
+// A blank model directory fails the reranker before it loads anything, like
+// any other reranker error: the hits come back in their original order and
+// the cross-encoder is never asked for a directory. The managed directory is
+// resolved by the caller that builds the settings, not here.
+func TestAikitRerankFailsOnEmptyModelDir(t *testing.T) {
 	fake := &fakeAikitCE{scores: []float32{0.9, 0.1, 0.5}}
 	installFakeAikit(t, fake, nil)
 	cfg := aikitConfig()
-	cfg.RerankModelPath = "  "
+	cfg.RerankModelDir = "  "
 
 	out, err := rerankHits(context.Background(), "q", aikitHits(), cfg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config.ModelDir(cfg.RerankModel)
-	if fake.dir != want {
-		t.Fatalf("model dir = %q, want managed dir %q", fake.dir, want)
+	assertAikitIDs(t, out, "a", "b", "c")
+	if fake.calls != 0 {
+		t.Fatalf("ScoreBatch calls = %d, want 0: the reranker must not run without a model directory", fake.calls)
 	}
-	if fake.calls != 1 {
-		t.Fatalf("ScoreBatch calls = %d, want 1", fake.calls)
-	}
-	assertAikitIDs(t, out, "a", "c", "b")
-	if diff := math.Abs(out[0].Score - sigmoid(0.9)); diff > 1e-6 {
-		t.Fatalf("score = %v, want %v", out[0].Score, sigmoid(0.9))
+	if fake.dir != "" {
+		t.Fatalf("cross-encoder was loaded from %q, want no load at all", fake.dir)
 	}
 }
 
@@ -218,13 +217,13 @@ func TestAikitRerankUsesExplicitModelPath(t *testing.T) {
 	fake := &fakeAikitCE{scores: []float32{0.9, 0.1, 0.5}}
 	installFakeAikit(t, fake, nil)
 	cfg := aikitConfig()
-	cfg.RerankModelPath = "/custom/local/model"
+	cfg.RerankModelDir = "/custom/local/model"
 
 	if _, err := rerankHits(context.Background(), "q", aikitHits(), cfg, nil); err != nil {
 		t.Fatal(err)
 	}
-	if fake.dir != cfg.RerankModelPath {
-		t.Fatalf("model dir = %q, want explicit path %q", fake.dir, cfg.RerankModelPath)
+	if fake.dir != cfg.RerankModelDir {
+		t.Fatalf("model dir = %q, want explicit path %q", fake.dir, cfg.RerankModelDir)
 	}
 }
 

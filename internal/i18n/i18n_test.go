@@ -4,8 +4,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/ProjAnvil/kbcli/internal/config"
 )
 
 func TestParse(t *testing.T) {
@@ -83,37 +81,6 @@ func TestEnglishMatchesExistingUI(t *testing.T) {
 	}
 	if got := LangEn.T("settings.stale"); !strings.Contains(got, "INDEX STALE") || !strings.Contains(got, "press r to reindex") {
 		t.Fatalf("English stale banner drifted: %q", got)
-	}
-}
-
-func TestEveryConfigFieldHasBilingualLabel(t *testing.T) {
-	fields := config.FieldKeys()
-	if len(fields) < 30 {
-		t.Fatalf("only %d config fields", len(fields))
-	}
-	different := 0
-	for _, key := range fields {
-		k := "field." + key + ".label"
-		en, okEn := catalogEn[k]
-		zh, okZh := catalogZh[k]
-		if !okEn || !okZh || en == "" || zh == "" {
-			t.Fatalf("missing label for %q", key)
-		}
-		if en != zh {
-			different++
-		}
-	}
-	if different < 20 {
-		t.Fatalf("only %d labels are actually translated", different)
-	}
-	for _, f := range config.Fields() {
-		k := "group." + f.Group
-		if _, ok := catalogEn[k]; !ok {
-			t.Fatalf("missing en group key %q", k)
-		}
-		if _, ok := catalogZh[k]; !ok {
-			t.Fatalf("missing zh group key %q", k)
-		}
 	}
 }
 

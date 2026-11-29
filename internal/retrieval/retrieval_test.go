@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
+	"github.com/ProjAnvil/kbcli/internal/i18n"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -210,17 +210,17 @@ func TestRetrieverModes(t *testing.T) {
 		method string
 		wantID string
 	}{
-		{"vector", config.RetrievalVector, "a"},
-		{"bm25", config.RetrievalBM25, "a"},
-		{"hybrid", config.RetrievalHybrid, "a"},
+		{"vector", RetrievalVector, "a"},
+		{"bm25", RetrievalBM25, "a"},
+		{"hybrid", RetrievalHybrid, "a"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Default()
+			cfg := DefaultSettings()
 			cfg.RetrievalMethod = tc.method
 			cfg.BM25TopK = 20
 			store := &fakeStore{chunks: chunks, hits: vectorHits, root: "/kb", rev: 1}
-			r, err := New(Options{Config: cfg, Store: store})
+			r, err := New(Options{Settings: cfg, Store: store})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -251,7 +251,7 @@ func TestMinScoreAndContextExpand(t *testing.T) {
 		{Rank: 1, Score: 0.9, Chunk: chunks[0]},
 		{Rank: 2, Score: 0.1, Chunk: chunks[2]},
 	}
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.MinScore = 0.5
 	cfg.ContextExpand = 1
 	// This test covers min_score and context expansion only. Reranking is on by
@@ -260,7 +260,7 @@ func TestMinScoreAndContextExpand(t *testing.T) {
 	// stable 0..1 scale and independent of the local model cache.
 	cfg.RerankEnabled = false
 	store := &fakeStore{chunks: chunks, hits: vectorHits, root: "/kb", rev: 1}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,12 +308,12 @@ func TestCandidateKWidensVectorSearch(t *testing.T) {
 		chunks = append(chunks, c)
 		hits = append(hits, index.Hit{Rank: i + 1, Score: 1 - float64(i)/20, Chunk: c})
 	}
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = false
 	cfg.CandidateK = 40
-	cfg.RetrievalMethod = config.RetrievalVector
+	cfg.RetrievalMethod = RetrievalVector
 	store := &fakeStore{chunks: chunks, hits: hits, root: "/kb", rev: 1}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,13 +341,10 @@ func TestMinScoreRunsAfterRerankNormalization(t *testing.T) {
 	// sigmoid(-5) is far below the 0.5 threshold.
 	fake := &fakeAikitCE{scores: []float32{0.9, -5, 0.5}}
 	installFakeAikit(t, fake, nil)
-	cfg := config.Default()
-	// Aikit reranking is a manual combination; the managed lite tier would
-	// force it back off during Normalize.
-	cfg.Profile = config.ProfileCustom
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankAikit
-	cfg.RerankModelPath = "/models/cross-encoder"
+	cfg.RerankType = RerankAikit
+	cfg.RerankModelDir = "/models/cross-encoder"
 	cfg.RerankTopN = 10
 	cfg.MinScore = 0.5
 	cfg.CandidateK = 40
@@ -356,7 +353,7 @@ func TestMinScoreRunsAfterRerankNormalization(t *testing.T) {
 		{Rank: 2, Score: 0.6, Chunk: chunks[1]},
 		{Rank: 3, Score: 0.6, Chunk: chunks[2]},
 	}, root: "/kb", rev: 1}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +384,7 @@ func TestContextExpandSurvivesFinalTake(t *testing.T) {
 		mkChunk("a2", "a.md", "adjacent", 1),
 		mkChunk("b", "b.md", "secondary", 0),
 	}
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = false
 	cfg.ContextExpand = 1
 	cfg.CandidateK = 40
@@ -395,7 +392,7 @@ func TestContextExpandSurvivesFinalTake(t *testing.T) {
 		{Rank: 1, Score: 0.9, Chunk: chunks[0]},
 		{Rank: 2, Score: 0.8, Chunk: chunks[2]},
 	}, root: "/kb", rev: 1}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,14 +415,14 @@ func TestContextExpandSurvivesFinalTake(t *testing.T) {
 // retriever runs a second search on the original question and fuses both.
 func TestCondenseRewriteKeepsOriginalQueryRecall(t *testing.T) {
 	chunks := []index.Chunk{mkChunk("a", "a.md", "retries", 0)}
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = false
 	cfg.CondenseEnabled = true
 	cfg.CandidateK = 40
 	store := &fakeStore{chunks: chunks, hits: []index.Hit{
 		{Rank: 1, Score: 0.8, Chunk: chunks[0]},
 	}, root: "/kb", rev: 1}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,18 +480,18 @@ func TestTrimToBudgetKeepsCitationNumbersIntact(t *testing.T) {
 
 func TestQueryTransformFailOpen(t *testing.T) {
 	for _, transform := range []string{
-		config.TransformHyDE, config.TransformMultiQuery,
-		config.TransformDecomposition, config.TransformStepBack,
+		TransformHyDE, TransformMultiQuery,
+		TransformDecomposition, TransformStepBack,
 	} {
 		t.Run(transform, func(t *testing.T) {
-			cfg := config.Default()
+			cfg := DefaultSettings()
 			cfg.QueryTransform = transform
 			cfg.CondenseEnabled = true
 			chunks := []index.Chunk{mkChunk("a", "a.md", "retry policy", 0)}
 			store := &fakeStore{chunks: chunks, hits: []index.Hit{
 				{Rank: 1, Score: 0.8, Chunk: chunks[0]},
 			}, root: "/kb", rev: 1}
-			r, err := New(Options{Config: cfg, Store: store, Complete: nil})
+			r, err := New(Options{Settings: cfg, Store: store, Complete: nil})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -510,8 +507,8 @@ func TestQueryTransformFailOpen(t *testing.T) {
 }
 
 func TestMultiQueryFusionAndCondense(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTransform = config.TransformMultiQuery
+	cfg := DefaultSettings()
+	cfg.QueryTransform = TransformMultiQuery
 	cfg.MultiQueryCount = 3
 	cfg.CondenseEnabled = true
 	chunks := []index.Chunk{mkChunk("a", "a.md", "retry policy", 0)}
@@ -525,7 +522,7 @@ func TestMultiQueryFusionAndCondense(t *testing.T) {
 		}
 		return "retry policy\nexponential backoff\nrequest retries\n", nil
 	}
-	r, err := New(Options{Config: cfg, Store: store, Complete: complete})
+	r, err := New(Options{Settings: cfg, Store: store, Complete: complete})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +540,7 @@ func TestMultiQueryFusionAndCondense(t *testing.T) {
 		}
 		return "one variant", nil
 	}
-	q, ok := condenseQuery(context.Background(), "what about it", []Turn{{Role: "user", Content: "retries"}}, rewritten, config.LangEn)
+	q, ok := condenseQuery(context.Background(), "what about it", []Turn{{Role: "user", Content: "retries"}}, rewritten, string(i18n.LangEn))
 	if !ok || q != "What is the retry policy" {
 		t.Fatalf("condense = %q, %v", q, ok)
 	}
@@ -554,11 +551,11 @@ func TestRerankFailOpen(t *testing.T) {
 	store := &fakeStore{chunks: chunks, hits: []index.Hit{
 		{Rank: 1, Score: 0.8, Chunk: chunks[0]},
 	}, root: "/kb", rev: 1}
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankCrossEncoder
+	cfg.RerankType = RerankCrossEncoder
 	cfg.RerankBaseURL = "http://127.0.0.1:1"
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,9 +594,9 @@ func TestCrossEncoderRerank(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankCrossEncoder
+	cfg.RerankType = RerankCrossEncoder
 	cfg.RerankBaseURL = srv.URL
 	cfg.RerankModel = "bge-reranker"
 	cfg.RerankAPIKey = "secret"
@@ -620,9 +617,9 @@ func TestCrossEncoderRerank(t *testing.T) {
 }
 
 func TestLLMRerank(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankLLM
+	cfg.RerankType = RerankLLM
 	hits := []index.Hit{
 		mkHit("a", "a.md", "A", 0.9),
 		mkHit("b", "b.md", "B", 0.8),
@@ -646,9 +643,9 @@ func TestLLMRerank(t *testing.T) {
 }
 
 func TestVectorErrorFailsOpenToFallback(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	store := &fakeStore{err: errors.New("store down"), root: "/kb", rev: 1}
-	r, err := New(Options{Config: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}

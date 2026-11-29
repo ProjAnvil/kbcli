@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
 	"github.com/ProjAnvil/kbcli/internal/testcorpus"
@@ -27,39 +26,39 @@ import (
 
 // liteConfig is the out-of-the-box profile: hash embedder, hybrid
 // retrieval, no reranking.
-func liteConfig() *config.Config {
-	return config.Default()
+func liteConfig() Settings {
+	return DefaultSettings()
 }
 
 // proConfig is the pro profile's retrieval settings: hybrid retrieval over
 // a pool of 50 candidates, reranked by local_maxsim through the neural
-// embedder.
-func proConfig() *config.Config {
-	cfg := config.Default()
-	cfg.Profile = config.ProfilePro
+// embedder. Every value is written out, because a retriever applies no
+// profile: these are the values the pro profile forces on a configuration.
+func proConfig() Settings {
+	cfg := DefaultSettings()
 	cfg.Embedder = embed.ProviderRembed
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankLocalMaxSim
+	cfg.RerankType = RerankLocalMaxSim
 	cfg.CandidateK = 50
 	cfg.BM25TopK = 50
 	return cfg
 }
 
 // newBenchRetriever builds the corpus into a store with emb, returns a
-// retriever over it in cfg's profile, and has already run one search: that
+// retriever over it with cfg's settings, and has already run one search: that
 // one must return wantHits. Setup is outside the benchmark loop, so it is
 // not measured.
 //
 // The retriever gets emb as well as the store, as app.install passes it:
 // local_maxsim reranks through the embedder it is given, and without one it
 // fails open to the hits it was handed.
-func newBenchRetriever(b *testing.B, emb embed.Embedder, cfg *config.Config, wantHits int) Retriever {
+func newBenchRetriever(b *testing.B, emb embed.Embedder, cfg Settings, wantHits int) Retriever {
 	b.Helper()
 	st := index.New(emb, testcorpus.Root)
 	if err := testcorpus.AddTo(st, testcorpus.Seed); err != nil {
 		b.Fatal(err)
 	}
-	r, err := New(Options{Config: cfg, Store: st, Embedder: emb})
+	r, err := New(Options{Settings: cfg, Store: st, Embedder: emb})
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -115,7 +115,7 @@ func (r *runner) answerLanguage(question string, configured i18n.Lang) i18n.Lang
 func newRunner(cfg *config.Config, store index.Store, sink Sink, sess *session.Store, emb embed.Embedder) (Answerer, error) {
 	model := buildModel(cfg)
 	ret, err := retrieval.New(retrieval.Options{
-		Config:   cfg,
+		Settings: cfg.RetrievalSettings(),
 		Store:    store,
 		Complete: newComplete(cfg),
 		Embedder: emb,

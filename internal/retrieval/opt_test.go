@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -42,7 +41,7 @@ func assertOptIDs(t *testing.T, hits []index.Hit, want ...string) {
 }
 
 func TestOptTransformNoneSearchesOriginalOnce(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	var calls []string
 	raw := func(_ context.Context, q string) ([]index.Hit, error) {
 		calls = append(calls, q)
@@ -59,8 +58,8 @@ func TestOptTransformNoneSearchesOriginalOnce(t *testing.T) {
 }
 
 func TestOptHyDEPassesGeneratedDocument(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTransform = config.TransformHyDE
+	cfg := DefaultSettings()
+	cfg.QueryTransform = TransformHyDE
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "A hypothetical passage about retry policy.", nil
 	}
@@ -84,8 +83,8 @@ func TestOptHyDEFailsOpen(t *testing.T) {
 		"nil":   nil,
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := config.Default()
-			cfg.QueryTransform = config.TransformHyDE
+			cfg := DefaultSettings()
+			cfg.QueryTransform = TransformHyDE
 			var calls []string
 			raw := func(_ context.Context, q string) ([]index.Hit, error) {
 				calls = append(calls, q)
@@ -104,8 +103,8 @@ func TestOptHyDEFailsOpen(t *testing.T) {
 }
 
 func TestOptMultiQueryCallsAndFuses(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTransform = config.TransformMultiQuery
+	cfg := DefaultSettings()
+	cfg.QueryTransform = TransformMultiQuery
 	cfg.MultiQueryCount = 3
 	var gotSystem string
 	complete := func(_ context.Context, system, _ string) (string, error) {
@@ -139,8 +138,8 @@ func TestOptMultiQueryCallsAndFuses(t *testing.T) {
 }
 
 func TestOptMultiQueryNoLinesFallsBack(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTransform = config.TransformMultiQuery
+	cfg := DefaultSettings()
+	cfg.QueryTransform = TransformMultiQuery
 	complete := func(_ context.Context, _, _ string) (string, error) { return " \n \n", nil }
 	var calls []string
 	raw := func(_ context.Context, q string) ([]index.Hit, error) {
@@ -156,8 +155,8 @@ func TestOptMultiQueryNoLinesFallsBack(t *testing.T) {
 }
 
 func TestOptDecompositionDedupePreservesOrder(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTransform = config.TransformDecomposition
+	cfg := DefaultSettings()
+	cfg.QueryTransform = TransformDecomposition
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "sub one\nsub two\n", nil
 	}
@@ -187,8 +186,8 @@ func TestOptDecompositionDedupePreservesOrder(t *testing.T) {
 }
 
 func TestOptStepBackFusesAbstractThenOriginal(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTransform = config.TransformStepBack
+	cfg := DefaultSettings()
+	cfg.QueryTransform = TransformStepBack
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "What is the general retry design?", nil
 	}
@@ -212,13 +211,13 @@ func TestOptStepBackFusesAbstractThenOriginal(t *testing.T) {
 
 func TestOptNilCompleteFallsBackForEveryTransform(t *testing.T) {
 	for _, transform := range []string{
-		config.TransformHyDE,
-		config.TransformMultiQuery,
-		config.TransformDecomposition,
-		config.TransformStepBack,
+		TransformHyDE,
+		TransformMultiQuery,
+		TransformDecomposition,
+		TransformStepBack,
 	} {
 		t.Run(transform, func(t *testing.T) {
-			cfg := config.Default()
+			cfg := DefaultSettings()
 			cfg.QueryTransform = transform
 			var calls []string
 			raw := func(_ context.Context, q string) ([]index.Hit, error) {
@@ -238,7 +237,7 @@ func TestOptNilCompleteFallsBackForEveryTransform(t *testing.T) {
 }
 
 func TestOptTransformReportsRawSearchError(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	raw := func(_ context.Context, _ string) ([]index.Hit, error) {
 		return nil, errors.New("store down")
 	}
@@ -249,7 +248,7 @@ func TestOptTransformReportsRawSearchError(t *testing.T) {
 }
 
 func TestOptRerankDisabledIsIdentity(t *testing.T) {
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = false
 	hits := optHits("a", "b")
 	hits[0].Rank, hits[1].Rank = 3, 1
@@ -278,7 +277,7 @@ func TestOptCrossEncoderServerFailureFailsOpen(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(handler)
 			defer srv.Close()
-			cfg := config.Default()
+			cfg := DefaultSettings()
 			cfg.RerankEnabled = true
 			cfg.RerankBaseURL = srv.URL
 			hits := optHits("a", "b")
@@ -296,9 +295,9 @@ func TestOptCrossEncoderTopNTruncatesAndRanks(t *testing.T) {
 		_, _ = w.Write([]byte(`{"results":[{"index":2,"relevance_score":0.9},{"index":0,"relevance_score":0.5},{"index":1,"relevance_score":0.1}]}`))
 	}))
 	defer srv.Close()
-	cfg := config.Default()
+	cfg := DefaultSettings()
 	cfg.RerankEnabled = true
-	cfg.RerankType = config.RerankCrossEncoder
+	cfg.RerankType = RerankCrossEncoder
 	cfg.RerankBaseURL = srv.URL
 	cfg.RerankTopN = 2
 	out, err := rerankHits(context.Background(), "q", optHits("a", "b", "c"), cfg, nil)

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -25,9 +24,9 @@ func textLanguage(text string) string {
 		return ""
 	}
 	if han >= latin {
-		return config.KBLanguageZh
+		return KBLanguageZh
 	}
-	return config.KBLanguageEn
+	return KBLanguageEn
 }
 
 // corpusLanguage infers the dominant language from indexed chunk bodies.
@@ -37,18 +36,18 @@ func corpusLanguage(chunks []index.Chunk) string {
 	for i := range chunks {
 		lang := chunkLanguage(chunks[i])
 		switch lang {
-		case config.KBLanguageEn, config.KBLanguageZh:
+		case KBLanguageEn, KBLanguageZh:
 			votes[lang] += 1
 		}
 	}
-	en, zh := votes[config.KBLanguageEn], votes[config.KBLanguageZh]
+	en, zh := votes[KBLanguageEn], votes[KBLanguageZh]
 	if en == 0 && zh == 0 {
 		return ""
 	}
 	if zh >= en {
-		return config.KBLanguageZh
+		return KBLanguageZh
 	}
-	return config.KBLanguageEn
+	return KBLanguageEn
 }
 
 // chunkLanguage uses explicit metadata when present, otherwise classifies the
@@ -59,9 +58,9 @@ func chunkLanguage(chunk index.Chunk) string {
 		if lang := strings.ToLower(strings.TrimSpace(chunk.Metadata[key])); lang != "" {
 			switch {
 			case lang == "zh", strings.HasPrefix(lang, "zh-"), lang == "cmn", strings.HasPrefix(lang, "cmn-"):
-				return config.KBLanguageZh
+				return KBLanguageZh
 			case lang == "en", strings.HasPrefix(lang, "en-"):
-				return config.KBLanguageEn
+				return KBLanguageEn
 			}
 		}
 	}
@@ -83,10 +82,10 @@ func chunkLanguage(chunk index.Chunk) string {
 		return ""
 	}
 	if han >= 3 && float64(han)/float64(han+latin) > 0.15 {
-		return config.KBLanguageZh
+		return KBLanguageZh
 	}
 	if latin >= 10 {
-		return config.KBLanguageEn
+		return KBLanguageEn
 	}
 	return ""
 }
@@ -103,7 +102,7 @@ func translateQuery(
 		return "", nil
 	}
 	target := "English"
-	if to == config.KBLanguageZh {
+	if to == KBLanguageZh {
 		target = "Simplified Chinese"
 	}
 	system := "Translate the retrieval query into " + target + ". " +

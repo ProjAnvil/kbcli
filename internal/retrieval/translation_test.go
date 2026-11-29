@@ -5,15 +5,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
 func TestTextLanguage(t *testing.T) {
-	if got := textLanguage("What is the retry policy?"); got != config.KBLanguageEn {
+	if got := textLanguage("What is the retry policy?"); got != KBLanguageEn {
 		t.Fatalf("english = %q", got)
 	}
-	if got := textLanguage("重试策略是什么？"); got != config.KBLanguageZh {
+	if got := textLanguage("重试策略是什么？"); got != KBLanguageZh {
 		t.Fatalf("chinese = %q", got)
 	}
 	if got := textLanguage("123?"); got != "" {
@@ -28,7 +27,7 @@ func TestCorpusLanguageFromChunks(t *testing.T) {
 		{Body: "重试次数 和 指数退避 熔断降级 人工处理 告警通知 失败队列 补偿事务"},
 		{Body: "retry limit"},
 	}
-	if got := corpusLanguage(chunks); got != config.KBLanguageZh {
+	if got := corpusLanguage(chunks); got != KBLanguageZh {
 		t.Fatalf("corpus language = %q, want zh", got)
 	}
 }
@@ -39,14 +38,14 @@ func TestCorpusLanguageUsesChunkMetadata(t *testing.T) {
 		{Metadata: map[string]string{"lang": "en"}, Body: "系统设计面试"},
 		{Body: "重试策略 超时 退避 指数退避 最大重试次数 业务异常 技术异常 幂等校验"},
 	}
-	if got := corpusLanguage(chunks); got != config.KBLanguageEn {
+	if got := corpusLanguage(chunks); got != KBLanguageEn {
 		t.Fatalf("corpus language = %q, want metadata override en", got)
 	}
 }
 
 func TestQuickSearchStillTranslates(t *testing.T) {
-	cfg := config.Default()
-	cfg.QueryTranslation = config.QueryTranslationOn
+	cfg := DefaultSettings()
+	cfg.QueryTranslation = QueryTranslationOn
 	cfg.RerankEnabled = false
 	store := &fakeStore{
 		chunks: []index.Chunk{{Body: "系统设计面试沟通策略", Metadata: map[string]string{"language": "en"}}},
@@ -57,7 +56,7 @@ func TestQuickSearchStillTranslates(t *testing.T) {
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "system design interview", nil
 	}
-	r, err := newRetriever(Options{Config: cfg, Store: store, Complete: complete})
+	r, err := newRetriever(Options{Settings: cfg, Store: store, Complete: complete})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +92,7 @@ func TestTranslateQueryPreservesLiteral(t *testing.T) {
 		gotSystem, gotUser = system, user
 		return "retry policy RETRY_TIMEOUT_MS", nil
 	}
-	out, err := translateQuery(context.Background(), "重试策略 RETRY_TIMEOUT_MS", config.KBLanguageZh, config.KBLanguageEn, complete)
+	out, err := translateQuery(context.Background(), "重试策略 RETRY_TIMEOUT_MS", KBLanguageZh, KBLanguageEn, complete)
 	if err != nil {
 		t.Fatal(err)
 	}

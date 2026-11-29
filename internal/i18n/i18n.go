@@ -49,6 +49,14 @@ func (l Lang) T(key string) string {
 	return key
 }
 
+// Has reports whether l's own catalog has an entry for key. Unlike T it does
+// not fall back to English, so a caller can tell a translated string from a
+// borrowed one.
+func (l Lang) Has(key string) bool {
+	_, ok := l.catalog()[key]
+	return ok
+}
+
 // Tf formats a localized string with fmt.Sprintf.
 func (l Lang) Tf(key string, args ...any) string {
 	return fmt.Sprintf(l.T(key), args...)

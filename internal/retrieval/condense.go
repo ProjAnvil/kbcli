@@ -6,7 +6,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/i18n"
 )
 
@@ -48,9 +47,10 @@ func hasAnaphora(query string) bool {
 	return false
 }
 
-// condenseQuery is the LLM gate. lang is config.LangEn or config.LangZh. It
-// returns the rewritten standalone query and whether a rewrite was applied.
-// Every failure fails open to the original query.
+// condenseQuery is the LLM gate. lang is an i18n language code, "en" or
+// "zh", which selects the prompt. It returns the rewritten standalone query
+// and whether a rewrite was applied. Every failure fails open to the
+// original query.
 func condenseQuery(ctx context.Context, query string, history []Turn, complete CompleteFunc, lang string) (string, bool) {
 	if complete == nil || len(history) == 0 {
 		return query, false
@@ -128,11 +128,11 @@ func resolveQuery(
 	ctx context.Context,
 	query string,
 	history []Turn,
-	cfg *config.Config,
+	cfg Settings,
 	complete CompleteFunc,
 ) (string, CondenseMeta) {
 	meta := CondenseMeta{Original: query}
-	if cfg == nil || !cfg.CondenseEnabled || len(history) == 0 {
+	if !cfg.CondenseEnabled || len(history) == 0 {
 		return query, meta
 	}
 	if rewritten, ok := condenseQuery(ctx, query, history, complete, cfg.Language); ok {

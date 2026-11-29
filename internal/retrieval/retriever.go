@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
 type retriever struct {
-	cfg      *config.Config
+	cfg      Settings
 	store    index.Store
 	complete CompleteFunc
 	embedder embed.Embedder
@@ -35,15 +34,15 @@ func (r *retriever) LastCondense() CondenseMeta {
 }
 
 func newRetriever(opts Options) (Retriever, error) {
-	if opts.Config == nil {
-		return nil, errors.New("retrieval: config is nil")
-	}
 	if opts.Store == nil {
 		return nil, errors.New("retrieval: store is nil")
 	}
-	cfg := opts.Config.Clone()
-	cfg.Normalize()
-	return &retriever{cfg: cfg, store: opts.Store, complete: opts.Complete, embedder: opts.Embedder}, nil
+	return &retriever{
+		cfg:      opts.Settings.WithDefaults(),
+		store:    opts.Store,
+		complete: opts.Complete,
+		embedder: opts.Embedder,
+	}, nil
 }
 
 // ensureBM25 rebuilds the sparse index when the vector store revision changes.
@@ -62,7 +61,7 @@ func (r *retriever) corpusLanguage() string {
 	if r.store == nil {
 		return ""
 	}
-	if r.cfg.KBLanguage != config.KBLanguageAuto {
+	if r.cfg.KBLanguage != KBLanguageAuto {
 		return r.cfg.KBLanguage
 	}
 	rev := r.store.Revision()
@@ -110,15 +109,15 @@ func (r *retriever) search(ctx context.Context, query string, k int, history []T
 	if candK < k {
 		candK = k
 	}
-	if r.cfg.RetrievalMethod == config.RetrievalHybrid && r.cfg.BM25TopK > candK {
+	if r.cfg.RetrievalMethod == RetrievalHybrid && r.cfg.BM25TopK > candK {
 		candK = r.cfg.BM25TopK
 	}
 
 	rawSearch := func(ctx context.Context, q string) ([]index.Hit, error) {
 		switch r.cfg.RetrievalMethod {
-		case config.RetrievalBM25:
+		case RetrievalBM25:
 			return r.ensureBM25().search(q, candK), nil
-		case config.RetrievalHybrid:
+		case RetrievalHybrid:
 			vectorHits, err := r.store.Search(q, candK)
 			if err != nil {
 				return nil, fmt.Errorf("retrieval: vector search: %w", err)
@@ -158,14 +157,14 @@ func (r *retriever) search(ctx context.Context, query string, k int, history []T
 	// quick_rag skips condense and query transforms, but query translation is
 	// language alignment, not expansion. It must still run in cross-language
 	// setups or simple definitional questions silently fail across languages.
-	if r.cfg.QueryTranslation != config.QueryTranslationOff {
+	if r.cfg.QueryTranslation != QueryTranslationOff {
 		from := textLanguage(q)
 		to := r.corpusLanguage()
 		r.metaMu.Lock()
 		r.meta.QueryLang, r.meta.KBLang = from, to
 		r.metaMu.Unlock()
 		if from != "" && to != "" && from != to &&
-			(r.cfg.QueryTranslation == config.QueryTranslationOn || r.cfg.QueryTranslation == config.QueryTranslationAuto) {
+			(r.cfg.QueryTranslation == QueryTranslationOn || r.cfg.QueryTranslation == QueryTranslationAuto) {
 			if translated, terr := translateQuery(ctx, q, from, to, r.complete); terr == nil && translated != "" {
 				searchQ = translated
 				translatedFrom, translatedTo = from, to
@@ -179,10 +178,10 @@ func (r *retriever) search(ctx context.Context, query string, k int, history []T
 		}
 	}
 
-	transformCfg := r.cfg.Clone()
+	transformCfg := r.cfg
 	transformCfg.CondenseEnabled = false
 	if quick {
-		transformCfg.QueryTransform = config.TransformNone
+		transformCfg.QueryTransform = TransformNone
 	}
 	hits, err := transformedSearch(ctx, searchQ, history, transformCfg, r.complete, rawSearch)
 	if err != nil || hits == nil {
