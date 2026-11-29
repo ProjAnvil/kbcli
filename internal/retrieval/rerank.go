@@ -370,6 +370,10 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 	return out, nil
 }
 
+// errBlankRerank is why an LLM rerank was given up although the model answered
+// without error: with nothing at all.
+var errBlankRerank = errors.New("retrieval: llm rerank returned an empty ranking")
+
 // llmRerank asks the LLM for a comma-separated ordering of 1-based indices.
 func llmRerank(ctx context.Context, query string, hits []index.Hit, complete CompleteFunc) ([]index.Hit, error) {
 	if complete == nil {
@@ -387,8 +391,11 @@ func llmRerank(ctx context.Context, query string, hits []index.Hit, complete Com
 		"Output only a comma-separated list of 1-based indices, most relevant first."
 	user := "Question: " + query + "\n\nPassages:\n" + b.String()
 	out, err := callLLM(ctx, complete, system, user)
-	if err != nil || out == "" {
+	if err != nil {
 		return nil, fmt.Errorf("retrieval: llm rerank failed: %w", err)
+	}
+	if out == "" {
+		return nil, errBlankRerank
 	}
 
 	seen := make(map[int]bool)

@@ -152,11 +152,28 @@ func compareModelInfo(a, b ModelInfo) int {
 // calling. The local provider takes no model: whatever ref is passed with it,
 // there is one key and Models reports no model.
 //
-// A load is made with the engine's CacheDir, Workers and AllowDownload. A
-// model that is missing is PROFILE_UNSUPPORTED, one that cannot be used is
-// MODEL_UNSUPPORTED, and any other failure to load one is MODEL_UNAVAILABLE;
-// each keeps the loader's error as its cause. A failed load is not kept.
+// A load follows Options.AllowDownload, as Index and Update do. A search does
+// not call this method: it calls embedderWith with false, which says why.
 func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, error) {
+	return e.embedderWith(provider, model, e.opts.AllowDownload)
+}
+
+// embedderWith is embedder with the download flag named by the caller in place
+// of Options.AllowDownload. A search passes false whatever the engine was
+// opened with: nothing is downloaded to satisfy a question (spec §19 ruling
+// 4), so a recorded model that is not on disk is MODEL_UNAVAILABLE and is never
+// fetched, and a question never puts kbcli on the network.
+//
+// A load is made with the engine's CacheDir and Workers. A model that is
+// missing is PROFILE_UNSUPPORTED, one that cannot be used is
+// MODEL_UNSUPPORTED, and any other failure to load one is MODEL_UNAVAILABLE;
+// each keeps the loader's error as its cause. A failed load is not kept, so a
+// load that may not download never stands in the way of one that may.
+//
+// The embedders loaded are one cache, whatever flag they were loaded with: an
+// embedder already in memory is returned, since handing it out downloads
+// nothing.
+func (e *Engine) embedderWith(provider, model string, allowDownload bool) (embed.Embedder, ModelInfo, error) {
 	// The lock is held across the load: callers that arrive together wait for
 	// it and find the entry it makes.
 	e.mu.Lock()
@@ -176,7 +193,7 @@ func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, er
 	emb, err := loadEmbedder(provider, model, embed.LoadOptions{
 		CacheDir:      e.opts.CacheDir,
 		Workers:       e.opts.Workers,
-		AllowDownload: e.opts.AllowDownload,
+		AllowDownload: allowDownload,
 	})
 	if err != nil {
 		return nil, ModelInfo{}, loadError(err)

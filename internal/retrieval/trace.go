@@ -18,7 +18,9 @@ type Input struct {
 // Run is how one retrieval stage was configured and how it ran. Err is the
 // error that made the stage fall back, or nil when it ran as configured: a
 // stage that fell back still returns its fallback, so Err reports and never
-// fails the search.
+// fails the search. An error belongs to the stage whose own work failed: a
+// search's error is on the retrieval run alone, and a transform that a failed
+// search kept from running reads none with no Err.
 type Run struct {
 	Name       string // condense | translation | transform | retrieval | rerank
 	Configured string

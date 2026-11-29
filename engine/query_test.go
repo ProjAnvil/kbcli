@@ -62,9 +62,32 @@ func sameOptions(a, b QueryOptions) bool {
 	if (a.CondenseEnabled == nil) != (b.CondenseEnabled == nil) {
 		return false
 	}
+	if a.CondenseEnabled != nil && *a.CondenseEnabled != *b.CondenseEnabled {
+		return false
+	}
 	on := Bool(true)
 	a.CondenseEnabled, b.CondenseEnabled = on, on
 	return reflect.DeepEqual(a, b)
+}
+
+func TestSameOptionsComparesWhatCondenseEnabledPointsTo(t *testing.T) {
+	// The resolver tests compare through sameOptions. It has to tell condense
+	// off from condense on, or a resolver that turned condense on would pass
+	// for one that left it off.
+	off := with(QueryOptions{CondenseEnabled: Bool(false)})
+	on := with(QueryOptions{CondenseEnabled: Bool(true)})
+	if sameOptions(off, on) || sameOptions(on, off) {
+		t.Errorf("sameOptions says condense off and condense on are the same options, want different")
+	}
+	if !sameOptions(off, with(QueryOptions{CondenseEnabled: Bool(false)})) || !sameOptions(on, with(QueryOptions{CondenseEnabled: Bool(true)})) {
+		t.Errorf("sameOptions says two options with the same CondenseEnabled differ, want the same: what it points to is compared, not the pointer")
+	}
+	// An unset CondenseEnabled is neither off nor on.
+	unset := queryDefaults
+	unset.CondenseEnabled = nil
+	if sameOptions(off, unset) || sameOptions(unset, on) {
+		t.Errorf("sameOptions says a set CondenseEnabled and an unset one are the same options, want different")
+	}
 }
 
 func TestResolveQueryFillsTheDefaults(t *testing.T) {

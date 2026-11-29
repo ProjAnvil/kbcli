@@ -82,8 +82,10 @@ func caused(err, empty error) error {
 // transformedSearch implements Porto's B4/B5 query transforms. Every LLM
 // failure falls back to a single rawSearch on the original query. trace, when
 // given, is the transform's Run: it records the transform's name when the
-// transform ran, and none with the error that caused the plain search when
-// it did not.
+// transform ran, and none when it did not, with an error only when the
+// transform itself failed. A failed search is no error of the transform's: it
+// is the retrieval stage's, and Run reports it on the retrieval run when the
+// plain search fails as well.
 func transformedSearch(
 	ctx context.Context,
 	query string,
@@ -94,7 +96,10 @@ func transformedSearch(
 	trace *Run,
 ) ([]index.Hit, error) {
 	// giveUp is the plain search every failure falls back to. cause is what
-	// made the transform give up.
+	// made the transform give up, and goes on the transform's Run. It is nil
+	// when a search the transform made failed: that is the retrieval stage's
+	// failure, not the transform's, and Run reports the plain search's error
+	// on the retrieval run when the plain search fails as well.
 	giveUp := func(cause error) ([]index.Hit, error) {
 		if trace != nil {
 			trace.Ran, trace.Err = "none", cause
@@ -130,7 +135,7 @@ func transformedSearch(
 		}
 		hits, err := rawSearch(ctx, q)
 		if err != nil {
-			return giveUp(err)
+			return giveUp(nil)
 		}
 		return nonNil(hits), nil
 	}
@@ -144,8 +149,11 @@ func transformedSearch(
 			return giveUp(caused(err, errNoTransformOutput))
 		}
 		hits, err := rawSearch(ctx, doc)
-		if err != nil || len(hits) == 0 {
-			return giveUp(caused(err, errTransformNoHits))
+		if err != nil {
+			return giveUp(nil)
+		}
+		if len(hits) == 0 {
+			return giveUp(errTransformNoHits)
 		}
 		ran()
 		return hits, nil
@@ -171,7 +179,7 @@ func transformedSearch(
 		for _, v := range queries {
 			hits, err := rawSearch(ctx, v)
 			if err != nil {
-				return giveUp(err)
+				return giveUp(nil)
 			}
 			lists = append(lists, hits)
 			weights = append(weights, 1)
@@ -192,7 +200,7 @@ func transformedSearch(
 		for _, v := range queries {
 			hits, err := rawSearch(ctx, v)
 			if err != nil {
-				return giveUp(err)
+				return giveUp(nil)
 			}
 			lists = append(lists, hits)
 		}
@@ -208,11 +216,11 @@ func transformedSearch(
 		}
 		first, err := rawSearch(ctx, abstract)
 		if err != nil {
-			return giveUp(err)
+			return giveUp(nil)
 		}
 		second, err := rawSearch(ctx, q)
 		if err != nil {
-			return giveUp(err)
+			return giveUp(nil)
 		}
 		ran()
 		return fuseRRF([][]index.Hit{first, second}, []float64{0.5, 0.5}, cfg.RRFK), nil

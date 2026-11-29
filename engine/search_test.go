@@ -624,9 +624,13 @@ func TestSearchUsesTheRecordedEmbedder(t *testing.T) {
 }
 
 func TestSearchMissingRecordedModelIsUnavailable(t *testing.T) {
+	// Spec §19 ruling 4: nothing is downloaded to satisfy a search. The host
+	// opened this engine with downloads allowed, and the fake answers as the
+	// real loader does with no CacheDir: a model that is gone is missing for a
+	// call that may not download, and is fetched for a call that may.
 	gone := false
 	loader := stubLoader(t, func(call loadCall) (embed.Embedder, error) {
-		if call.provider == embed.ProviderRembed && gone {
+		if call.provider == embed.ProviderRembed && gone && !call.opts.AllowDownload {
 			return nil, fmt.Errorf("%w: %s is not in the model cache", embed.ErrModelMissing, call.model)
 		}
 		return newTestEmbedder(embed.DomainVersion(call.provider, call.model)), nil
@@ -637,14 +641,21 @@ func TestSearchMissingRecordedModelIsUnavailable(t *testing.T) {
 		t.Fatalf("Index with a model that is there: %v", err)
 	}
 
-	// The model is gone, and nothing may be downloaded to get it back.
+	// The model is gone, and nothing may be downloaded to get it back, whatever
+	// the engine was opened with.
 	gone = true
-	e := mustOpen(t, Options{})
+	e := mustOpen(t, Options{AllowDownload: true})
 	loads := loader.count()
 	before := stampFile(t, indexPath(kb.Root))
 	out, err := e.Search(context.Background(), lenient(kb, "retry policy"))
 	if out.Hits != nil || out.KBs != nil || out.Stages != nil {
-		t.Errorf("Search returned %+v with its error, want no outcome", out)
+		t.Errorf("Search returned %+v, want no outcome without the recorded model", out)
+	}
+	if call := loader.call(t, loads); call.provider != embed.ProviderRembed || call.model != "org/gone" || call.opts.AllowDownload {
+		t.Errorf("the loader was asked for %+v, want rembed org/gone with AllowDownload false: a search never downloads", call)
+	}
+	if n := loader.count() - loads; n != 1 {
+		t.Errorf("the loader was called %d times, want 1: the recorded model, and nothing put in its place", n)
 	}
 	got := assertError(t, err, CodeModelUnavailable, kbID)
 	if got.Stage != StageIndex {
@@ -652,9 +663,6 @@ func TestSearchMissingRecordedModelIsUnavailable(t *testing.T) {
 	}
 	if !errors.Is(err, embed.ErrModelMissing) {
 		t.Errorf("errors.Is(error, embed.ErrModelMissing) = false, want true: the loader's reason is kept (error: %v)", err)
-	}
-	if call := loader.call(t, loads); call.provider != embed.ProviderRembed || call.model != "org/gone" || call.opts.AllowDownload {
-		t.Errorf("the loader was asked for %+v with AllowDownload %v, want rembed org/gone and false", call, call.opts.AllowDownload)
 	}
 	if after := stampFile(t, indexPath(kb.Root)); after != before {
 		t.Errorf("Search without the recorded model rewrote the index file")
@@ -694,7 +702,10 @@ func TestSearchZeroHitsIsANormalReturn(t *testing.T) {
 
 func TestSearchWithoutModelFallsBack(t *testing.T) {
 	// Today's behaviour under the lenient policy: with no model the condense
-	// gate falls back to its rule, and the hits come back.
+	// gate falls back to its rule, and the hits come back. The stage reports
+	// why it fell back with MODEL_REQUIRED on itself (ruling P77): the code a
+	// strict search fails with there, which under lenient is no error of the
+	// call.
 	stubLoader(t, nil)
 	e := mustOpen(t, Options{})
 	kb := KB{ID: kbID, Root: searchDocs(t)}
@@ -715,8 +726,70 @@ func TestSearchWithoutModelFallsBack(t *testing.T) {
 	if condense.Err == nil {
 		t.Fatal("the condense stage carries no error, want one that says why the rule ran")
 	}
-	if condense.Err.Code != CodeStageFailed || condense.Err.Stage != StageCondense {
-		t.Errorf("the condense stage carries %v, want STAGE_FAILED in condense", condense.Err)
+	if condense.Err.Code != CodeModelRequired || condense.Err.Stage != StageCondense {
+		t.Errorf("the condense stage carries %v, want MODEL_REQUIRED in condense: the request has no Model", condense.Err)
+	}
+	if !errors.Is(condense.Err, errNoModel) {
+		t.Errorf("the condense stage carries %v, want one that wraps errNoModel: the reason the rule ran is that there is no model (error: %v)", condense.Err, condense.Err)
+	}
+}
+
+func TestSearchWithoutModelReportsModelRequiredPerStage(t *testing.T) {
+	// Ruling P77: whichever stage needed the request's Model and had none
+	// reports MODEL_REQUIRED on itself, because the completion function answers
+	// errNoModel on every path that asks for a model. Each row makes one stage
+	// need a model on a search that has none, and no other stage need one.
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := KB{ID: kbID, Root: searchDocs(t)}
+	indexed(t, e, kb.Root, "v1")
+
+	condense := lenient(kb, "does it need a rebuild?")
+	condense.History = searchHistory
+	// A Chinese question of an English corpus is translated, and only a model
+	// translates.
+	translated := lenient(kb, "重试策略是什么")
+	hyde := lenient(kb, "retry policy")
+	hyde.Options.QueryTransform = TransformHyDE
+	// Lite turns reranking off; custom leaves it to the host.
+	llmRerank := lenient(kb, "retry policy")
+	llmRerank.Profile = ProfileCustom
+	llmRerank.Options.RerankEnabled, llmRerank.Options.RerankType = true, RerankLLM
+
+	rows := []struct {
+		name       string
+		req        SearchRequest
+		stage      StageName
+		configured StageConfigured
+		ran        StageRan
+	}{
+		{"condense", condense, StageCondense, "on", "rule"},
+		{"translation", translated, StageTranslation, "auto", "skipped"},
+		{"transform", hyde, StageTransform, "hyde", "none"},
+		{"rerank", llmRerank, StageRerank, "llm", "llm"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			out := mustSearch(t, e, row.req)
+			st := stageNamed(t, out.Stages, row.stage)
+			if st.Configured != row.configured || st.Ran != row.ran {
+				t.Errorf("the %s stage is configured %q and ran %q, want %q and %q", row.stage, st.Configured, st.Ran, row.configured, row.ran)
+			}
+			if st.Err == nil {
+				t.Fatalf("the %s stage carries no error, want MODEL_REQUIRED: it needed the request's Model and there was none", row.stage)
+			}
+			if st.Err.Code != CodeModelRequired || st.Err.Stage != row.stage {
+				t.Errorf("the %s stage carries %v, want MODEL_REQUIRED on the %s stage", row.stage, st.Err, row.stage)
+			}
+			if !errors.Is(st.Err, errNoModel) {
+				t.Errorf("the %s stage carries %v, want one that wraps errNoModel: the reason is that the request has no Model", row.stage, st.Err)
+			}
+			for _, other := range out.Stages {
+				if other.Name != row.stage && other.Err != nil {
+					t.Errorf("the %s stage carries %v too, want no error there: only %s needed a model", other.Name, other.Err, row.stage)
+				}
+			}
+		})
 	}
 }
 

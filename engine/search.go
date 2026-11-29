@@ -92,9 +92,10 @@ type SearchOutcome struct {
 // errors of the index stage are INDEX_NOT_FOUND when the file is missing;
 // INDEX_INCOMPATIBLE when it cannot be searched, because it stores another
 // vector width or names an embedder domain this kbcli does not know;
-// MODEL_UNAVAILABLE when the recorded embedder cannot be loaded, which nothing
-// is downloaded to do; and INDEX_FAILED when the file cannot be read. Each
-// names the knowledge base and the index stage, and only Index repairs an
+// MODEL_UNAVAILABLE when the recorded embedder cannot be loaded: a search
+// loads only what is on disk and never downloads one, whatever
+// Options.AllowDownload says; and INDEX_FAILED when the file cannot be read.
+// Each names the knowledge base and the index stage, and only Index repairs an
 // index.
 //
 // Under PolicyLenient a stage that cannot run as configured falls back as it
@@ -234,8 +235,8 @@ func checkSearchRequest(req SearchRequest) (QueryOptions, []PolicyNote, error) {
 // The errors all name res and the index stage, except a closed engine's:
 // INDEX_NOT_FOUND for a missing file; INDEX_INCOMPATIBLE for one that cannot
 // be searched; MODEL_UNAVAILABLE for a recorded embedder that cannot be
-// loaded, which nothing is downloaded to do; and INDEX_FAILED for a file that
-// cannot be read.
+// loaded from disk, because a search loads only what is there and never
+// downloads one; and INDEX_FAILED for a file that cannot be read.
 func (e *Engine) load(res resolvedKB) (*loadedKB, error) {
 	kb := e.kbs.get(res)
 	// The header says whether the file can be searched, and with what. It is
@@ -256,7 +257,10 @@ func (e *Engine) load(res resolvedKB) (*loadedKB, error) {
 	if err != nil {
 		return nil, atStage(StageIndex, forKB(res.ID, err))
 	}
-	emb, _, err := e.embedder(recorded.Provider, recorded.Model)
+	// A search loads only what is on disk and never downloads, whatever
+	// Options.AllowDownload says (spec §19 ruling 4): a question must not put
+	// kbcli on the network, so a recorded model that is not there is an error.
+	emb, _, err := e.embedderWith(recorded.Provider, recorded.Model, false)
 	if err != nil {
 		var got *Error
 		if errors.As(err, &got) && got != nil && got.Code == CodeEngineClosed {
@@ -362,7 +366,13 @@ func stageFrom(r retrieval.Run) StageReport {
 	}
 	if r.Err != nil {
 		code := CodeStageFailed
-		if r.Name == string(StageRetrieval) {
+		switch {
+		case errors.Is(r.Err, errNoModel):
+			// The stage needed the request's Model and there was none: the
+			// completion function answers errNoModel on every path that asks
+			// for a model.
+			code = CodeModelRequired
+		case r.Name == string(StageRetrieval):
 			code = CodeRetrievalFailed
 		}
 		report.Err = &Error{Code: code, Stage: StageName(r.Name), Cause: r.Err}

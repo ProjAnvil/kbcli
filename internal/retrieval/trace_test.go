@@ -48,6 +48,24 @@ func chineseStore() *fakeStore {
 	return store
 }
 
+// storeFailing is englishStore whose vector search fails with err.
+func storeFailing(err error) *fakeStore {
+	store := englishStore()
+	store.err = err
+	return store
+}
+
+// storeFailingOnly is englishStore whose vector search fails with err for each
+// query in queries, and answers every other one as englishStore does.
+func storeFailingOnly(err error, queries ...string) *fakeStore {
+	store := storeFailing(err)
+	store.failFor = make(map[string]bool, len(queries))
+	for _, q := range queries {
+		store.failFor[q] = true
+	}
+	return store
+}
+
 // condenseHistory is a history whose last user turn anchors a pronoun.
 var condenseHistory = []Turn{{Role: "user", Content: "what is the retry policy?"}}
 
@@ -74,6 +92,7 @@ func TestRunReportsEachStage(t *testing.T) {
 		complete CompleteFunc
 		want     want
 		queried  []string // the queries the store must have been asked, in order
+		quiet    []string // the stages that must carry no error: the failure is another stage's
 	}{
 		// condense
 		{
@@ -290,7 +309,8 @@ func TestRunReportsEachStage(t *testing.T) {
 			queried:  []string{"How do services recover from failures?", "what is the retry policy?"},
 		},
 
-		// retrieval
+		// retrieval. A search that fails is the retrieval stage's failure and
+		// no other's: the transform that made it reports none, with no error.
 		{
 			name:     "retrieval: hybrid",
 			settings: func(*Settings) {},
@@ -315,13 +335,57 @@ func TestRunReportsEachStage(t *testing.T) {
 		{
 			name:     "retrieval: the store fails",
 			settings: func(*Settings) {},
-			store: func() *fakeStore {
-				store := englishStore()
-				store.err = storeDown
-				return store
-			}(),
-			in:   Input{Query: "what is the retry policy?"},
-			want: want{"retrieval", "hybrid", "hybrid", storeDown},
+			store:    storeFailing(storeDown),
+			in:       Input{Query: "what is the retry policy?"},
+			want:     want{"retrieval", "hybrid", "hybrid", storeDown},
+			quiet:    []string{"transform"},
+		},
+		{
+			name:     "retrieval: the store fails what hyde would search",
+			settings: func(s *Settings) { s.QueryTransform = TransformHyDE },
+			store:    storeFailing(storeDown),
+			in:       Input{Query: "what is the retry policy?"},
+			complete: replies("A passage about retry policies."),
+			want:     want{"retrieval", "hybrid", "hybrid", storeDown},
+			quiet:    []string{"transform"},
+		},
+		{
+			name:     "retrieval: the store fails what multi_query would search",
+			settings: func(s *Settings) { s.QueryTransform = TransformMultiQuery },
+			store:    storeFailing(storeDown),
+			in:       Input{Query: "what is the retry policy?"},
+			complete: replies("retry rules\nbackoff policy"),
+			want:     want{"retrieval", "hybrid", "hybrid", storeDown},
+			quiet:    []string{"transform"},
+		},
+		{
+			name:     "retrieval: the store fails what decomposition would search",
+			settings: func(s *Settings) { s.QueryTransform = TransformDecomposition },
+			store:    storeFailing(storeDown),
+			in:       Input{Query: "what is the retry policy?"},
+			complete: replies("how long does it wait?\nhow often does it retry?"),
+			want:     want{"retrieval", "hybrid", "hybrid", storeDown},
+			quiet:    []string{"transform"},
+		},
+		{
+			name:     "retrieval: the store fails the question behind a step_back",
+			settings: func(s *Settings) { s.QueryTransform = TransformStepBack },
+			store:    storeFailing(storeDown),
+			in:       Input{Query: "what is the retry policy?"},
+			complete: replies("How do services recover from failures?"),
+			want:     want{"retrieval", "hybrid", "hybrid", storeDown},
+			quiet:    []string{"transform"},
+		},
+		{
+			// The step-back question is answered and the question itself
+			// is not: the second search of the transform is the one that fails.
+			name:     "retrieval: the store fails the question alone behind a step_back",
+			settings: func(s *Settings) { s.QueryTransform = TransformStepBack },
+			store:    storeFailingOnly(storeDown, "what is the retry policy?"),
+			in:       Input{Query: "what is the retry policy?"},
+			complete: replies("How do services recover from failures?"),
+			want:     want{"retrieval", "hybrid", "hybrid", storeDown},
+			quiet:    []string{"transform"},
 		},
 
 		// rerank
@@ -412,6 +476,11 @@ func TestRunReportsEachStage(t *testing.T) {
 			default:
 				if !errors.Is(got.Err, tt.want.err) {
 					t.Errorf("the %s run carries the error %v, want one that wraps %v", got.Name, got.Err, tt.want.err)
+				}
+			}
+			for _, name := range tt.quiet {
+				if run := runNamed(t, res, name); run.Err != nil {
+					t.Errorf("the %s run carries the error %v, want none: the failure is the %s stage's", name, run.Err, tt.want.stage)
 				}
 			}
 

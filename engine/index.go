@@ -322,10 +322,11 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 // when it cannot be searched, because it stores another vector width or names
 // an embedder domain this kbcli does not know; and MODEL_UNAVAILABLE when the
 // recorded embedder cannot be loaded. That load follows the engine's
-// Options.AllowDownload, as every load does. INDEX_FAILED covers a file that
-// cannot be read, walked, embedded or written, and CANCELED a cancelled ctx,
-// with nothing written. A file that is gone between the walk and its read is
-// no error: nothing is applied for it (ruling P68).
+// Options.AllowDownload, as an Index does; a search's never downloads.
+// INDEX_FAILED covers a file that cannot be read, walked, embedded or
+// written, and CANCELED a cancelled ctx, with nothing written. A file that is
+// gone between the walk and its read is no error: nothing is applied for it
+// (ruling P68).
 //
 // progress may be nil and receives the same phases as Index's. IndexInfo
 // counts in Changed the files re-indexed and in Removed the ones dropped;

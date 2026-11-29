@@ -25,6 +25,7 @@ type fakeStore struct {
 	sig     string
 	tag     string
 	err     error
+	failFor map[string]bool // with err set, the only queries that fail; nil fails every query
 	calls   int
 	lastK   int
 	queries []string
@@ -43,7 +44,7 @@ func (s *fakeStore) Search(q string, k int) ([]index.Hit, error) {
 	s.calls++
 	s.lastK = k
 	s.queries = append(s.queries, q)
-	if s.err != nil {
+	if s.err != nil && (s.failFor == nil || s.failFor[q]) {
 		return nil, s.err
 	}
 	out := make([]index.Hit, len(s.hits))
@@ -642,6 +643,16 @@ func TestLLMRerank(t *testing.T) {
 	same, err := rerankHits(context.Background(), "query", hits, cfg, garbage)
 	if err != nil || same[0].Chunk.ID != "a" {
 		t.Fatalf("garbage llm output did not fail open: %v %v", same, err)
+	}
+	// A model that answers with nothing is an error a caller can test for, and
+	// its text says what happened.
+	blank := func(_ context.Context, _, _ string) (string, error) { return "  ", nil }
+	_, err = rerankHitsWithEmbedder(context.Background(), "query", hits, cfg, blank, nil)
+	if !errors.Is(err, errBlankRerank) {
+		t.Fatalf("a blank reply gave the error %v, want one that wraps errBlankRerank", err)
+	}
+	if got, want := err.Error(), "retrieval: llm rerank returned an empty ranking"; got != want {
+		t.Errorf("a blank reply reads %q, want %q", got, want)
 	}
 }
 
