@@ -618,7 +618,7 @@ func TestSearchBlankQueryIsInvalidArgument(t *testing.T)
 func TestSearchUnknownEnumIsInvalidArgument(t *testing.T)      // RetrievalMethod "fuzzy"
 func TestSearchMissingIndexNamesKB(t *testing.T)                // IndexNotFound; Error.KB
 func TestSearchIncompatibleNamesKB(t *testing.T)
-func TestSearchStaleIndexWarnsUnderLenient(t *testing.T)        // one WarningStaleIndex with KB set; StaleFields == ["chunk_size"]
+func TestSearchStaleIndexWarnsUnderLenient(t *testing.T)        // hits returned, nil error; KBs[0].KB is the ID and KBs[0].StaleFields == ["chunk_size"] (ruling P67: SearchOutcome has no Warnings)
 func TestSearchReportsStages(t *testing.T)                      // index and retrieval present; generation absent (there is no memory stage: ruling 9)
 func TestSearchNamesTheRevision(t *testing.T)                   // KBs has one entry with KB == ID and Revision >= 1
 func TestSearchUsesTheRecordedEmbedder(t *testing.T)           // ruling 3: a file whose header names a fake neural domain is searched with that fake, whatever the Profile
@@ -650,9 +650,18 @@ Expected: PASS, including `TestSystemPromptIsStable` and every existing retrieva
 - [ ] **Step 5: Commit**
 
 ```sh
-git add engine internal/agent/prompt.go internal/retrieval
+git add engine internal/agent/prompt.go internal/agent/prompt_test.go internal/retrieval
 git commit -m "feat: add engine search, citation ledger and grounding prompt"
 ```
+
+Resolved on 2026-11-30 while implementing (ledger rulings P66 to P73):
+
+- `SearchRequest` is declared with `KBs []KB`, as the contract has it, and in this task the engine accepts exactly one entry; more is `INVALID_ARGUMENT` until Task 4.2 brings the fan-out (P66).
+- A stale knowledge base in a `Search` is reported through `SearchOutcome.KBs[i].StaleFields`: neither the contract's nor the spec's `SearchOutcome` has a `Warnings` field; the `WarningStaleIndex` of Task 2.1 and Task 2.4 belongs to `Ask`'s `Outcome.Warnings` (P67).
+- The retriever is cached per knowledge base and owns its lazily built BM25 index, and `SearchRequest.Model` is per request, so the engine's cached retrievers take their completion function from a context value that `Search` sets (`completeFromContext` in `engine/search.go`); `internal/retrieval` knows nothing about it (P71). Task 1.9's `Ask` sets the same value for the answer runner.
+- `ApplyProfileOptions` fills the query defaults before it applies the profile, so its notes carry the `Old` values today's `config.ApplyProfile` records (P72; it supersedes the Task 1.7 sentence that said `IndexInfo.Effective` carries no defaults).
+- An empty `Policy` reads as `PolicyLenient` (P73), as an empty `Profile` reads as `ProfileLite` (P59).
+- No intent stage in `Search` until Task 2.2.
 
 ### Task 1.9: `Ask` on a per-answer object; `agent` stops importing `config`
 
