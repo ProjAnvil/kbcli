@@ -107,6 +107,30 @@ func TestEmbedderLoadsAKeyOnce(t *testing.T) {
 		}
 	})
 
+	t.Run("the local provider whatever model ref is passed", func(t *testing.T) {
+		// The hash embedder has no model, so a ref passed with it is not part
+		// of the key (ruling P57).
+		loader := stubLoader(t, nil)
+		e := mustOpen(t, Options{})
+		withRef, _, err := e.embedder(embed.ProviderLocal, "x")
+		if err != nil {
+			t.Fatalf("embedder(local, x): %v", err)
+		}
+		withoutRef, _, err := e.embedder(embed.ProviderLocal, "")
+		if err != nil {
+			t.Fatalf(`embedder(local, ""): %v`, err)
+		}
+		if withRef != withoutRef {
+			t.Errorf(`embedder(local, "x") and embedder(local, "") returned different embedders, want one`)
+		}
+		if got := loader.count(); got != 1 {
+			t.Errorf("the loader was called %d times for the local provider, want 1", got)
+		}
+		if got := e.Models(); len(got) != 1 {
+			t.Errorf("Models() = %+v, want one entry", got)
+		}
+	})
+
 	t.Run("many callers at once", func(t *testing.T) {
 		// The load stays open long enough for every caller to ask for the key.
 		// Callers that do not wait for one another would each load the model.
@@ -300,20 +324,138 @@ func TestModelsReportsANeuralEmbedder(t *testing.T) {
 	}
 }
 
-func TestModelsIsOrderedByProviderThenModel(t *testing.T) {
-	// A host compares snapshots of Models(), so the order cannot depend on
-	// which model happened to load first (ruling 8).
-	stubLoader(t, nil)
-	e := mustOpen(t, Options{})
-	// Loaded neither in the wanted order nor in its reverse.
-	for _, key := range [][2]string{{"rembed", "org/b"}, {"local", ""}, {"rembed", "org/a"}} {
-		if _, _, err := e.embedder(key[0], key[1]); err != nil {
-			t.Fatalf("embedder(%q, %q): %v", key[0], key[1], err)
+func TestModelsIsSortedByLoadedAt(t *testing.T) {
+	// Task 3.6's plan names this test; ruling P56 brought its behaviour into
+	// this task. A host compares snapshots of Models(), so the order cannot
+	// depend on the map's iteration order.
+
+	t.Run("by the time each model was loaded", func(t *testing.T) {
+		stubLoader(t, nil)
+		e := mustOpen(t, Options{})
+		_, first, err := e.embedder(embed.ProviderRembed, "org/z")
+		if err != nil {
+			t.Fatalf("embedder(rembed, org/z): %v", err)
 		}
-	}
-	want := [][2]string{{"local", ""}, {"rembed", "org/a"}, {"rembed", "org/b"}}
-	// Map iteration order changes from one call to the next, so one right
-	// answer would prove nothing: the order has to hold call after call.
+		// Two loads have two times only once the clock has moved. Twenty
+		// milliseconds is longer than the coarsest system clock Go reads.
+		time.Sleep(20 * time.Millisecond)
+		_, second, err := e.embedder(embed.ProviderLocal, "")
+		if err != nil {
+			t.Fatalf("embedder(local): %v", err)
+		}
+		if !first.LoadedAt.Before(second.LoadedAt) {
+			t.Fatalf("the models were loaded at %s and %s, so the clock did not move and this case proves nothing",
+				first.LoadedAt.Format(time.RFC3339Nano), second.LoadedAt.Format(time.RFC3339Nano))
+		}
+		// By provider alone the local embedder would come first: only the
+		// load time can put the rembed model before it.
+		assertModelsOrder(t, e, [][2]string{{"rembed", "org/z"}, {"local", ""}})
+	})
+
+	t.Run("loaded in one instant by provider, then model", func(t *testing.T) {
+		// LoadedAt is the clock reading of a load, so one instant for several
+		// entries cannot be had through embedder. The entries are written as
+		// a load writes them, with times chosen by hand.
+		e := mustOpen(t, Options{})
+		base := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+		entries := []struct {
+			key      embedKey
+			loadedAt time.Time
+		}{
+			{embedKey{Provider: "rembed", Model: "org/c"}, base.Add(3 * time.Second)},
+			{embedKey{Provider: "rembed", Model: "org/b"}, base.Add(2 * time.Second)},
+			{embedKey{Provider: "rembed", Model: "org/a"}, base.Add(2 * time.Second)},
+			{embedKey{Provider: "rembed", Model: "org/0"}, base.Add(time.Second)},
+			{embedKey{Provider: "local", Model: ""}, base.Add(time.Second)},
+			{embedKey{Provider: "rembed", Model: "org/z"}, base},
+		}
+		for _, entry := range entries {
+			e.embedders[entry.key] = &embedEntry{
+				emb:  newTrackedEmbedder(),
+				info: ModelInfo{Provider: entry.key.Provider, Model: entry.key.Model, LoadedAt: entry.loadedAt},
+			}
+		}
+		// org/z was loaded before every other model although its provider and
+		// name sort last: only the time counts. The local embedder and org/0
+		// share an instant and go by provider; org/a and org/b share one and
+		// go by model.
+		want := [][2]string{
+			{"rembed", "org/z"}, {"local", ""}, {"rembed", "org/0"}, {"rembed", "org/a"}, {"rembed", "org/b"}, {"rembed", "org/c"},
+		}
+		assertModelsOrder(t, e, want)
+	})
+
+	t.Run("pair by pair", func(t *testing.T) {
+		// The rule itself, two entries at a time, with no map order in the
+		// way. Through the map the provider half of the tie-break cannot be
+		// seen: the local embedder's model is "", which sorts before every
+		// ref, so the model half would give the same order.
+		at := func(seconds int) time.Time {
+			return time.Date(2026, 11, 29, 10, 0, seconds, 0, time.UTC)
+		}
+		tests := []struct {
+			name string
+			a, b ModelInfo
+			want int // the sign of the wanted answer
+		}{
+			{
+				name: "an earlier model comes first, whatever the provider",
+				a:    ModelInfo{Provider: "rembed", Model: "z", LoadedAt: at(0)},
+				b:    ModelInfo{Provider: "local", LoadedAt: at(1)},
+				want: -1,
+			},
+			{
+				name: "a later model comes after",
+				a:    ModelInfo{Provider: "local", LoadedAt: at(1)},
+				b:    ModelInfo{Provider: "rembed", Model: "z", LoadedAt: at(0)},
+				want: 1,
+			},
+			{
+				name: "one instant, another provider",
+				a:    ModelInfo{Provider: "local", LoadedAt: at(1)},
+				b:    ModelInfo{Provider: "rembed", Model: "a", LoadedAt: at(1)},
+				want: -1,
+			},
+			{
+				name: "one instant and provider, another model",
+				a:    ModelInfo{Provider: "rembed", Model: "a", LoadedAt: at(1)},
+				b:    ModelInfo{Provider: "rembed", Model: "b", LoadedAt: at(1)},
+				want: -1,
+			},
+			{
+				name: "one instant and one model, so the provider decides",
+				a:    ModelInfo{Provider: "local", LoadedAt: at(1)},
+				b:    ModelInfo{Provider: "rembed", LoadedAt: at(1)},
+				want: -1,
+			},
+			{
+				name: "the same model",
+				a:    ModelInfo{Provider: "rembed", Model: "a", LoadedAt: at(1)},
+				b:    ModelInfo{Provider: "rembed", Model: "a", LoadedAt: at(1)},
+				want: 0,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				got := 0
+				if c := compareModelInfo(tt.a, tt.b); c < 0 {
+					got = -1
+				} else if c > 0 {
+					got = 1
+				}
+				if got != tt.want {
+					t.Errorf("compareModelInfo(%+v, %+v) has the sign %d, want %d", tt.a, tt.b, got, tt.want)
+				}
+			})
+		}
+	})
+}
+
+// assertModelsOrder fails unless Models() lists the keys of want, in that
+// order, on each of twenty calls. The map's iteration order changes from one
+// call to the next, so one right answer would prove nothing.
+func assertModelsOrder(t *testing.T, e *Engine, want [][2]string) {
+	t.Helper()
 	for call := 1; call <= 20; call++ {
 		got := e.Models()
 		if len(got) != len(want) {

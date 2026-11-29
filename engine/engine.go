@@ -48,7 +48,8 @@ type Engine struct {
 }
 
 // embedKey identifies one loaded embedder: the provider it came from and the
-// model ref it was asked for.
+// model ref it was asked for. Model is empty for the local provider, which
+// takes none.
 type embedKey struct{ Provider, Model string }
 
 // embedEntry is one loaded embedder and what Models reports about it.
@@ -99,24 +100,25 @@ func Open(opts Options) (*Engine, error) {
 // closed engine answers every call that follows with ENGINE_CLOSED, except
 // Close itself. Close may be called again, and at the same time as any other
 // call: it lets a call that is inside the engine finish, then refuses the
-// next. Close returns nil.
+// next. Close returns nil: an embedder's own close error is dropped, because
+// no Code describes it and nothing a host does next depends on it.
 func (e *Engine) Close() error {
 	e.closed.Store(true)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for key, entry := range e.embedders {
 		delete(e.embedders, key)
-		// An embedder's Close only releases memory. A failure has no Code to
-		// be reported under, and there is nothing a host could do about it.
+		// An embedder's own close error is dropped by design; Close says why.
 		_ = entry.emb.Close()
 	}
 	return nil
 }
 
 // Models reports the embedders the engine has loaded, one entry each, ordered
-// by Provider and then by Model so that a host can compare two snapshots. The
-// slice is the caller's to change. There is no entry after Open and none after
-// Close.
+// by LoadedAt, the earliest first. Entries loaded in one instant are ordered
+// by Provider and then by Model, so that the order is the same on every call
+// and a host can compare two snapshots. The slice is the caller's to change.
+// There is no entry after Open and none after Close.
 func (e *Engine) Models() []ModelInfo {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -124,18 +126,34 @@ func (e *Engine) Models() []ModelInfo {
 	for _, entry := range e.embedders {
 		infos = append(infos, entry.info)
 	}
-	slices.SortFunc(infos, func(a, b ModelInfo) int {
-		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Model, b.Model))
-	})
+	slices.SortFunc(infos, compareModelInfo)
 	return infos
+}
+
+// compareModelInfo orders two models as Models lists them: by LoadedAt, the
+// earliest first, then by Provider and by Model when two were loaded in one
+// instant.
+func compareModelInfo(a, b ModelInfo) int {
+	return cmp.Or(
+		a.LoadedAt.Compare(b.LoadedAt),
+		cmp.Compare(a.Provider, b.Provider),
+		cmp.Compare(a.Model, b.Model),
+	)
 }
 
 // embedder returns the embedder for provider and model, loading it the first
 // time it is asked for. One embedder is loaded per key: callers that ask for
 // one key at the same time wait for that one load and get the same embedder.
+//
+// A caller passes a resolved model ref. For rembed, "" and the default ref
+// would be two keys, so Task 1.7's embedChoiceFor turns "" into the default
+// ref before calling. The local provider takes no model: whatever ref is
+// passed with it, there is one key and Models reports no model.
+//
 // A load is made with the engine's CacheDir, Workers and AllowDownload. A
-// model that is missing is PROFILE_UNSUPPORTED and one that cannot be used is
-// MODEL_UNSUPPORTED; a failed load is not kept.
+// model that is missing is PROFILE_UNSUPPORTED, one that cannot be used is
+// MODEL_UNSUPPORTED, and any other failure to load one is MODEL_UNAVAILABLE;
+// each keeps the loader's error as its cause. A failed load is not kept.
 func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, error) {
 	// The lock is held across the load: callers that arrive together wait for
 	// it and find the entry it makes.
@@ -143,6 +161,11 @@ func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, er
 	defer e.mu.Unlock()
 	if err := e.checkOpen(); err != nil {
 		return nil, ModelInfo{}, err
+	}
+	if provider == embed.ProviderLocal {
+		// The local embedder takes no model, so a ref passed with it is
+		// neither part of the key nor reported.
+		model = ""
 	}
 	key := embedKey{Provider: provider, Model: model}
 	if entry, ok := e.embedders[key]; ok {
@@ -177,13 +200,12 @@ func (e *Engine) checkOpen() error {
 	return nil
 }
 
-// newModelInfo describes the embedder a load returned. The local embedder
-// hashes and takes no model. A neural embedder's precision is not reported
-// yet.
+// newModelInfo describes the embedder a load returned. model is the model ref
+// the key holds. The local embedder hashes and takes no model. A neural
+// embedder's precision is not reported yet.
 func newModelInfo(provider, model string, emb embed.Embedder, loadedAt time.Time) ModelInfo {
 	info := ModelInfo{Provider: provider, Model: model, LoadedAt: loadedAt}
 	if provider == embed.ProviderLocal {
-		info.Model = ""
 		info.Precision = "hash"
 	}
 	if counter, ok := embed.TokenCounterOf(emb); ok {

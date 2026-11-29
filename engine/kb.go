@@ -6,13 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-)
 
-// indexFileName is the index file a knowledge base holds unless the host
-// names another one in KB.IndexPath. It is the same name as
-// index.DefaultFileName; this file does not import that package, so a change
-// to the one has to be made to the other.
-const indexFileName = ".kbvec"
+	"github.com/ProjAnvil/kbcli/internal/index"
+)
 
 // KB is one knowledge base in kbcli's own shape: a folder with its index
 // inside it. The host is authoritative for every path.
@@ -57,7 +53,7 @@ func (e *Engine) resolveKB(kb KB) (resolvedKB, error) {
 		return resolvedKB{}, rootError(kb, fmt.Errorf("%s is not a directory", root))
 	}
 
-	indexPath := filepath.Join(root, indexFileName)
+	indexPath := filepath.Join(root, index.DefaultFileName)
 	if kb.IndexPath != "" {
 		indexPath, err = filepath.Abs(kb.IndexPath)
 		if err != nil {
