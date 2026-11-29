@@ -226,13 +226,49 @@ func TestParseSignature(t *testing.T) {
 		}
 	})
 
+	t.Run("chunk_strategy and exclude_hidden may be absent", func(t *testing.T) {
+		// Both have a default, so the three sizes alone are a signature that
+		// reads. This must survive the three sizes becoming required.
+		got, ok := index.ParseSignature("chunk_size=1200|chunk_overlap=50|section_size=700")
+		want := index.SignatureInput{ChunkSize: 1200, ChunkOverlap: 50, SectionSize: 700}
+		if !ok || got != want {
+			t.Errorf("ParseSignature(only the three sizes) = %+v, %v, want %+v, true", got, ok, want)
+		}
+	})
+
+	t.Run("a recorded overlap of 0 is a value", func(t *testing.T) {
+		// kbcli's own index command writes chunk_overlap=0 for a user who set
+		// it to 0: config.Validate allows 0..chunk_size-1. An Update must then
+		// chunk with no overlap, so the 0 has to read back as 0.
+		got, ok := index.ParseSignature("chunk_size=4000|chunk_overlap=0|section_size=1000|chunk_strategy=fixed|chunker=per-ext-v1|embedder=local|embed_model=")
+		want := index.SignatureInput{ChunkSize: 4000, SectionSize: 1000, ChunkStrategy: "fixed", Embedder: "local"}
+		if !ok || got != want {
+			t.Errorf("ParseSignature(overlap 0) = %+v, %v, want %+v, true", got, ok, want)
+		}
+	})
+
 	t.Run("a signature that cannot be read", func(t *testing.T) {
+		// The three sizes are required, each as a whole number, in the range
+		// config.Validate allows the setting it records: chunk_size above 0,
+		// chunk_overlap 0..chunk_size-1, section_size 1..8000
+		// (internal/config/config.go). So a size of 0 is no size for chunk_size
+		// and section_size, while the overlap may be 0 (see above), never
+		// below it.
 		unreadable := map[string]string{
-			"empty":                                "",
-			"no chunk_size":                        "chunk_overlap=200|section_size=1000|chunk_strategy=auto",
-			"a chunk_size that is not a number":    "chunk_size=big|chunk_overlap=200|section_size=1000|chunk_strategy=auto",
-			"a chunk_overlap that is not a number": "chunk_size=4000|chunk_overlap=many|section_size=1000|chunk_strategy=auto",
-			"a section_size that is not a number":  "chunk_size=4000|chunk_overlap=200|section_size=wide|chunk_strategy=auto",
+			"empty":                                   "",
+			"no chunk_size":                           "chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"no chunk_overlap":                        "chunk_size=4000|section_size=1000|chunk_strategy=auto",
+			"no section_size":                         "chunk_size=4000|chunk_overlap=200|chunk_strategy=auto",
+			"a chunk_size that is not a number":       "chunk_size=big|chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"a chunk_overlap that is not a number":    "chunk_size=4000|chunk_overlap=many|section_size=1000|chunk_strategy=auto",
+			"a section_size that is not a number":     "chunk_size=4000|chunk_overlap=200|section_size=wide|chunk_strategy=auto",
+			"a chunk_overlap that is empty":           "chunk_size=4000|chunk_overlap=|section_size=1000|chunk_strategy=auto",
+			"a chunk_size that is not a whole number": "chunk_size=4000.5|chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"a chunk_size of 0":                       "chunk_size=0|chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"a section_size of 0":                     "chunk_size=4000|chunk_overlap=200|section_size=0|chunk_strategy=auto",
+			"a chunk_size below 0":                    "chunk_size=-4000|chunk_overlap=200|section_size=1000|chunk_strategy=auto",
+			"a chunk_overlap below 0":                 "chunk_size=4000|chunk_overlap=-1|section_size=1000|chunk_strategy=auto",
+			"a section_size below 0":                  "chunk_size=4000|chunk_overlap=200|section_size=-1|chunk_strategy=auto",
 		}
 		for name, stored := range unreadable {
 			if got, ok := index.ParseSignature(stored); ok || got != (index.SignatureInput{}) {

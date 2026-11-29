@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -374,6 +375,120 @@ func TestStatusRejectsDuplicateIDsAndOverlap(t *testing.T) {
 		t.Errorf("Status returned %+v with its error, want no statuses", got)
 	}
 	assertError(t, err, CodeKBOverlap, "docs")
+}
+
+func TestStatusReportsAKnowledgeBaseItCannotCheckAsFailed(t *testing.T) {
+	// Ruling P68: an I/O error while one knowledge base is checked is that
+	// knowledge base's failure, not the call's. The others are still reported,
+	// and the call returns one status per knowledge base with no error.
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	base := t.TempDir()
+	broken := docsDir(t, mkdir(t, filepath.Join(base, "broken")), map[string]string{"a.md": oneSection, "b.md": oneSection})
+	healthy := docsDir(t, mkdir(t, filepath.Join(base, "healthy")), map[string]string{"a.md": oneSection})
+	indexed(t, e, broken, "v1")
+	indexed(t, e, healthy, "v1")
+	// b.md of the first can no longer be read once the walk has listed it.
+	unreadable := filepath.Join(realPath(t, broken), "b.md")
+	stubFileState(t, func(root, p string) (index.FileState, error) {
+		if p == unreadable {
+			return index.FileState{}, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+		}
+		return ingest.FileStateFor(root, p)
+	})
+
+	got, err := e.Status(context.Background(), []KB{{ID: "broken", Root: broken}, {ID: "healthy", Root: healthy}}, StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status of a knowledge base with an unreadable file beside a healthy one: %v, want no error", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Status of two knowledge bases returned %d statuses, want 2", len(got))
+	}
+	if got[0].KB != "broken" || got[0].State != KBFailed {
+		t.Errorf("Status returned %q as %s, want broken as failed: a file of its folder could not be read during the check", got[0].KB, got[0].State)
+	}
+	if got[1].KB != "healthy" || got[1].State != KBReady {
+		t.Errorf("Status returned %q as %s, want healthy as ready: another knowledge base's failed check is not its", got[1].KB, got[1].State)
+	}
+	// What the file records was read before the folder was checked, so it is
+	// still reported. Changed and Removed are for a ready index only.
+	if st := got[0]; st.Index.KB != "broken" || st.Index.SourceTag != "v1" || st.Index.Files != 2 || st.Index.Chunks != 2 {
+		t.Errorf("Status reported KB %q, SourceTag %q, Files %d and Chunks %d for broken, want broken, v1, 2 and 2: what the file records",
+			st.Index.KB, st.Index.SourceTag, st.Index.Files, st.Index.Chunks)
+	}
+	if got[0].Changed != nil || got[0].Removed != nil {
+		t.Errorf("Status reported Changed %v and Removed %v for a knowledge base whose check failed, want none", got[0].Changed, got[0].Removed)
+	}
+}
+
+func TestStatusSkipsAFileThatVanishesDuringTheCheck(t *testing.T) {
+	// A live folder changes under a check. A file that is on the walk and is
+	// gone by the time it is hashed is skipped, as a file no longer on disk:
+	// the check neither fails on it nor counts it as changed (ruling P68).
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	root := realPath(t, docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection, "c.md": oneSection}))
+	kb := KB{ID: kbID, Root: root}
+	indexed(t, e, root, "v1")
+	// The folder moves on: b.md is edited and d.md is new.
+	writeFile(t, filepath.Join(root, "b.md"), "# Title\n\nEdited.\n")
+	writeFile(t, filepath.Join(root, "d.md"), oneSection)
+	// a.md, which the index holds, and d.md, which it does not, are removed
+	// after the walk has listed them and before they are hashed.
+	vanish := map[string]bool{filepath.Join(root, "a.md"): true, filepath.Join(root, "d.md"): true}
+	stubFileState(t, func(root, p string) (index.FileState, error) {
+		if vanish[p] {
+			if err := os.Remove(p); err != nil {
+				return index.FileState{}, err
+			}
+		}
+		return ingest.FileStateFor(root, p)
+	})
+
+	got, err := e.Status(context.Background(), []KB{kb}, StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status over files that vanish between the walk and their hash: %v, want no error", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Status of one knowledge base returned %d statuses, want 1", len(got))
+	}
+	st := got[0]
+	if st.State != KBReady {
+		t.Fatalf("Status returned %s, want ready: the settings did not change", st.State)
+	}
+	if want := []string{"b.md"}; !slices.Equal(st.Changed, want) {
+		t.Errorf("Status returned Changed %v, want %v: a.md and d.md were gone before they could be compared", st.Changed, want)
+	}
+	if want := []string{"a.md"}; !slices.Equal(st.Removed, want) {
+		t.Errorf("Status returned Removed %v, want %v: the index holds a.md, which is no longer on disk, and never held d.md", st.Removed, want)
+	}
+}
+
+func TestStatusCanceledDuringTheCheckFailsTheCall(t *testing.T) {
+	// A cancel is the request's, not one knowledge base's: it fails the call
+	// with CANCELED and no status, where an I/O error is reported for the one
+	// knowledge base alone (ruling P68).
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	root := realPath(t, docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection}))
+	kb := KB{ID: kbID, Root: root}
+	indexed(t, e, root, "v1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stubFileState(t, func(root, p string) (index.FileState, error) {
+		// Cancelled while a.md, the first file of the walk, is hashed.
+		cancel()
+		return ingest.FileStateFor(root, p)
+	})
+
+	got, err := e.Status(ctx, []KB{kb}, StatusRequest{})
+	if got != nil {
+		t.Errorf("a Status cancelled during its check returned %+v, want no statuses", got)
+	}
+	assertError(t, err, CodeCanceled, "")
+	if !errors.Is(err, ErrCanceled) {
+		t.Errorf("errors.Is(error, ErrCanceled) = false, want true (error: %v)", err)
+	}
 }
 
 // truncate cuts a file to n bytes; a negative n keeps all but -n.

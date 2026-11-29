@@ -114,39 +114,38 @@ func parseSignature(sig string) map[string]string {
 // keys, chunker and embed_domain, are not returned, and neither is a key this
 // version does not know, so a signature a later kbcli wrote still reads.
 //
-// ok is false when the settings cannot be read: an empty signature, which a
-// version-1 file carries; one without a chunk_size that is a number; or one
-// whose chunk_overlap or section_size, where it has them, is no number. A
-// caller then falls back to its defaults.
+// ok is false when the sizes cannot be read, and a caller then falls back to
+// its defaults. The three sizes are required, each as a whole number, and each
+// must be in the range kbcli's own configuration validation allows the setting
+// it records: a chunk_size or section_size of 0 or below is no size, and so is
+// an overlap below 0. An overlap of 0 is a value, the one kbcli writes for a
+// user who set it to 0. chunk_strategy and exclude_hidden may be absent, as
+// both have a default.
 func ParseSignature(stored string) (SignatureInput, bool) {
 	parts := parseSignature(stored)
-	size, err := strconv.Atoi(parts["chunk_size"])
-	if err != nil {
-		return SignatureInput{}, false
-	}
-	in := SignatureInput{
-		ChunkSize:     size,
-		ChunkStrategy: parts["chunk_strategy"],
-		ExcludeHidden: parts["exclude_hidden"] == "true",
-		Embedder:      parts["embedder"],
-		EmbedModel:    parts["embed_model"],
-	}
-	for _, key := range []struct {
-		name string
-		to   *int
+	var in SignatureInput
+	for _, size := range []struct {
+		key string
+		to  *int
+		min int // the smallest value the setting can take
 	}{
-		{"chunk_overlap", &in.ChunkOverlap},
-		{"section_size", &in.SectionSize},
+		{"chunk_size", &in.ChunkSize, 1},
+		{"chunk_overlap", &in.ChunkOverlap, 0},
+		{"section_size", &in.SectionSize, 1},
 	} {
-		raw, present := parts[key.name]
+		raw, present := parts[size.key]
 		if !present {
-			continue
-		}
-		n, err := strconv.Atoi(raw)
-		if err != nil {
 			return SignatureInput{}, false
 		}
-		*key.to = n
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < size.min {
+			return SignatureInput{}, false
+		}
+		*size.to = n
 	}
+	in.ChunkStrategy = parts["chunk_strategy"]
+	in.ExcludeHidden = parts["exclude_hidden"] == "true"
+	in.Embedder = parts["embedder"]
+	in.EmbedModel = parts["embed_model"]
 	return in, true
 }

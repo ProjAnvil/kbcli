@@ -384,12 +384,15 @@ func TestIndexCanceledWritesNothing(t *testing.T) {
 		{"while the folder is scanned", func(p Progress) bool { return p.Phase == PhaseScanning }, 1},
 		{"while the first file is indexed", func(p Progress) bool { return p.Phase == PhaseIndexing && p.FilesDone == 1 }, 1},
 		{"while the last file is indexed", func(p Progress) bool { return p.Phase == PhaseIndexing && p.FilesDone == p.FilesTotal }, 1},
+		{"while the index is saved", func(p Progress) bool { return p.Phase == PhaseSaving }, 1},
 	}
 	for _, tt := range rows {
 		t.Run(tt.name, func(t *testing.T) {
 			loader := stubLoader(t, nil)
 			e := mustOpen(t, Options{})
 			root := docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection, "c.md": oneSection})
+			// A build that goes all the way writes the index file into the folder,
+			// so a folder that is unchanged afterwards says nothing was written.
 			before := stampTree(t, root)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -1305,9 +1308,11 @@ func TestUpdateMissingRecordedModelIsUnavailable(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(root, "a.md"), "# Title\n\nEdited.\n")
 
-	// The model is gone, and nothing may be downloaded to get it back.
+	// The model is gone. The load follows the engine's AllowDownload, as every
+	// load does: this engine allows a download, and the loader is told so. It
+	// is the loader that answers the model is missing.
 	gone = true
-	e := mustOpen(t, Options{})
+	e := mustOpen(t, Options{AllowDownload: true})
 	loads := loader.count()
 	before := stampFile(t, indexPath(root))
 	info, err := e.Update(ctx, kb, "", "v2", nil)
@@ -1316,8 +1321,8 @@ func TestUpdateMissingRecordedModelIsUnavailable(t *testing.T) {
 	if !errors.Is(err, embed.ErrModelMissing) {
 		t.Errorf("errors.Is(error, embed.ErrModelMissing) = false, want true: the loader's reason is kept (error: %v)", err)
 	}
-	if call := loader.call(t, loads); call.provider != embed.ProviderRembed || call.model != "org/gone" || call.opts.AllowDownload {
-		t.Errorf("the loader was asked for %+v with AllowDownload %v, want rembed org/gone and false", call, call.opts.AllowDownload)
+	if call := loader.call(t, loads); call.provider != embed.ProviderRembed || call.model != "org/gone" || !call.opts.AllowDownload {
+		t.Errorf("the loader was asked for %+v, want rembed org/gone with AllowDownload true: the engine's own option, as for every load", call)
 	}
 	if after := stampFile(t, indexPath(root)); after != before {
 		t.Errorf("Update without its recorded model rewrote the index file")
@@ -1378,41 +1383,270 @@ func TestUpdateTargetMissing(t *testing.T) {
 	}
 }
 
-func TestUpdateCanceledWritesNothing(t *testing.T) {
+func TestUpdateWithTheIndexFileAsTarget(t *testing.T) {
+	// The index file lies in the folder, so a host may name it as the target.
+	// It is never a source: nothing is applied for it and nothing of it is
+	// stored. A source stored under an empty path, as chunking the file gave,
+	// would never leave the index again: no walk lists the file, so no later
+	// update drops it.
 	stubLoader(t, nil)
 	e := mustOpen(t, Options{})
 	root := docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection})
 	kb := KB{ID: kbID, Root: root}
 	indexed(t, e, root, "v1")
-	// a.md is the first file the walk lists: the update has applied its change
-	// when the report of it cancels the call.
+	path := indexPath(root)
+	before, beforeChunks := readIndex(t, path)
+	real := realPath(t, root)
+	rows := []struct {
+		name   string
+		target string
+	}{
+		{"the file's name, relative", index.DefaultFileName},
+		{"the file, absolute", filepath.Join(real, index.DefaultFileName)},
+	}
+	if root != real {
+		// On macOS the temporary directory is reached through a symbolic link,
+		// so the same file has a second absolute name, one that is not inside
+		// the root by its letters.
+		rows = append(rows, struct{ name, target string }{"the file, absolute through a symlinked root", path})
+	}
+	for round, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			tag := fmt.Sprintf("v%d", round+2)
+			var log progressLog
+			info, err := e.Update(context.Background(), kb, tt.target, tag, log.report)
+			if err != nil {
+				t.Fatalf("Update(%q): %v, want no error: there is nothing to apply for the index file", tt.target, err)
+			}
+			if info.Changed != 0 || info.Removed != 0 || info.SourceTag != tag {
+				t.Errorf("Update(%q) returned Changed %d, Removed %d and SourceTag %q, want 0, 0 and %q", tt.target, info.Changed, info.Removed, info.SourceTag, tag)
+			}
+			if info.Files != len(before) {
+				t.Errorf("Update(%q) returned Files %d, want %d: the index file is no file of the index", tt.target, info.Files, len(before))
+			}
+			// The index file is left alone before it is chunked, so no file is
+			// indexed: the phases are the load, the scan and the save alone.
+			if got, want := log.phases(), []string{PhaseLoadingModel, PhaseScanning, PhaseSaving}; !slices.Equal(got, want) {
+				t.Errorf("Update(%q) reported the phases %v, want %v: the index file is never a file to index", tt.target, got, want)
+			}
+
+			// The tag is all the call writes. The sources and the chunks are
+			// what they were, and none of them has an empty path.
+			if got := peek(t, path).SourceTag; got != tag {
+				t.Errorf("the file records the source tag %q after Update(%q), want %q", got, tt.target, tag)
+			}
+			after, afterChunks := readIndex(t, path)
+			var names []string
+			for name := range after {
+				names = append(names, name)
+			}
+			slices.Sort(names)
+			if _, stored := after[""]; stored {
+				t.Errorf("Update(%q) stored a source with an empty path; the sources are %q", tt.target, names)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("Update(%q) changed the sources the index holds; they are %q, want the %d of before, with the same hashes", tt.target, names, len(before))
+			}
+			for name, chunks := range beforeChunks {
+				if got := chunkIDs(afterChunks[name]); !slices.Equal(got, chunkIDs(chunks)) {
+					t.Errorf("Update(%q) changed the chunks of %s to %v, want the %d of before", tt.target, name, got, len(chunks))
+				}
+			}
+		})
+	}
+
+	// With the tag the file already carries, the call has nothing to write. The
+	// file is rewritten, as an Update always is until task 3.3, but the bytes
+	// stay as they were.
+	tag := peek(t, path).SourceTag
+	stamp := stampFile(t, path)
+	if _, err := e.Update(context.Background(), kb, index.DefaultFileName, tag, nil); err != nil {
+		t.Fatalf("Update of the index file with the tag it carries: %v, want no error", err)
+	}
+	if after := stampFile(t, path); after.sum != stamp.sum || after.size != stamp.size {
+		t.Errorf("Update of the index file with nothing to apply wrote other bytes (size %d, sum %s), want the bytes as they were (size %d, sum %s)",
+			after.size, after.sum, stamp.size, stamp.sum)
+	}
+}
+
+func TestUpdateWithANestedIndexFileAsTarget(t *testing.T) {
+	// A knowledge base nested in the folder keeps its own index file there,
+	// say sub/.kbvec. It is not this knowledge base's index file, and the walk
+	// never lists a file of that name, but a host can name it as the target.
+	// Chunking answers for such a file with no state, so no source may be
+	// stored for it: one under an empty path would never be dropped again.
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	root := docsDir(t, t.TempDir(), map[string]string{
+		"a.md":       oneSection,
+		"sub/b.md":   oneSection,
+		"sub/.kbvec": "the index of a knowledge base nested in the folder\n",
+	})
+	kb := KB{ID: kbID, Root: root}
+	indexed(t, e, root, "v1")
+	before, _ := readIndex(t, indexPath(root))
+
+	info, err := e.Update(context.Background(), kb, filepath.Join("sub", index.DefaultFileName), "v2", nil)
+	if err != nil {
+		t.Fatalf("Update of a nested index file: %v, want no error: there is nothing to apply for it", err)
+	}
+	if info.Changed != 0 || info.Files != len(before) {
+		t.Errorf("Update of a nested index file returned Changed %d and Files %d, want 0 and %d: nothing was re-indexed and nothing was added", info.Changed, info.Files, len(before))
+	}
+	after, _ := readIndex(t, indexPath(root))
+	if _, stored := after[""]; stored {
+		t.Errorf("Update of a nested index file stored a source with an empty path, want none")
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("Update of a nested index file changed the sources the index holds, want the %d of before", len(before))
+	}
+}
+
+func TestUpdateCanceledWritesNothing(t *testing.T) {
+	// a.md is the first file the walk lists. By the report of its indexing the
+	// update has applied the change; by the report of saving it has applied
+	// everything and is about to write. A cancel from either report must stop
+	// the write.
+	rows := []struct {
+		name   string
+		cancel func(p Progress) bool // whether this report is the one to cancel in
+	}{
+		{"while the first file is indexed", func(p Progress) bool { return p.Phase == PhaseIndexing }},
+		{"while the index is saved", func(p Progress) bool { return p.Phase == PhaseSaving }},
+	}
+	for _, tt := range rows {
+		t.Run(tt.name, func(t *testing.T) {
+			stubLoader(t, nil)
+			e := mustOpen(t, Options{})
+			root := docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection})
+			kb := KB{ID: kbID, Root: root}
+			indexed(t, e, root, "v1")
+			writeFile(t, filepath.Join(root, "a.md"), "# Title\n\nEdited.\n")
+			before := stampFile(t, indexPath(root))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			info, err := e.Update(ctx, kb, "", "v2", func(p Progress) {
+				if tt.cancel(p) {
+					cancel()
+				}
+			})
+			assertZeroInfo(t, info)
+			assertError(t, err, CodeCanceled, kbID)
+			if !errors.Is(err, ErrCanceled) {
+				t.Errorf("errors.Is(error, ErrCanceled) = false, want true (error: %v)", err)
+			}
+			if after := stampFile(t, indexPath(root)); after != before {
+				t.Errorf("a cancelled Update rewrote the index file")
+			}
+			// The engine's live index was not edited either: the change is still to
+			// be applied, once.
+			if st := statusOf(t, e, kb, StatusRequest{}); st.State != KBReady || !slices.Equal(st.Changed, []string{"a.md"}) {
+				t.Errorf("Status after a cancelled Update reports %s with Changed %v, want ready with [a.md]: the change is still pending", st.State, st.Changed)
+			}
+			cancel()
+			info, err = e.Update(context.Background(), kb, "", "v2", nil)
+			if err != nil || info.Changed != 1 {
+				t.Errorf("Update after a cancelled one returned Changed %d and %v, want 1 and no error", info.Changed, err)
+			}
+		})
+	}
+}
+
+func TestUpdateSkipsAFileThatVanishesDuringTheUpdate(t *testing.T) {
+	// A live folder changes under an update. A file that is on the walk and is
+	// gone by the time it is read has nothing to apply, so it is skipped, as a
+	// file no longer on disk: the pass over the recorded files drops what the
+	// index holds of it (ruling P68).
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	root := realPath(t, docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection, "c.md": oneSection}))
+	kb := KB{ID: kbID, Root: root}
+	indexed(t, e, root, "v1")
+	// Something to apply beside the files that vanish.
+	writeFile(t, filepath.Join(root, "a.md"), "# Title\n\nEdited.\n")
+	// A new file, which the index does not hold: it is neither indexed nor
+	// counted as removed once it is gone.
+	writeFile(t, filepath.Join(root, "d.md"), oneSection)
+	vanish := map[string]bool{filepath.Join(root, "b.md"): true, filepath.Join(root, "d.md"): true}
+	stubFileState(t, func(root, p string) (index.FileState, error) {
+		if vanish[p] {
+			if err := os.Remove(p); err != nil {
+				return index.FileState{}, err
+			}
+		}
+		return ingest.FileStateFor(root, p)
+	})
+	var log progressLog
+
+	info, err := e.Update(context.Background(), kb, "", "v2", log.report)
+	if err != nil {
+		t.Fatalf("Update over files that vanish between the walk and their read: %v, want no error: there is nothing to apply for them", err)
+	}
+	if info.Changed != 1 || info.Removed != 1 {
+		t.Errorf("Update returned Changed %d and Removed %d, want 1 (a.md) and 1 (b.md): d.md was never indexed", info.Changed, info.Removed)
+	}
+	// Every file of the walk is still reported, so FilesDone reaches FilesTotal
+	// for a host that follows the pass.
+	if want := []string{PhaseLoadingModel, PhaseScanning, PhaseIndexing, PhaseIndexing, PhaseIndexing, PhaseIndexing, PhaseSaving}; !slices.Equal(log.phases(), want) {
+		t.Errorf("Update reported the phases %v, want %v: one indexing report per file of the walk", log.phases(), want)
+	}
+	if last := log.reports[len(log.reports)-2]; last.FilesDone != 4 || last.FilesTotal != 4 {
+		t.Errorf("the last indexing report says %d of %d files, want 4 of 4", last.FilesDone, last.FilesTotal)
+	}
+	// The index holds a.md as edited and c.md, and nothing of b.md.
+	sources, _ := readIndex(t, indexPath(root))
+	var names []string
+	for name := range sources {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if want := []string{"a.md", "c.md"}; !slices.Equal(names, want) {
+		t.Errorf("the index holds the sources %v afterwards, want %v", names, want)
+	}
+	if info.Files != 2 || info.Chunks != 2 {
+		t.Errorf("Update returned Files %d and Chunks %d, want 2 and 2: what the index holds afterwards", info.Files, info.Chunks)
+	}
+	// What is left is in step with the folder.
+	if st := statusOf(t, e, kb, StatusRequest{}); st.State != KBReady || st.Changed != nil || st.Removed != nil {
+		t.Errorf("Status after the Update reports %s with Changed %v and Removed %v, want ready with none", st.State, st.Changed, st.Removed)
+	}
+}
+
+func TestUpdateWithAFileItCannotReadFails(t *testing.T) {
+	// Only a file that is gone is skipped. Any other error on one file fails
+	// the call with INDEX_FAILED, as it always did, and nothing is written.
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	root := realPath(t, docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection, "c.md": oneSection}))
+	kb := KB{ID: kbID, Root: root}
+	indexed(t, e, root, "v1")
+	// A change applied by the time the unreadable file is reached: c.md is
+	// the last file of the walk.
 	writeFile(t, filepath.Join(root, "a.md"), "# Title\n\nEdited.\n")
 	before := stampFile(t, indexPath(root))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	info, err := e.Update(ctx, kb, "", "v2", func(p Progress) {
-		if p.Phase == PhaseIndexing {
-			cancel()
+	unreadable := filepath.Join(root, "c.md")
+	restore := stubFileState(t, func(root, p string) (index.FileState, error) {
+		if p == unreadable {
+			return index.FileState{}, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
 		}
+		return ingest.FileStateFor(root, p)
 	})
+
+	info, err := e.Update(context.Background(), kb, "", "v2", nil)
 	assertZeroInfo(t, info)
-	assertError(t, err, CodeCanceled, kbID)
-	if !errors.Is(err, ErrCanceled) {
-		t.Errorf("errors.Is(error, ErrCanceled) = false, want true (error: %v)", err)
+	got := assertError(t, err, CodeIndexFailed, kbID)
+	if got.Cause == nil || !strings.Contains(got.Cause.Error(), "c.md") {
+		t.Errorf("the error carries the cause %v, want one that names the file that could not be read", got.Cause)
 	}
 	if after := stampFile(t, indexPath(root)); after != before {
-		t.Errorf("a cancelled Update rewrote the index file")
+		t.Errorf("an Update that failed on a file it could not read changed the index file, want it as it was")
 	}
-	// The engine's live index was not edited either: the change is still to
-	// be applied, once.
+	// The change is still to be applied. The folder is readable again for the
+	// check: it is the update that must be judged on the unreadable file.
+	restore()
 	if st := statusOf(t, e, kb, StatusRequest{}); st.State != KBReady || !slices.Equal(st.Changed, []string{"a.md"}) {
-		t.Errorf("Status after a cancelled Update reports %s with Changed %v, want ready with [a.md]: the change is still pending", st.State, st.Changed)
-	}
-	cancel()
-	info, err = e.Update(context.Background(), kb, "", "v2", nil)
-	if err != nil || info.Changed != 1 {
-		t.Errorf("Update after a cancelled one returned Changed %d and %v, want 1 and no error", info.Changed, err)
+		t.Errorf("Status after the failed Update reports %s with Changed %v, want ready with [a.md]", st.State, st.Changed)
 	}
 }
 
@@ -1430,6 +1664,20 @@ func stubNeuralLoader(t *testing.T) *fakeLoader {
 		}
 		return nil, fmt.Errorf("%w: unknown provider %q", embed.ErrModelUnsupported, call.provider)
 	})
+}
+
+// stubFileState stands in for fileStateFor with read for the test, and puts
+// the real call back when the test ends. A test uses it to do to a file, after
+// the walk has listed it, what a live folder may do: remove it, or make it
+// unreadable. It then calls ingest.FileStateFor itself for the answer the
+// engine would have had. The returned function puts the real call back sooner,
+// for a check the test wants made without the stand-in.
+func stubFileState(t *testing.T, read func(root, p string) (index.FileState, error)) (restore func()) {
+	t.Helper()
+	fileStateFor = read
+	restore = func() { fileStateFor = ingest.FileStateFor }
+	t.Cleanup(restore)
+	return restore
 }
 
 // indexed builds root with the default options and sourceTag tag, and fails
@@ -1586,8 +1834,9 @@ func setWidth(t *testing.T, path string, width uint32) {
 	if len(data) < 14 || string(data[:6]) != index.FileMagic {
 		t.Fatalf("%s is too short to hold a header, or is no vector file", path)
 	}
-	// The header is the magic, then the file version, then the width, each a
-	// little-endian uint32 (internal/index/format.go).
+	// The header opens with the 6-byte magic, then the file version and the
+	// width, each a little-endian uint32. The width is the second of the two,
+	// at [10:14] (internal/index/format.go).
 	binary.LittleEndian.PutUint32(data[10:14], width)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)

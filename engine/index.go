@@ -132,6 +132,12 @@ func ingestOptions(ing IngestOptions, emb embed.Embedder, indexPath string) inge
 	return opts
 }
 
+// fileStateFor reads the state of one file, its hash included: what an Update
+// and a Status check compare the index with. It is a package variable so that
+// tests can stand in for it, as for loadEmbedder: a file that is gone between
+// the walk and this read is otherwise a race to arrange.
+var fileStateFor = ingest.FileStateFor
+
 // recordedEmbedder reads the embedder a vector file was built with out of its
 // header.
 func recordedEmbedder(h index.Header) (embedChoice, error) {
@@ -286,6 +292,11 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 		return IndexInfo{}, err
 	}
 	report(Progress{Phase: PhaseSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
+	// The report above may be the very place the host cancels from. Nothing is
+	// written once it has.
+	if err := canceled(ctx, res.ID); err != nil {
+		return IndexInfo{}, err
+	}
 	if err := store.Save(res.IndexPath); err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("save index: %w", err))
 	}
@@ -300,8 +311,9 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 //
 // target is "" for the whole folder; otherwise one file or a sub-directory,
 // relative to KB.Root or absolute. A target outside KB.Root, or one that does
-// not exist, is INVALID_ARGUMENT. Whichever target is given, every file the
-// index holds and that is no longer on disk is dropped.
+// not exist, is INVALID_ARGUMENT. The index file itself is never a source: as
+// the target it leaves nothing to apply. Whichever target is given, every file
+// the index holds and that is no longer on disk is dropped.
 //
 // The file is the authority on how the update chunks and embeds (spec §19
 // ruling 3): it chunks with the ingest options its signature records, and
@@ -309,9 +321,11 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 // So the errors are INDEX_NOT_FOUND when the file is missing; INDEX_INCOMPATIBLE
 // when it cannot be searched, because it stores another vector width or names
 // an embedder domain this kbcli does not know; and MODEL_UNAVAILABLE when the
-// recorded embedder cannot be loaded, which nothing is downloaded to do.
-// INDEX_FAILED covers a file that cannot be read, walked, embedded or written,
-// and CANCELED a cancelled ctx, with nothing written.
+// recorded embedder cannot be loaded. That load follows the engine's
+// Options.AllowDownload, as every load does. INDEX_FAILED covers a file that
+// cannot be read, walked, embedded or written, and CANCELED a cancelled ctx,
+// with nothing written. A file that is gone between the walk and its read is
+// no error: nothing is applied for it (ruling P68).
 //
 // progress may be nil and receives the same phases as Index's. IndexInfo
 // counts in Changed the files re-indexed and in Removed the ones dropped;
@@ -399,7 +413,10 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 		if paths, err = ingest.Walk(dir, ingestOpts); err != nil {
 			return IndexInfo{}, failed(res.ID, fmt.Errorf("walk %s: %w", dir, err))
 		}
-	} else {
+	} else if dir != res.IndexPath {
+		// The index file lies in the folder, so it can be named as the target.
+		// It is never a source: there is nothing to apply for it, so it is left
+		// out here, before anything reads or chunks it.
 		paths = []string{dir}
 	}
 	if err := canceled(ctx, res.ID); err != nil {
@@ -421,25 +438,37 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 		if err := canceled(ctx, res.ID); err != nil {
 			return IndexInfo{}, err
 		}
-		state, err := ingest.FileStateFor(res.Root, p)
-		if err != nil {
+		state, err := fileStateFor(res.Root, p)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return IndexInfo{}, failed(res.ID, fmt.Errorf("stat source %s: %w", p, err))
 		}
-		prev, held := known[state.Path]
-		delete(known, state.Path)
-		// A file whose full hash and size are those the index recorded needs
-		// no embedding.
-		if unchanged := held && prev.SHA256 == state.SHA256 && prev.Size == state.Size; !unchanged {
-			chunks, err := ingest.ChunkFile(res.Root, p, ingestOpts)
-			if err != nil {
-				return IndexInfo{}, failed(res.ID, fmt.Errorf("index %s: %w", p, err))
+		// A file that is gone since the walk listed it has nothing to apply
+		// (ruling P68). It is left in known, so the pass below drops what the
+		// index holds of it. Any other failure to read a file is the call's.
+		if err == nil {
+			prev, held := known[state.Path]
+			delete(known, state.Path)
+			// A file whose full hash and size are those the index recorded needs
+			// no embedding.
+			if unchanged := held && prev.SHA256 == state.SHA256 && prev.Size == state.Size; !unchanged {
+				chunks, err := ingest.ChunkFile(res.Root, p, ingestOpts)
+				if err != nil {
+					return IndexInfo{}, failed(res.ID, fmt.Errorf("index %s: %w", p, err))
+				}
+				// Chunking answers with no state for a file that is an index
+				// file of its own, as sub/.kbvec of a knowledge base nested in
+				// the folder is. Such a file is no source, so nothing is
+				// applied for it. A source stored under an empty path would
+				// never be dropped again: no walk lists such a file.
+				if chunks.State.Path != "" {
+					next.DropSource(state.Path)
+					if err := next.Add(chunks.Chunks); err != nil {
+						return IndexInfo{}, failed(res.ID, fmt.Errorf("embed %s: %w", p, err))
+					}
+					next.SetSource(chunks.State)
+					changed++
+				}
 			}
-			next.DropSource(state.Path)
-			if err := next.Add(chunks.Chunks); err != nil {
-				return IndexInfo{}, failed(res.ID, fmt.Errorf("embed %s: %w", p, err))
-			}
-			next.SetSource(chunks.State)
-			changed++
 		}
 		report(Progress{Phase: PhaseIndexing, FilesDone: i + 1, FilesTotal: len(paths), Chunks: next.Len(), Current: filepath.Base(p)})
 	}
@@ -458,6 +487,11 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 
 	next.SetSourceTag(sourceTag)
 	report(Progress{Phase: PhaseSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: next.Len()})
+	// Checked again after the report: a cancel made from it, or one that arrived
+	// since the last check, writes nothing.
+	if err := canceled(ctx, res.ID); err != nil {
+		return IndexInfo{}, err
+	}
 	if err := next.Save(res.IndexPath); err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("save index: %w", err))
 	}
@@ -566,10 +600,10 @@ func failed(kb string, cause error) error {
 }
 
 // unavailable is the MODEL_UNAVAILABLE error of kb: the embedder recorded in
-// its file could not be loaded, and nothing is downloaded to load it. The
-// loader's own error is kept as the cause, whatever code the engine gives a
-// build that lacks its model. An error that is not about the model, a closed
-// engine, is returned with kb named and nothing else changed.
+// its file could not be loaded. The loader's own error is kept as the cause,
+// whatever code the engine gives a build that lacks its model. An error that
+// is not about the model, a closed engine, is returned with kb named and
+// nothing else changed.
 func unavailable(kb string, err error) error {
 	var got *Error
 	if !errors.As(err, &got) {

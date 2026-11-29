@@ -225,11 +225,12 @@ const (
 // KBStatus is what Status reports for one knowledge base.
 //
 // The state is missing when there is no index file; failed when the file
-// cannot be read; incompatible when the file cannot be searched, because it
-// stores another vector width or names an embedder domain this kbcli does not
-// know; stale when a recorded setting or embedder differs from what the
-// request would index with; and ready otherwise. updating and building are
-// reported from task 3.5 on.
+// cannot be read, or when its folder cannot be checked, because the folder
+// cannot be walked or a file in it cannot be read; incompatible when the file
+// cannot be searched, because it stores another vector width or names an
+// embedder domain this kbcli does not know; stale when a recorded setting or
+// embedder differs from what the request would index with; and ready otherwise.
+// updating and building are reported from task 3.5 on.
 //
 // Changed and Removed are filled for a ready index only.
 type KBStatus struct {
