@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	coretools "github.com/projanvil/langchain-golang/core/tools"
@@ -18,29 +17,36 @@ const (
 	toolDescription  = "Search the local knowledge base for passages relevant to a query. Input is a plain-text query."
 )
 
-// newSearchTool builds the kb_search tool with its own citation ledger. It is
-// kept as a thin wrapper so callers that do not share an answer's ledger (for
-// example unit tests) keep the original three-argument constructor.
-func newSearchTool(cfg *config.Config, ret retrieval.Retriever, sink Sink) (coretools.Tool, error) {
-	return newSearchToolWithLedger(cfg, ret, sink, newCitationLedger())
-}
-
-// newSearchToolWithLedger builds a kb_search tool that shares the runner's
-// citation ledger. Every call runs a fresh retrieval, registers the new hits
-// under stable [n] numbers, publishes the FULL ordered evidence list to the
-// Sink (so the TUI never shows a different ranking than the model cites), and
-// returns the formatted snippets as the tool result.
-func newSearchToolWithLedger(cfg *config.Config, ret retrieval.Retriever, sink Sink, ledger *citationLedger) (coretools.Tool, error) {
+// searchTool builds the kb_search tool over ret. Every call runs a fresh
+// retrieval of at most topK hits, registers them under stable [n] numbers in
+// ledger, publishes the FULL ordered evidence list through publish (so the
+// host never shows a different ranking than the model cites), and returns the
+// formatted snippets as the tool result.
+//
+// report, when it is not nil, is told of the call as it starts and as it ends
+// or fails: kb_search start, then end or error. The tool does not call it
+// from the caller's goroutine: an answer hands its callbacks over.
+func searchTool(topK int, ret retrieval.Retriever, ledger *citationLedger, publish func([]index.Hit), report func(input, phase string, err error)) (coretools.Tool, error) {
 	if ledger == nil {
 		ledger = newCitationLedger()
 	}
+	if publish == nil {
+		publish = func([]index.Hit) {}
+	}
+	if report == nil {
+		report = func(string, string, error) {}
+	}
 	fn := func(ctx context.Context, query string) (coretools.Result, error) {
-		hits, err := ret.Search(ctx, query, cfg.TopK)
+		report(query, toolStart, nil)
+		hits, err := ret.Search(ctx, query, topK)
 		if err != nil {
-			return coretools.Result{}, fmt.Errorf("agent: kb_search %q: %w", query, err)
+			err = fmt.Errorf("agent: kb_search %q: %w", query, err)
+			report(query, toolError, err)
+			return coretools.Result{}, err
 		}
 		numbers, all := ledger.Register(hits)
-		sink.Set(all)
+		publish(all)
+		report(query, toolEnd, nil)
 		if len(hits) == 0 {
 			return coretools.Result{Content: "(no matching evidence)"}, nil
 		}

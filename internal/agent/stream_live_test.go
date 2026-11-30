@@ -2,8 +2,9 @@ package agent
 
 // These tests drive a real chat model from the OpenAI Chat Completions adapter
 // (github.com/projanvil/langchain-golang/partners/openai, WithChatCompletions)
-// over a server-sent-events stream, through the real runner built by
-// NewWithEmbedder. Nothing between the HTTP response and the hooks is stubbed.
+// over a server-sent-events stream, through the real answer built by
+// NewAnswer, as the app's adapter builds it. Nothing between the HTTP response
+// and the hooks is stubbed.
 // The only fake is the endpoint: an httptest server that answers
 // POST /chat/completions with scripted streams.
 //
@@ -36,10 +37,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
+	"github.com/ProjAnvil/kbcli/internal/intent"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
+	"github.com/projanvil/langchain-golang/core/modelconfig"
+	"github.com/projanvil/langchain-golang/partners/openai"
 )
 
 // streamDone ends every scripted stream.
@@ -52,15 +57,16 @@ const streamRole = `{"choices":[{"delta":{"role":"assistant","content":""}}]}`
 func TestAskStreamHookedLiveAdapterPlainAnswer(t *testing.T) {
 	wantDeltas := []string{"Retry uses ", "exponential backoff ", "with jitter."}
 	fake := newStreamFake(t, textRound(wantDeltas...))
-	runner := newLiveRunner(t, fake)
+	a := newLiveAnswer(t, fake)
 	log := &streamLog{}
 
-	answer, hits, err := runner.AskStreamHooked(t.Context(), nil, "retry backoff", log.hooks())
+	res, err := a.Run(t.Context(), nil, "retry backoff", log.hooks())
 	if err != nil {
-		t.Fatalf("AskStreamHooked: %v", err)
+		t.Fatalf("the streamed answer: %v", err)
 	}
+	answer, hits := res.Answer, res.Hits
 	if len(hits) == 0 {
-		t.Fatal("retrieval found no evidence; the runner only calls the model when the real store returns hits")
+		t.Fatal("retrieval found no evidence; the answer only calls the model when the real store returns hits")
 	}
 
 	// The deltas arrive one per content event, in order, and make up the answer.
@@ -89,13 +95,14 @@ func TestAskStreamHookedLiveAdapterToolRoundThenAnswer(t *testing.T) {
 	preamble := []string{"Let me search ", "the knowledge base."}
 	wantDeltas := []string{"Retry doubles ", "the backoff delay ", "with jitter."}
 	fake := newStreamFake(t, toolRound(preamble...), textRound(wantDeltas...))
-	runner := newLiveRunner(t, fake)
+	a := newLiveAnswer(t, fake)
 	log := &streamLog{}
 
-	answer, _, err := runner.AskStreamHooked(t.Context(), nil, "retry backoff", log.hooks())
+	res, err := a.Run(t.Context(), nil, "retry backoff", log.hooks())
 	if err != nil {
-		t.Fatalf("AskStreamHooked: %v", err)
+		t.Fatalf("the streamed answer: %v", err)
 	}
+	answer := res.Answer
 
 	// The first round ends in a tool call after delivering its preamble, so
 	// the consumer is told exactly once to discard what it has shown.
@@ -121,7 +128,7 @@ func TestAskStreamHookedLiveAdapterToolRoundThenAnswer(t *testing.T) {
 
 	// Two requests, both streaming: the tool round and the answer round. A
 	// third request, or one that is not a streaming request, would mean the
-	// runner re-ran the model through the non-streaming Invoke path.
+	// answer re-ran the model through the non-streaming Invoke path.
 	requests := fake.wantRequests(t, 2)
 
 	// The second request replays the tool call and carries the tool's result,
@@ -311,18 +318,18 @@ func toolRound(preamble ...string) []string {
 	)
 }
 
-// --- the real runner ---
+// --- the real answer ---
 
-// newLiveRunner builds the runner exactly as the app does, NewWithEmbedder
-// over a small real index, with the real adapter's chat model pointed at the
-// fake endpoint.
-func newLiveRunner(t *testing.T, fake *streamFake) HookedStreamAnswerer {
+// newLiveAnswer builds the answer as the app's adapter does, NewAnswer over a
+// small real index, with the real adapter's chat model pointed at the fake
+// endpoint.
+func newLiveAnswer(t *testing.T, fake *streamFake) AnswerRunner {
 	t.Helper()
 	// The adapter reads a per-chunk deadline from the environment when the
 	// model is built. Clear it so nothing ambient can cut the stream short.
 	t.Setenv("LANGCHAIN_OPENAI_STREAM_CHUNK_TIMEOUT_S", "")
 
-	emb, err := embed.New(config.ProviderLocal, "")
+	emb, err := embed.New(embed.ProviderLocal, "")
 	if err != nil {
 		t.Fatalf("build the local hash embedder: %v", err)
 	}
@@ -335,30 +342,46 @@ func newLiveRunner(t *testing.T, fake *streamFake) HookedStreamAnswerer {
 		t.Fatalf("index the live chunks: %v", err)
 	}
 
-	// Every model call in these tests has to be a streaming answer round, so
-	// the calls the runner would otherwise make before the answer are
-	// switched off: intent classification, query condensing and query
-	// translation. The lite profile would force query_translation back to
-	// "auto" when the retriever normalizes the configuration, so "off" only
-	// holds under the custom profile. The fake endpoint is the only base URL,
-	// and every model the runner builds derives from this configuration.
-	cfg := config.Default()
-	cfg.BaseURL = fake.URL
-	cfg.Model = liveModel
-	cfg.IntentMode = config.IntentOff
-	cfg.Profile = config.ProfileCustom
-	cfg.QueryTranslation = config.QueryTranslationOff
-	cfg.CondenseEnabled = false
+	// The chat model is the one buildModel makes in internal/app for the
+	// OpenAI-compatible provider, written out here because this package
+	// cannot import the app: the fake endpoint is the only base URL. Its
+	// settings are those of config.Default().
+	model := openai.NewChatModel(
+		modelconfig.WithModel(liveModel),
+		modelconfig.WithBaseURL(fake.URL),
+		modelconfig.WithAPIKey(""),
+		modelconfig.WithTimeout(120*time.Second),
+	).WithChatCompletions()
 
-	built, err := NewWithEmbedder(cfg, store, NewSink(), emb)
+	// Every model call in these tests has to be a streaming answer round, so
+	// the calls the answer would otherwise make before it are switched off:
+	// intent classification, query condensing and query translation.
+	ret, err := retrieval.New(retrieval.Options{
+		Settings: retrieval.Settings{QueryTranslation: retrieval.QueryTranslationOff, CondenseEnabled: false},
+		Store:    store,
+		Complete: CompleteWith(model),
+		Embedder: emb,
+	})
 	if err != nil {
-		t.Fatalf("build the runner: %v", err)
+		t.Fatalf("build the retriever: %v", err)
 	}
-	runner, ok := built.(HookedStreamAnswerer)
-	if !ok {
-		t.Fatalf("%T does not implement HookedStreamAnswerer", built)
+	built, err := NewAnswer(AnswerOptions{
+		Model:                model,
+		Retriever:            ret,
+		Classifier:           intent.New(intent.ModeOff, "en", nil),
+		Root:                 store.Root(),
+		Agent:                "react",
+		MaxIterations:        50,
+		TopK:                 6,
+		ContextCharBudget:    16000,
+		ContextMaxChunkChars: 1600,
+		Lang:                 "en",
+		Sink:                 NewSink(),
+	})
+	if err != nil {
+		t.Fatalf("build the answer: %v", err)
 	}
-	return runner
+	return built
 }
 
 // --- hook log ---

@@ -475,9 +475,9 @@ func assertModelsOrder(t *testing.T, e *Engine, want [][2]string) {
 }
 
 func TestClosedEngineRefusesEveryOperation(t *testing.T) {
-	// Tasks 1.8 and 1.9 add Search and Ask and extend this test with each
-	// (ruling P53). In this task the entry points are Models, embedder,
-	// resolveKB, Index, Update, Status and Search.
+	// Tasks 1.8 and 1.9 added Search and Ask and extended this test with each
+	// (ruling P53). The entry points are Models, embedder, resolveKB, Index,
+	// Update, Status, Search and Ask.
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nalpha\n")
 	loader := stubLoader(t, nil)
@@ -525,6 +525,15 @@ func TestClosedEngineRefusesEveryOperation(t *testing.T) {
 			out, err := e.Search(context.Background(), SearchRequest{KBs: []KB{kb}, Query: "alpha", Policy: PolicyLenient})
 			if out.Hits != nil || out.KBs != nil || out.Stages != nil {
 				t.Errorf("Search after Close returned %+v, want no outcome", out)
+			}
+			return err
+		}},
+		{"Ask", func() error {
+			// A closed engine is refused before its request is read: the nil
+			// Model would be MODEL_REQUIRED on an open one.
+			out, err := e.Ask(context.Background(), AskRequest{KBs: []KB{kb}, Question: "alpha", Policy: PolicyLenient}, Hooks{})
+			if out.Status != "" || out.Answer != "" || out.Hits != nil || out.Stages != nil || out.KBs != nil {
+				t.Errorf("Ask after Close returned %+v, want no outcome", out)
 			}
 			return err
 		}},
@@ -609,10 +618,11 @@ func TestCloseClosesLoadedEmbeddersOnce(t *testing.T) {
 }
 
 func TestCloseDuringSearchDoesNotRace(t *testing.T) {
-	// Tasks 1.8 and 1.9 add Search and Ask and extend this test with each
+	// Tasks 1.8 and 1.9 added Search and Ask and extended this test with each
 	// (ruling P53). Callers load in a loop while Close runs, one caller builds
-	// a knowledge base in a loop (task 1.7), and one searches it in a loop
-	// (task 1.8): so the test does what its name says.
+	// a knowledge base in a loop (task 1.7), one searches it in a loop (task
+	// 1.8) and one asks it in a loop (task 1.9): so the test does what its
+	// name says.
 	var mu sync.Mutex // guards created
 	var created []*trackedEmbedder
 	loaded := make(chan struct{}, 64)
@@ -632,9 +642,9 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	const callers = 4
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	// Each caller reports at most one error, and so do the builder and the
-	// searcher below.
-	unexpected := make(chan error, callers+2)
+	// Each caller reports at most one error, and so do the builder, the
+	// searcher and the asker below.
+	unexpected := make(chan error, callers+3)
 	for i := 0; i < callers; i++ {
 		wg.Add(1)
 		go func() {
@@ -709,6 +719,33 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 			return
 		}
 	}()
+	// An asker over the same knowledge base, whose model answers at once.
+	// Until the builder's first save there is no index file, which is not the
+	// engine's fault; every other failure is.
+	asker := &askModel{rounds: []askRound{say("ok")}, repeat: true}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, err := e.Ask(context.Background(), askRequest(kb, asker), Hooks{})
+			if err == nil {
+				continue
+			}
+			code, ok := errorCode(err)
+			if ok && code == CodeIndexNotFound {
+				continue
+			}
+			if !ok || code != CodeEngineClosed {
+				unexpected <- err
+			}
+			return
+		}
+	}()
 	for i := 0; i < 8; i++ {
 		select {
 		case <-loaded:
@@ -745,7 +782,7 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	_, _, err := e.embedder(embed.ProviderRembed, "0")
 	assertError(t, err, CodeEngineClosed, "")
 
-	// The four operations refuse a closed engine and write nothing. A call
+	// The five operations refuse a closed engine and write nothing. A call
 	// that was inside the engine when Close ran may have finished its build;
 	// whatever is on disk now stays as it is.
 	before := stampTree(t, kbRoot)
@@ -756,6 +793,8 @@ func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	_, err = e.Status(context.Background(), []KB{kb}, StatusRequest{})
 	assertError(t, err, CodeEngineClosed, "")
 	_, err = e.Search(context.Background(), SearchRequest{KBs: []KB{kb}, Query: "alpha", Policy: PolicyLenient})
+	assertError(t, err, CodeEngineClosed, "")
+	_, err = e.Ask(context.Background(), askRequest(kb, asker), Hooks{})
 	assertError(t, err, CodeEngineClosed, "")
 	if after := stampTree(t, kbRoot); !reflect.DeepEqual(before, after) {
 		t.Errorf("a refused call changed the knowledge base: before %v, after %v", before, after)

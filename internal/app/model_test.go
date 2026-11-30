@@ -1,4 +1,4 @@
-package agent
+package app
 
 import (
 	"testing"
@@ -103,5 +103,49 @@ func TestBuildModelNonNilAndType(t *testing.T) {
 	}
 	if openAIModel == anthropicModel {
 		t.Fatal("openai and anthropic models must be distinct types")
+	}
+}
+
+// TestIntentModelIsSeparateOnlyWhenConfigured is ruling P83 for the host: the
+// intent classifier and the direct answer get a model of their own only when
+// the configuration gives the intent provider one; otherwise the answer uses
+// the chat model. A chat model is a struct that cannot be compared, so the
+// rule is read off what the configuration holds.
+func TestIntentModelIsSeparateOnlyWhenConfigured(t *testing.T) {
+	if got := intentModel(config.Default()); got != nil {
+		t.Errorf("intentModel with the intent provider inherited returned %T, want nil: the answer then uses the chat model", got)
+	}
+
+	cases := []struct {
+		name     string
+		edit     func(*config.Config)
+		separate bool
+	}{
+		{"the provider inherited by name", func(c *config.Config) { c.IntentProvider = config.IntentProviderInherit }, false},
+		{"an intent provider", func(c *config.Config) { c.IntentProvider = config.ChatProviderAnthropic }, true},
+		{"an intent key", func(c *config.Config) { c.IntentAPIKey = "intent-key" }, true},
+		{"an intent base URL", func(c *config.Config) { c.IntentBaseURL = "https://intent.example/v1" }, true},
+		{"an intent model", func(c *config.Config) { c.IntentModel = "intent-model" }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := config.Default()
+			c.edit(cfg)
+			got := intentModel(cfg)
+			if (got != nil) != c.separate {
+				t.Errorf("intentModel returned a separate model %t, want %t", got != nil, c.separate)
+			}
+		})
+	}
+
+	// A separate model is the one buildModel makes of the intent settings.
+	cfg := config.Default()
+	cfg.IntentModel = "intent-model"
+	if _, ok := intentModel(cfg).(openai.ChatModel); !ok {
+		t.Errorf("intentModel with the chat provider openai returned a %T, want an openai.ChatModel", intentModel(cfg))
+	}
+	cfg.IntentProvider = config.ChatProviderAnthropic
+	if _, ok := intentModel(cfg).(anthropic.ChatModel); !ok {
+		t.Errorf("intentModel with the intent provider anthropic returned a %T, want an anthropic.ChatModel", intentModel(cfg))
 	}
 }

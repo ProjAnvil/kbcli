@@ -14,7 +14,6 @@ import (
 	"github.com/ProjAnvil/kbcli/internal/index"
 	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
-	"github.com/projanvil/langchain-golang/core/messages"
 )
 
 // Turn is one message of the conversation before the question.
@@ -421,52 +420,6 @@ func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
 // function, through the context of the run (withComplete).
 func newSearchRetriever(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
 	return retrieval.New(retrieval.Options{Store: store, Complete: completeFromContext, Embedder: emb})
-}
-
-// completionKey is how a search hands its completion function to the
-// retrievers it runs. A knowledge base keeps one retriever for as long as its
-// index is in memory, and every search brings its own model, so the retriever
-// cannot hold one: the context of the run carries it instead.
-type completionKey struct{}
-
-// errNoModel is what a search's retriever answers when the request has no
-// Model. The stages that needed one report it as the reason they fell back.
-var errNoModel = errors.New("the request has no Model")
-
-// withComplete returns ctx carrying the completion function of one search.
-func withComplete(ctx context.Context, complete retrieval.CompleteFunc) context.Context {
-	return context.WithValue(ctx, completionKey{}, complete)
-}
-
-// completeFromContext is the completion function of a search's retriever: the
-// one the context of the run carries.
-func completeFromContext(ctx context.Context, system, user string) (string, error) {
-	complete, _ := ctx.Value(completionKey{}).(retrieval.CompleteFunc)
-	if complete == nil {
-		return "", errNoModel
-	}
-	return complete(ctx, system, user)
-}
-
-// completeWith adapts a host's chat model into the completion function the
-// retrieval pipeline calls for condense, translation, transforms and LLM
-// reranking. A nil model gives a nil function: the stages that need one then
-// run as unavailable and fall back. An empty reply is an error, so that the
-// pipeline fails open to plain retrieval instead of searching nothing.
-func completeWith(model language.ChatModel) retrieval.CompleteFunc {
-	if model == nil {
-		return nil
-	}
-	return func(ctx context.Context, system, user string) (string, error) {
-		resp, err := model.Invoke(ctx, []messages.Message{messages.System(system), messages.Human(user)})
-		if err != nil {
-			return "", fmt.Errorf("the model failed: %w", err)
-		}
-		if resp.Content == "" {
-			return "", errors.New("the model returned an empty reply")
-		}
-		return resp.Content, nil
-	}
 }
 
 // reportStage hands report to onStage, which may be nil.

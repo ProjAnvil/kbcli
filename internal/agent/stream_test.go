@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/intent"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/runnables"
@@ -40,7 +39,7 @@ func (s *eventStreamStub) Close() error {
 }
 
 // streamStub implements both invoker and streamInvoker. It records which path
-// the runner took so fallback tests can assert Invoke was used.
+// the answer took so fallback tests can assert Invoke was used.
 type streamStub struct {
 	events      []agents.StreamEvent
 	streamErr   error
@@ -81,24 +80,26 @@ func deltaEvents(parts ...string) []agents.StreamEvent {
 	)
 }
 
-func streamRunner(stub *streamStub) *runner {
-	return &runner{
-		cfg:       testConfig(),
-		retriever: &fakeRetriever{hits: makeHits(2)},
-		sink:      newSink(),
-		agent:     stub,
-		streamer:  stub,
+// streamingAnswer is an answer with two hits that streams and invokes with
+// stub.
+func streamingAnswer(t *testing.T, stub *streamStub) *answer {
+	t.Helper()
+	a, err := newAnswerWith(answerOptions(&fakeRetriever{hits: makeHits(2)}), stub, stub)
+	if err != nil {
+		t.Fatalf("build the answer: %v", err)
 	}
+	return a
 }
 
 func TestAskStreamDeliversDeltasInOrder(t *testing.T) {
 	stub := &streamStub{events: deltaEvents("Hel", "lo ", "world")}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 
 	var got []string
-	answer, hits, err := r.AskStream(context.Background(), nil, "q", func(d string) {
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{OnDelta: func(d string) {
 		got = append(got, d)
-	})
+	}})
+	answer, hits := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
@@ -125,12 +126,13 @@ func TestAskStreamFallsBackOnStreamStartError(t *testing.T) {
 		streamErr:  errors.New("stream down"),
 		invokeMsgs: []messages.Message{messages.AI("invoke answer")},
 	}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 
 	var got []string
-	answer, hits, err := r.AskStream(context.Background(), nil, "q", func(d string) {
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{OnDelta: func(d string) {
 		got = append(got, d)
-	})
+	}})
+	answer, hits := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream must fail open: %v", err)
 	}
@@ -150,9 +152,10 @@ func TestAskStreamFallsBackOnEmptyStream(t *testing.T) {
 		events:     []agents.StreamEvent{{Type: agents.StreamEnd, Message: streamMessagePtr(messages.AI(""))}},
 		invokeMsgs: []messages.Message{messages.AI("recovered")},
 	}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 
-	answer, _, err := r.AskStream(context.Background(), nil, "q", func(string) {})
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{OnDelta: func(string) {}})
+	answer, _ := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream must fail open: %v", err)
 	}
@@ -166,12 +169,13 @@ func TestAskStreamUsesTerminalMessageWithoutDeltas(t *testing.T) {
 		Type:    agents.StreamEnd,
 		Message: streamMessagePtr(messages.AI("terminal only")),
 	}}}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 
 	var got []string
-	answer, _, err := r.AskStream(context.Background(), nil, "q", func(d string) {
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{OnDelta: func(d string) {
 		got = append(got, d)
-	})
+	}})
+	answer, _ := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
@@ -185,14 +189,14 @@ func TestAskStreamUsesTerminalMessageWithoutDeltas(t *testing.T) {
 
 func TestAskStreamWithoutStreamerFallsBackToInvoke(t *testing.T) {
 	stub := &streamStub{invokeMsgs: []messages.Message{messages.AI("plain invoke")}}
-	r := &runner{
-		cfg:       testConfig(),
-		retriever: &fakeRetriever{hits: makeHits(1)},
-		sink:      newSink(),
-		agent:     stub,
+	// The answer can invoke with stub but has no streamer.
+	r, err := newAnswerWith(answerOptions(&fakeRetriever{hits: makeHits(1)}), stub, nil)
+	if err != nil {
+		t.Fatalf("build the answer: %v", err)
 	}
 
-	answer, _, err := r.AskStream(context.Background(), nil, "q", func(string) {})
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{OnDelta: func(string) {}})
+	answer, _ := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
@@ -202,30 +206,24 @@ func TestAskStreamWithoutStreamerFallsBackToInvoke(t *testing.T) {
 }
 
 func TestAskStreamDirectKeepsShortAnswer(t *testing.T) {
-	cfg := testConfig()
-	cfg.IntentMode = config.IntentAdaptive
-	cfg.Language = config.LangEn
 	completion := func(ctx context.Context, system, user string) (string, error) {
 		if strings.Contains(system, "Classify the user message") {
 			return `{"intent":"direct","reason":"test reason"}`, nil
 		}
 		return "Hello there", nil
 	}
+	model := newCompletionModel(completion)
 	stub := &streamStub{invokeMsgs: []messages.Message{messages.AI("unused")}}
-	r := &runner{
-		cfg:        cfg,
-		retriever:  &fakeRetriever{hits: makeHits(1)},
-		sink:       newSink(),
-		agent:      stub,
-		streamer:   stub,
-		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(completion)),
-		complete:   completion,
-	}
+	r := stubAnswer(t, &fakeRetriever{hits: makeHits(1)}, stub, stub, func(o *AnswerOptions) {
+		o.Model = model
+		o.Classifier = intent.New("adaptive", "en", intent.CompleteFunc(CompleteWith(model)))
+	})
 
 	var got []string
-	answer, hits, err := r.AskStream(context.Background(), nil, "hello", func(d string) {
+	res, err := r.Run(context.Background(), nil, "hello", StreamHooks{OnDelta: func(d string) {
 		got = append(got, d)
-	})
+	}})
+	answer, hits := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
@@ -261,14 +259,15 @@ func toolRoundEvents() []agents.StreamEvent {
 
 func TestAskStreamHookedDropsToolRoundPreamble(t *testing.T) {
 	stub := &streamStub{events: toolRoundEvents()}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 
 	var got []string
 	resets := 0
-	answer, _, err := r.AskStreamHooked(context.Background(), nil, "q", StreamHooks{
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{
 		OnDelta: func(d string) { got = append(got, d) },
 		OnReset: func() { resets++ },
 	})
+	answer, _ := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStreamHooked: %v", err)
 	}
@@ -302,9 +301,10 @@ func TestAskStreamKeepsFinalTextOnUpstreamContextCanceled(t *testing.T) {
 		},
 		invokeMsgs: []messages.Message{messages.AI("should not be used")},
 	}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 
-	answer, _, err := r.AskStream(context.Background(), nil, "q", func(string) {})
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{OnDelta: func(string) {}})
+	answer, _ := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
@@ -321,11 +321,11 @@ func TestAskStreamPropagatesCallerCancellation(t *testing.T) {
 		events:     []agents.StreamEvent{{Type: agents.StreamEnd, Err: context.Canceled}},
 		invokeMsgs: []messages.Message{messages.AI("should not be used")},
 	}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := r.AskStream(ctx, nil, "q", func(string) {})
+	_, err := r.Run(ctx, nil, "q", StreamHooks{OnDelta: func(string) {}})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -339,11 +339,12 @@ func TestAskStreamAskDoesNotRecordFallbackOnCancel(t *testing.T) {
 		events:     []agents.StreamEvent{{Type: agents.StreamEnd, Err: context.Canceled}},
 		invokeMsgs: []messages.Message{messages.AI("should not be used")},
 	}
-	r := streamRunner(stub)
+	r := streamingAnswer(t, stub)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	answer, _, err := r.AskStream(ctx, nil, "q", func(string) {})
+	res, err := r.Run(ctx, nil, "q", StreamHooks{OnDelta: func(string) {}})
+	answer, _ := res.Answer, res.Hits
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}

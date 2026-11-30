@@ -49,21 +49,27 @@ func TestDetectQuestionLanguageExplicitSwitch(t *testing.T) {
 	}
 }
 
-func TestRunnerLanguageSticksUntilSwitch(t *testing.T) {
-	r := &runner{activeLang: i18n.LangEn}
-	if got := r.answerLanguage("123?", i18n.LangEn); got != i18n.LangEn {
+func TestAnswerLanguageSticksUntilSwitch(t *testing.T) {
+	// The answer keeps no language of its own: each answer is told the
+	// language of the one before, which starts as the configured one.
+	active := i18n.LangEn
+	next := func(question string) i18n.Lang {
+		active = answerLanguage(question, i18n.LangEn, active)
+		return active
+	}
+	if got := next("123?"); got != i18n.LangEn {
 		t.Fatalf("no-signal language = %q, want en", got)
 	}
-	if got := r.answerLanguage("重试策略是什么？", i18n.LangEn); got != i18n.LangZh {
+	if got := next("重试策略是什么？"); got != i18n.LangZh {
 		t.Fatalf("chinese question = %q, want zh", got)
 	}
-	if got := r.answerLanguage("and what about backoff?", i18n.LangEn); got != i18n.LangEn {
+	if got := next("and what about backoff?"); got != i18n.LangEn {
 		t.Fatalf("english question = %q, want en", got)
 	}
-	if got := r.answerLanguage("请继续", i18n.LangEn); got != i18n.LangZh {
+	if got := next("请继续"); got != i18n.LangZh {
 		t.Fatalf("switched language = %q, want zh", got)
 	}
-	if got := r.answerLanguage("why?", i18n.LangEn); got != i18n.LangEn {
+	if got := next("why?"); got != i18n.LangEn {
 		t.Fatalf("explicit english cue = %q, want en", got)
 	}
 }

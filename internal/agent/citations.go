@@ -12,7 +12,7 @@ import (
 // model already cited. The TUI sink is published in ledger order, which keeps
 // the visible evidence pane aligned with the numbers in the answer.
 //
-// The ledger is reset at the start of every ask: each turn builds a fresh
+// An answer resets its ledger when it begins: each answer builds a fresh
 // prompt, so numbers must start at 1 again instead of growing forever.
 type citationLedger struct {
 	mu      sync.Mutex
@@ -53,8 +53,8 @@ func (l *citationLedger) Register(hits []index.Hit) ([]int, []index.Hit) {
 	return out, all
 }
 
-// sequentialNumbers is the fallback when no ledger is attached (for example a
-// runner built by hand in a unit test).
+// sequentialNumbers numbers hits in order from 1: how the extractive
+// fallback cites its evidence, where no ledger applies.
 func sequentialNumbers(n int) []int {
 	out := make([]int, n)
 	for i := range out {

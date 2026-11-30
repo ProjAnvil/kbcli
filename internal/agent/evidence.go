@@ -7,8 +7,8 @@ import (
 )
 
 // sink is a mutex-protected, defensive-copy evidence store. It keeps the
-// latest hits published by the runner/tool so the TUI can read them while
-// retrieval runs.
+// latest hits published by the answer or its kb_search tool so the TUI can
+// read them while retrieval runs.
 type sink struct {
 	mu   sync.RWMutex
 	hits []index.Hit

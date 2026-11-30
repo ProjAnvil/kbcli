@@ -28,7 +28,7 @@ const (
 // fsTools builds read-only tools scoped to root. Every path is resolved inside
 // root, including through symlinks, so the agent cannot read outside the
 // indexed workspace. A root that does not exist or is not a directory yields
-// no tools; the kb_search tool still works and the runner stays usable.
+// no tools; the kb_search tool still works and the answer stays usable.
 func fsTools(root string) []coretools.Tool {
 	abs, err := filepath.Abs(root)
 	if err != nil {

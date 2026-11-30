@@ -1,13 +1,12 @@
-// Package agent wires a ReAct (or Deep) agent to the local vector index.
+// Package agent answers a question from a knowledge base with a ReAct (or
+// Deep) agent over retrieved evidence. The TUI consumes its interfaces; a
+// host builds one answer per question with NewAnswer.
 package agent
 
 import (
 	"context"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/session"
 )
 
 // Turn is one chat message. Role is "user" or "assistant".
@@ -91,26 +90,4 @@ type HookedStreamAnswerer interface {
 // NewSink creates an empty evidence sink. Implemented in evidence.go.
 func NewSink() Sink {
 	return newSink()
-}
-
-// New builds the chat model and agent. Implemented in runner.go.
-func New(cfg *config.Config, store index.Store, sink Sink) (Answerer, error) {
-	return newRunner(cfg, store, sink, nil, nil)
-}
-
-// NewWithEmbedder builds a runner with the local embedder available for
-// token-level reranking.
-func NewWithEmbedder(cfg *config.Config, store index.Store, sink Sink, emb embed.Embedder) (Answerer, error) {
-	return newRunner(cfg, store, sink, nil, emb)
-}
-
-// NewWithSession attaches per-workspace session memory. Porto injects the
-// session's facts, summary and recent turns into every round's prompt.
-func NewWithSession(cfg *config.Config, store index.Store, sink Sink, sess *session.Store) (Answerer, error) {
-	return newRunner(cfg, store, sink, sess, nil)
-}
-
-// NewWithSessionAndEmbedder attaches session memory and the local embedder.
-func NewWithSessionAndEmbedder(cfg *config.Config, store index.Store, sink Sink, sess *session.Store, emb embed.Embedder) (Answerer, error) {
-	return newRunner(cfg, store, sink, sess, emb)
 }

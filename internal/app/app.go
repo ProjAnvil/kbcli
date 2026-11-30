@@ -129,9 +129,9 @@ func (a *App) NewWindow(id int) (agent.Answerer, agent.Sink) {
 	}
 	sink := agent.NewSink()
 	sess := openSessionKeyed(cfg, root, fmt.Sprintf("window-%d", id))
-	runner, err := agent.NewWithSessionAndEmbedder(cfg, store, sink, sess, emb)
+	runner, err := newAnswerer(cfg, store, sink, sess, emb)
 	if err != nil {
-		runner, err = agent.NewWithEmbedder(cfg, store, sink, emb)
+		runner, err = newAnswerer(cfg, store, sink, nil, emb)
 		if err != nil {
 			return base, nil
 		}
@@ -184,7 +184,7 @@ func openSessionKeyedQuiet(cfg *config.Config, root, key string, quiet bool) *se
 		RecentContextTurns:  cfg.FactsRecentContextTurns,
 		MemoryTopK:          cfg.SessionMemoryTopK,
 		CompactAfterTurns:   cfg.CompactAfterTurns,
-		Complete:            agent.NewCompletion(cfg),
+		Complete:            agent.CompleteWith(buildModel(cfg)),
 	})
 	if err != nil {
 		if !quiet {
@@ -1025,14 +1025,14 @@ func (a *App) ensureEmbedder() (embed.Embedder, error) {
 }
 
 func (a *App) install(root, indexPath string, emb embed.Embedder, store index.Store) error {
-	runner, err := agent.NewWithSessionAndEmbedder(a.cfg, store, a.sink, a.sess, emb)
+	runner, err := newAnswerer(a.cfg, store, a.sink, a.sess, emb)
 	if err != nil {
 		return fmt.Errorf("app: create agent: %w", err)
 	}
 	searcher, err := retrieval.New(retrieval.Options{
 		Settings: a.cfg.RetrievalSettings(),
 		Store:    store,
-		Complete: agent.NewCompletion(a.cfg),
+		Complete: agent.CompleteWith(buildModel(a.cfg)),
 		Embedder: emb,
 	})
 	if err != nil {

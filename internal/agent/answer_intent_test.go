@@ -5,16 +5,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/intent"
 	"github.com/projanvil/langchain-golang/core/messages"
 )
 
-func intentRunner(t *testing.T, choice string, completeText string) (*runner, *fakeRetriever, *stubInvoker) {
+// intentAnswer is an adaptive answer whose classifier's model routes to
+// choice and whose direct answer is completeText.
+func intentAnswer(t *testing.T, choice string, completeText string) (*answer, *fakeRetriever, *stubInvoker) {
 	t.Helper()
-	cfg := testConfig()
-	cfg.IntentMode = config.IntentAdaptive
-	cfg.Language = config.LangEn
 	answer := `{"intent":"` + choice + `","reason":"test reason"}`
 	completion := func(ctx context.Context, system, user string) (string, error) {
 		if strings.Contains(system, "Classify the user message") {
@@ -22,29 +20,30 @@ func intentRunner(t *testing.T, choice string, completeText string) (*runner, *f
 		}
 		return completeText, nil
 	}
+	// One model serves the classification and the direct answer, as the one
+	// completion function did.
+	model := newCompletionModel(completion)
 	ret := &fakeRetriever{hits: makeHits(2)}
 	stub := &stubInvoker{msgs: []messages.Message{messages.AI("grounded [1]")}}
-	r := &runner{
-		cfg:        cfg,
-		retriever:  ret,
-		sink:       newSink(),
-		agent:      stub,
-		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(completion)),
-		complete:   completion,
-	}
-	return r, ret, stub
+	a := stubAnswer(t, ret, stub, nil, func(o *AnswerOptions) {
+		o.Sink = newSink()
+		o.Model = model
+		o.Classifier = intent.New("adaptive", "en", intent.CompleteFunc(CompleteWith(model)))
+	})
+	return a, ret, stub
 }
 
 func TestAskDirectSkipsRetrieval(t *testing.T) {
-	r, ret, stub := intentRunner(t, intent.Direct, "Hello there")
-	answer, hits, err := r.Ask(context.Background(), nil, "hello")
+	r, ret, stub := intentAnswer(t, intent.Direct, "Hello there")
+	res, err := r.Run(context.Background(), nil, "hello", StreamHooks{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
+	answer, hits := res.Answer, res.Hits
 	if answer != "Hello there" {
 		t.Fatalf("direct answer = %q", answer)
 	}
-	if len(hits) != 0 || len(r.sink.Get()) != 0 {
+	if len(hits) != 0 || len(r.opts.Sink.Get()) != 0 {
 		t.Fatal("direct route must publish empty evidence")
 	}
 	if ret.withHistoryCalls != 0 || ret.quickCalls != 0 || ret.searchCalls != 0 {
@@ -53,17 +52,18 @@ func TestAskDirectSkipsRetrieval(t *testing.T) {
 	if stub.got != nil {
 		t.Fatal("direct route must not invoke the RAG agent")
 	}
-	if got := r.LastMeta(); got.Intent != intent.Direct || got.IntentEngine != intent.EngineLLM {
+	if got := res.Meta; got.Intent != intent.Direct || got.IntentEngine != intent.EngineLLM {
 		t.Fatalf("meta = %+v", got)
 	}
 }
 
 func TestAskQuickUsesVerbatimSearch(t *testing.T) {
-	r, ret, stub := intentRunner(t, intent.QuickRAG, "unused")
-	answer, hits, err := r.Ask(context.Background(), nil, "simple fact")
+	r, ret, stub := intentAnswer(t, intent.QuickRAG, "unused")
+	res, err := r.Run(context.Background(), nil, "simple fact", StreamHooks{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
+	answer, hits := res.Answer, res.Hits
 	if answer != "grounded [1]" || len(hits) != 2 {
 		t.Fatalf("answer/hits = %q/%d", answer, len(hits))
 	}
@@ -76,8 +76,8 @@ func TestAskQuickUsesVerbatimSearch(t *testing.T) {
 }
 
 func TestAskDeepUsesFullPipeline(t *testing.T) {
-	r, ret, _ := intentRunner(t, intent.DeepRAG, "unused")
-	if _, _, err := r.Ask(context.Background(), nil, "compare architectures"); err != nil {
+	r, ret, _ := intentAnswer(t, intent.DeepRAG, "unused")
+	if _, err := r.Run(context.Background(), nil, "compare architectures", StreamHooks{}); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
 	if ret.withHistoryCalls != 1 || ret.quickCalls != 0 {
@@ -86,27 +86,24 @@ func TestAskDeepUsesFullPipeline(t *testing.T) {
 }
 
 func TestAskDirectFallsBackWhenClassifierOffline(t *testing.T) {
-	cfg := testConfig()
-	cfg.IntentMode = config.IntentAdaptive
-	cfg.Language = config.LangEn
 	offline := func(ctx context.Context, system, user string) (string, error) {
 		return "", context.DeadlineExceeded
 	}
-	r := &runner{
-		cfg:        cfg,
-		retriever:  &fakeRetriever{},
-		sink:       newSink(),
-		classifier: intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(offline)),
-		complete:   offline,
-	}
-	answer, hits, err := r.Ask(context.Background(), nil, "hello")
+	// One offline model serves the classification and the direct answer.
+	model := newCompletionModel(offline)
+	r := stubAnswer(t, &fakeRetriever{}, &stubInvoker{}, nil, func(o *AnswerOptions) {
+		o.Model = model
+		o.Classifier = intent.New("adaptive", "en", intent.CompleteFunc(offline))
+	})
+	res, err := r.Run(context.Background(), nil, "hello", StreamHooks{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
+	answer, hits := res.Answer, res.Hits
 	if answer == "" || len(hits) != 0 {
 		t.Fatalf("offline direct answer/hits = %q/%d", answer, len(hits))
 	}
-	if got := r.LastMeta(); got.IntentEngine != intent.EngineRule || !strings.HasPrefix(got.IntentReason, "llm_unavailable:") {
+	if got := res.Meta; got.IntentEngine != intent.EngineRule || !strings.HasPrefix(got.IntentReason, "llm_unavailable:") {
 		t.Fatalf("meta = %+v", got)
 	}
 }

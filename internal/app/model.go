@@ -1,15 +1,10 @@
-package agent
+package app
 
 import (
-	"context"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
-	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/modelconfig"
 	"github.com/projanvil/langchain-golang/partners/anthropic"
 	"github.com/projanvil/langchain-golang/partners/openai"
@@ -68,28 +63,14 @@ func intentConfig(cfg *config.Config) *config.Config {
 	return out
 }
 
-// NewCompletion exposes the same adapter to other layers. The CLI search
-// command uses it so retrieval_method, min_score and the other query-time
-// knobs apply outside the chat TUI too.
-func NewCompletion(cfg *config.Config) retrieval.CompleteFunc {
-	return newComplete(cfg)
-}
-
-// newComplete adapts the same OpenAI-compatible chat model into the single
-// completion function the retrieval pipeline uses for query transforms and
-// LLM reranking. It never logs the API key. An empty model reply is treated as
-// an error so the retrieval pipeline can fail open to plain retrieval.
-func newComplete(cfg *config.Config) retrieval.CompleteFunc {
-	model := buildModel(cfg)
-	return func(ctx context.Context, system, user string) (string, error) {
-		msgs := []messages.Message{messages.System(system), messages.Human(user)}
-		resp, err := model.Invoke(ctx, msgs)
-		if err != nil {
-			return "", fmt.Errorf("agent: completion: %w", err)
-		}
-		if resp.Content == "" {
-			return "", errors.New("agent: completion returned empty content")
-		}
-		return resp.Content, nil
+// intentModel is the chat model of the intent provider: a separate one when
+// the configuration gives it a provider, a key, a URL or a model of its own,
+// and nil when it inherits the chat model's, in which case the answer is to
+// use its Model for the intent work too (ruling P83).
+func intentModel(cfg *config.Config) language.ChatModel {
+	iCfg := intentConfig(cfg)
+	if iCfg.ChatProvider == cfg.ChatProvider && iCfg.APIKey == cfg.APIKey && iCfg.BaseURL == cfg.BaseURL && iCfg.Model == cfg.Model {
+		return nil
 	}
+	return buildModel(iCfg)
 }

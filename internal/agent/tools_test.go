@@ -13,9 +13,9 @@ import (
 func TestSearchToolFormatsHitsAndPublishes(t *testing.T) {
 	ret := &fakeRetriever{hits: makeHits(2)}
 	sink := newSink()
-	tool, err := newSearchTool(testConfig(), ret, sink)
+	tool, err := searchTool(testTopK, ret, nil, sink.Set, nil)
 	if err != nil {
-		t.Fatalf("newSearchTool: %v", err)
+		t.Fatalf("searchTool: %v", err)
 	}
 	res, err := tool.Invoke(context.Background(), map[string]any{"tool_input": "what?"})
 	if err != nil {
@@ -31,16 +31,16 @@ func TestSearchToolFormatsHitsAndPublishes(t *testing.T) {
 	if len(got) != 2 || got[0].Chunk.Source != "doc1.md" {
 		t.Fatalf("sink not published with hits: %#v", got)
 	}
-	// The tool drives Search (no history) with the configured TopK.
-	if ret.searchCalls != 1 || ret.gotQuery != "what?" || ret.gotK != testConfig().TopK {
+	// The tool drives Search (no history) with the answer's TopK.
+	if ret.searchCalls != 1 || ret.gotQuery != "what?" || ret.gotK != testTopK {
 		t.Fatalf("retriever args = (%q, %d), calls = %d", ret.gotQuery, ret.gotK, ret.searchCalls)
 	}
 }
 
 func TestSearchToolEmptyResult(t *testing.T) {
-	tool, err := newSearchTool(testConfig(), &fakeRetriever{}, newSink())
+	tool, err := searchTool(testTopK, &fakeRetriever{}, nil, newSink().Set, nil)
 	if err != nil {
-		t.Fatalf("newSearchTool: %v", err)
+		t.Fatalf("searchTool: %v", err)
 	}
 	res, err := tool.Invoke(context.Background(), map[string]any{"tool_input": "q"})
 	if err != nil {
@@ -53,9 +53,9 @@ func TestSearchToolEmptyResult(t *testing.T) {
 
 func TestSearchToolWrapsError(t *testing.T) {
 	boom := errors.New("boom")
-	tool, err := newSearchTool(testConfig(), &fakeRetriever{err: boom}, newSink())
+	tool, err := searchTool(testTopK, &fakeRetriever{err: boom}, nil, newSink().Set, nil)
 	if err != nil {
-		t.Fatalf("newSearchTool: %v", err)
+		t.Fatalf("searchTool: %v", err)
 	}
 	if _, err := tool.Invoke(context.Background(), map[string]any{"tool_input": "q"}); !errors.Is(err, boom) {
 		t.Fatalf("expected wrapped boom, got %v", err)
@@ -65,9 +65,9 @@ func TestSearchToolWrapsError(t *testing.T) {
 func TestSearchToolTruncatesBodyByRunes(t *testing.T) {
 	long := strings.Repeat("界", 1000) // multi-byte runes
 	h := index.Hit{Score: 0.5, Chunk: index.Chunk{Source: "big.md", Body: long}}
-	tool, err := newSearchTool(testConfig(), &fakeRetriever{hits: []index.Hit{h}}, newSink())
+	tool, err := searchTool(testTopK, &fakeRetriever{hits: []index.Hit{h}}, nil, newSink().Set, nil)
 	if err != nil {
-		t.Fatalf("newSearchTool: %v", err)
+		t.Fatalf("searchTool: %v", err)
 	}
 	res, err := tool.Invoke(context.Background(), map[string]any{"tool_input": "q"})
 	if err != nil {

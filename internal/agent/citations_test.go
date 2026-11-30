@@ -43,14 +43,14 @@ func TestCitationLedgerKeepsStableNumbers(t *testing.T) {
 	}
 }
 
-func TestSearchToolSharesRunnerLedger(t *testing.T) {
+func TestSearchToolSharesTheAnswersLedger(t *testing.T) {
 	ledger := newCitationLedger()
 	ledger.Register(makeHits(2))
 	sink := newSink()
 	newHit := index.Hit{Chunk: index.Chunk{ID: "id-3", Source: "doc3.md", Body: "body 3"}}
-	tool, err := newSearchToolWithLedger(testConfig(), &fakeRetriever{hits: []index.Hit{newHit}}, sink, ledger)
+	tool, err := searchTool(testTopK, &fakeRetriever{hits: []index.Hit{newHit}}, ledger, sink.Set, nil)
 	if err != nil {
-		t.Fatalf("newSearchToolWithLedger: %v", err)
+		t.Fatalf("searchTool: %v", err)
 	}
 	res, err := tool.Invoke(context.Background(), map[string]any{"tool_input": "follow up"})
 	if err != nil {
@@ -72,13 +72,9 @@ func TestSearchToolSharesRunnerLedger(t *testing.T) {
 // model to answer, and it must mark the answer as degraded.
 func TestAskRefusesWhenNoEvidence(t *testing.T) {
 	stub := &stubInvoker{msgs: []messages.Message{messages.AI("hallucinated")}}
-	r := &runner{
-		cfg:       testConfig(),
-		retriever: &fakeRetriever{},
-		sink:      newSink(),
-		agent:     stub,
-	}
-	answer, hits, err := r.Ask(context.Background(), nil, "unknown topic")
+	r := stubAnswer(t, &fakeRetriever{}, stub, nil, nil)
+	res, err := r.Run(context.Background(), nil, "unknown topic", StreamHooks{})
+	answer, hits := res.Answer, res.Hits
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
@@ -91,23 +87,19 @@ func TestAskRefusesWhenNoEvidence(t *testing.T) {
 	if stub.got != nil {
 		t.Fatal("agent must not be invoked without evidence")
 	}
-	meta := r.LastMeta()
+	meta := res.Meta
 	if !meta.Degraded || meta.Reason != "no_evidence" {
 		t.Fatalf("meta = %+v, want degraded/no_evidence", meta)
 	}
 }
 
 func TestAskMarksDegradedOnRetrieverError(t *testing.T) {
-	r := &runner{
-		cfg:       testConfig(),
-		retriever: &fakeRetriever{err: errors.New("db down")},
-		sink:      newSink(),
-		agent:     &stubInvoker{},
-	}
-	if _, _, err := r.Ask(context.Background(), nil, "q"); err != nil {
+	r := stubAnswer(t, &fakeRetriever{err: errors.New("db down")}, &stubInvoker{}, nil, nil)
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{})
+	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	meta := r.LastMeta()
+	meta := res.Meta
 	if !meta.Degraded || meta.Reason != "retrieval_failed" {
 		t.Fatalf("meta = %+v, want degraded/retrieval_failed", meta)
 	}
@@ -115,20 +107,16 @@ func TestAskMarksDegradedOnRetrieverError(t *testing.T) {
 
 func TestAskMarksDegradedOnLLMFailure(t *testing.T) {
 	stub := &stubInvoker{err: errors.New("model offline")}
-	r := &runner{
-		cfg:       testConfig(),
-		retriever: &fakeRetriever{hits: makeHits(2)},
-		sink:      newSink(),
-		agent:     stub,
-	}
-	answer, _, err := r.Ask(context.Background(), nil, "q")
+	r := stubAnswer(t, &fakeRetriever{hits: makeHits(2)}, stub, nil, nil)
+	res, err := r.Run(context.Background(), nil, "q", StreamHooks{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
+	answer := res.Answer
 	if !strings.Contains(answer, "LLM unavailable") {
 		t.Fatalf("answer = %q, want the extractive fallback", answer)
 	}
-	meta := r.LastMeta()
+	meta := res.Meta
 	if !meta.Degraded || meta.Reason != "llm_failed" {
 		t.Fatalf("meta = %+v, want degraded/llm_failed", meta)
 	}

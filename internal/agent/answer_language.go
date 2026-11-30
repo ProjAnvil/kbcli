@@ -112,6 +112,22 @@ func questionLanguage(question string, fallback i18n.Lang) i18n.Lang {
 	return fallback
 }
 
+// answerLanguage is the language of one answer. The configured language is
+// the default, and so is active, the language carried in from the answer
+// before, when there is one: it stays in force for a question with no clear
+// language of its own. A clear question language is the answer's, and is
+// returned for the host to carry into its next call. The answer keeps none of
+// this itself (decision A7).
+func answerLanguage(question string, configured, active i18n.Lang) i18n.Lang {
+	if active == "" {
+		active = configured
+	}
+	if detected, ok := detectQuestionLanguage(question); ok {
+		return detected
+	}
+	return active
+}
+
 func answerDirective(lang i18n.Lang) string {
 	if lang == i18n.LangZh {
 		return answerDirectiveZh
