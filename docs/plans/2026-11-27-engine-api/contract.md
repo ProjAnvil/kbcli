@@ -59,7 +59,7 @@ const (
 
 type IngestOptions struct {
 	ChunkSize     int
-	ChunkOverlap  int
+	ChunkOverlap  *int           // nil = 200; engine.Int(0) is a real zero (spec §19 ruling 14)
 	SectionSize   int
 	ChunkStrategy string // "auto" | "fixed"
 	ExcludeHidden bool
@@ -200,10 +200,10 @@ type QueryOptions struct {
 	CandidateK           int
 	BM25TopK             int
 	RetrievalMethod      string
-	HybridVectorWeight   float64
+	HybridVectorWeight   *float64 // nil = 0.5; engine.Float(0) is a real zero (spec §19 ruling 14)
 	RRFK                 int
-	BM25K1               float64
-	BM25B                float64
+	BM25K1               *float64 // nil = 1.5; engine.Float(0) is a real zero
+	BM25B                *float64 // nil = 0.75; engine.Float(0) is a real zero
 	MinScore             float64
 	ContextExpand        int
 	ContextCharBudget    int
@@ -229,6 +229,8 @@ type QueryOptions struct {
 }
 
 func Bool(b bool) *bool
+func Float(f float64) *float64 // for the three float fields whose legal range includes 0
+func Int(i int) *int           // for IngestOptions.ChunkOverlap
 
 type Policy string
 
@@ -318,6 +320,7 @@ type AskRequest struct {
 	Context    string             // optional text the host supplies from its own conversation memory; placed before the evidence
 	ActiveLang Lang               // the answer language carried from the previous turn; "" = none
 	Model      language.ChatModel // required
+	IntentModel language.ChatModel // optional; nil = Model. The intent classifier and the direct answer use it (spec §19 ruling 13)
 	Profile    Profile
 	Options    QueryOptions
 	Policy     Policy
@@ -435,6 +438,7 @@ const (
 	CodeRetrievalFailed    Code = "RETRIEVAL_FAILED"
 	CodeLimitReached       Code = "LIMIT_REACHED"
 	CodeCanceled           Code = "CANCELED"
+	CodeCloseFailed        Code = "CLOSE_FAILED" // Engine.Close, when a loaded model fails to release (spec §19 ruling 15)
 )
 
 var ErrCanceled = errors.New("engine: canceled")

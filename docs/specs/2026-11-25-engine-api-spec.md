@@ -1105,3 +1105,25 @@ section wins.
     and the download progress (`--json` for an upstream system to render);
     `kbcli model download` downloads what the profile needs. Commands that
     need a model that is missing stop with a hint instead of downloading.
+
+Rulings given by the owner on 2026-11-30, while phase 1 was being
+implemented. They bind like the twelve above.
+
+13. **`AskRequest` carries an optional intent model** (§5 `AskRequest`,
+    §10). `AskRequest.IntentModel language.ChatModel` is nil for most
+    hosts, which means "use `Model`". The intent classifier and the direct
+    (smalltalk) answer use it. kbcli's TUI and CLI map `intent_provider`,
+    `intent_model`, `intent_api_key` and `intent_base_url` onto it, so a
+    configuration with a separate intent provider behaves as it does in
+    v0.4.1.
+14. **An explicit zero is not the default** (§5 `QueryOptions`,
+    `IngestOptions`). Four settings have a legal value of 0 and a non-zero
+    default: `hybrid_vector_weight`, `bm25_k1`, `bm25_b` and
+    `chunk_overlap`. Their fields are pointers (`*float64`, `*int`): nil
+    means the default, and a pointer to 0 means 0. `engine.Float` and
+    `engine.Int` build them. Every other field keeps "a zero value means
+    the default".
+15. **`Close` reports a failed release** (§5 `Close`, the error codes).
+    `Engine.Close` returns `*engine.Error{Code: CodeCloseFailed, Cause:
+    err}` when a loaded model fails to release, after it has closed the
+    rest. `CLOSE_FAILED` is the seventeenth code.

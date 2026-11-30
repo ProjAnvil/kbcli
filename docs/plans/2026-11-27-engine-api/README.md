@@ -190,6 +190,9 @@ Recorded in spec §19. The plan is written to them; nothing is open.
 | 10 | The TUI status line reads the stage reports; tests feed reports, including long ones | 2.6 |
 | 11 | langchain-golang v0.14.4 first | 0.1 |
 | 12 | `kbcli status` and `kbcli model download`; commands stop downloading on demand | phase 3b |
+| 13 | Given 2026-11-30: `AskRequest.IntentModel`, optional, nil = `Model`; the intent classifier and the direct answer use it | 1.9, 1.11, 2.2 |
+| 14 | Given 2026-11-30: an explicit zero is not the default; `hybrid_vector_weight`, `bm25_k1`, `bm25_b` and `chunk_overlap` are pointer fields with `engine.Float` and `engine.Int` | 1.7, 1.8, 1.10, 1.11 |
+| 15 | Given 2026-11-30: `Close` returns `CLOSE_FAILED` when a loaded model fails to release | 1.6, 3.6 |
 
 ## Review Focus
 
