@@ -2,8 +2,11 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ProjAnvil/kbcli/engine"
 )
 
 // FieldKind is the value type of a configuration field.
@@ -50,66 +53,182 @@ const (
 	groupSession    = "Session"
 )
 
-var fieldCatalog = []Field{
-	{Key: "profile", Label: "Profile", Group: groupModels, Kind: FieldEnum, Options: []string{ProfileLite, ProfilePro, ProfileCustom}, Help: "lite: zero downloads, hash embedder, no rerank (default). pro: multilingual neural embeddings + hybrid + token-level MaxSim rerank. custom: manual."},
-	{Key: "embedder", Label: "Embedder", Group: groupModels, Kind: FieldEnum, Options: []string{ProviderLocal, ProviderRembed}, IndexAffect: true, Help: "Changing this requires a re-index."},
-	{Key: "embed_model", Label: "Embed model", Group: groupModels, Kind: FieldString, IndexAffect: true, Help: "Neural model reference. Changing this requires a re-index."},
-	{Key: "rerank_enabled", Label: "Rerank", Group: groupModels, Kind: FieldBool, Help: "Porto: enable post-retrieval reranking."},
-	{Key: "rerank_type", Label: "Rerank backend", Group: groupModels, Kind: FieldEnum, Options: []string{RerankLocalMaxSim, RerankAikit, RerankCrossEncoder, RerankLLM}, Help: "local_maxsim: same rembed model, token-level, offline. aikit: bundled English cross-encoder."},
-	{Key: "rerank_top_n", Label: "Rerank top N", Group: groupModels, Kind: FieldInt, Min: 1, Max: 50, Step: 1},
-	{Key: "rerank_model", Label: "Rerank model", Group: groupModels, Kind: FieldString, Help: "Model name: HF leaf name or external HTTP model."},
-	{Key: "rerank_model_path", Label: "Rerank model path", Group: groupModels, Kind: FieldString, Help: "Empty uses ~/.kbcli/model/<rerank_model>."},
-	{Key: "rerank_base_url", Label: "Rerank URL", Group: groupModels, Kind: FieldString, Help: "Cross-encoder /rerank endpoint base URL."},
-	{Key: "rerank_api_key", Label: "Rerank key", Group: groupModels, Kind: FieldString, Secret: true},
+// fieldCatalog is the settings catalog the settings screen renders from, in
+// the order the screen has always shown it. buildFieldCatalog makes it from
+// two sources: the fields only the host knows, and the engine's settings.
+var fieldCatalog = buildFieldCatalog()
 
-	{Key: "chat_provider", Label: "Chat provider", Group: groupLLM, Kind: FieldEnum, Options: []string{ChatProviderOpenAI, ChatProviderAnthropic}, Help: "Chat API protocol. OpenAI-compatible or Anthropic Messages."},
-	{Key: "api_key", Label: "API key", Group: groupLLM, Kind: FieldString, Secret: true, Help: "LLM API key. Never printed in full."},
-	{Key: "base_url", Label: "Base URL", Group: groupLLM, Kind: FieldString, Help: "Chat Completions or Anthropic Messages endpoint."},
-	{Key: "model", Label: "Chat model", Group: groupLLM, Kind: FieldString, Help: "Model name sent to the endpoint."},
+// catalogOrder lists every key of the catalog, in the order the screen shows
+// it. The blank lines are the groups the screen puts together.
+var catalogOrder = []string{
+	"profile", "embedder", "embed_model", "rerank_enabled", "rerank_type", "rerank_top_n", "rerank_model",
+	"rerank_model_path", "rerank_base_url", "rerank_api_key",
 
-	{Key: "agent", Label: "Agent", Group: groupFoundation, Kind: FieldEnum, Options: []string{AgentReact, AgentDeep}},
-	{Key: "index_file", Label: "Index file", Group: groupFoundation, Kind: FieldString, Help: "Vector file name inside a workspace."},
-	{Key: "timeout_seconds", Label: "Timeout (s)", Group: groupFoundation, Kind: FieldInt, Min: 1, Max: 600, Step: 10},
-	{Key: "max_iterations", Label: "Max iterations", Group: groupFoundation, Kind: FieldInt, Min: 1, Max: 50, Step: 1},
+	"chat_provider", "api_key", "base_url", "model",
 
-	{Key: "chunk_size", Label: "Chunk size", Group: groupIngestion, Kind: FieldInt, Min: 100, Max: 8000, Step: 100, IndexAffect: true, Help: "Rune cap for plain-text chunks only (default 4000). Structured formats use section_size. Changing this requires a re-index."},
-	{Key: "chunk_overlap", Label: "Chunk overlap", Group: groupIngestion, Kind: FieldInt, Min: 0, Max: 2000, Step: 20, IndexAffect: true, Help: "Rune overlap between chunks (default 200). Changing this requires a re-index."},
-	{Key: "section_size", Label: "Section size", Group: groupIngestion, Kind: FieldInt, Min: 100, Max: 8000, Step: 100, IndexAffect: true, Help: "Rune cap for one structured section: Markdown heading, CSV row group, HTML heading, PDF page, DOCX section (default 1000). Changing this requires a re-index."},
-	{Key: "chunk_strategy", Label: "Chunk strategy", Group: groupIngestion, Kind: FieldEnum, Options: []string{ChunkStrategyAuto, ChunkStrategyFixed}, IndexAffect: true, Help: "auto picks a structure-aware chunker per file extension; fixed forces the legacy single-size splitter for every format. Changing this requires a re-index."},
+	"agent", "index_file", "timeout_seconds", "max_iterations",
 
-	{Key: "top_k", Label: "Top K", Group: groupRetrieval, Kind: FieldInt, Min: 1, Max: 50, Step: 1, Help: "Final number of evidence passages."},
-	{Key: "candidate_k", Label: "Candidate K", Group: groupRetrieval, Kind: FieldInt, Min: 1, Max: 200, Step: 5, Help: "Broad candidate pool fetched before reranking (default 40). Query-time only; no re-index needed."},
-	{Key: "retrieval_method", Label: "Retrieval", Group: groupRetrieval, Kind: FieldEnum, Options: []string{RetrievalVector, RetrievalBM25, RetrievalHybrid}, Help: "Default: hybrid. Fuses dense vectors with BM25 by weighted RRF. vector and bm25 select a single channel."},
-	{Key: "bm25_top_k", Label: "BM25 candidate K", Group: groupRetrieval, Kind: FieldInt, Min: 1, Max: 200, Step: 5, Help: "Porto: sparse candidate pool amplification before RRF fusion."},
-	{Key: "hybrid_vector_weight", Label: "Vector weight", Group: groupRetrieval, Kind: FieldFloat, Min: 0, Max: 1, Step: 0.05, Help: "Porto: RRF weight for the vector list; BM25 gets 1-w."},
-	{Key: "rrf_k", Label: "RRF k", Group: groupRetrieval, Kind: FieldInt, Min: 1, Max: 200, Step: 5, Help: "Porto: reciprocal rank smoothing constant, default 60."},
-	{Key: "bm25_k1", Label: "BM25 k1", Group: groupRetrieval, Kind: FieldFloat, Min: 0, Max: 10, Step: 0.1, Help: "Porto: term frequency saturation."},
-	{Key: "bm25_b", Label: "BM25 b", Group: groupRetrieval, Kind: FieldFloat, Min: 0, Max: 1, Step: 0.05, Help: "Porto: length normalization."},
-	{Key: "min_score", Label: "Min score", Group: groupRetrieval, Kind: FieldFloat, Min: 0, Max: 1, Step: 0.01, Help: "kbcli extension: drop hits below this score."},
-	{Key: "context_expand", Label: "Adjacent chunks", Group: groupRetrieval, Kind: FieldInt, Min: 0, Max: 10, Step: 1, Help: "kbcli extension: expand each hit with neighbouring chunks."},
-	{Key: "context_char_budget", Label: "Context budget", Group: groupRetrieval, Kind: FieldInt, Min: 1000, Max: 64000, Step: 1000, Help: "Porto: character budget for the assembled prompt."},
-	{Key: "context_max_chunk_chars", Label: "Per-chunk cap", Group: groupRetrieval, Kind: FieldInt, Min: 100, Max: 4000, Step: 100, Help: "Porto: per-citation character cap."},
+	"chunk_size", "chunk_overlap", "section_size", "chunk_strategy",
 
-	{Key: "kb_language", Label: "KB language", Group: groupTransform, Kind: FieldEnum, Options: []string{KBLanguageAuto, KBLanguageEn, KBLanguageZh}, Help: "auto detects the corpus language from indexed chunks."},
-	{Key: "query_translation", Label: "Query translation", Group: groupTransform, Kind: FieldEnum, Options: []string{QueryTranslationAuto, QueryTranslationOn, QueryTranslationOff}, Help: "auto translates only when query and KB language differ."},
-	{Key: "query_transform", Label: "Query transform", Group: groupTransform, Kind: FieldEnum, Options: []string{TransformNone, TransformHyDE, TransformMultiQuery, TransformDecomposition, TransformStepBack}, Help: "Porto: HyDE / multi-query / decomposition / step-back. Needs an LLM."},
-	{Key: "multi_query_count", Label: "Query variants", Group: groupTransform, Kind: FieldInt, Min: 2, Max: 8, Step: 1},
-	{Key: "condense_enabled", Label: "Condense query", Group: groupTransform, Kind: FieldBool, Help: "Porto: resolve pronouns and ellipsis from recent history before retrieval."},
+	"top_k", "candidate_k", "retrieval_method", "bm25_top_k", "hybrid_vector_weight", "rrf_k", "bm25_k1",
+	"bm25_b", "min_score", "context_expand", "context_char_budget", "context_max_chunk_chars",
 
-	{Key: "intent_mode", Label: "Intent mode", Group: groupIntent, Kind: FieldEnum, Options: []string{IntentOff, IntentBinary, IntentAdaptive}, Help: "Porto: off / binary (direct|rag) / adaptive (direct|quick_rag|deep_rag)."},
-	{Key: "intent_provider", Label: "Intent provider", Group: groupIntent, Kind: FieldEnum, Options: []string{IntentProviderInherit, ChatProviderOpenAI, ChatProviderAnthropic}, Help: "inherit uses the global chat provider, endpoint, model and key."},
-	{Key: "intent_api_key", Label: "Intent key", Group: groupIntent, Kind: FieldString, Secret: true, Help: "Empty inherits the global API key."},
-	{Key: "intent_base_url", Label: "Intent URL", Group: groupIntent, Kind: FieldString, Help: "Empty inherits the global base URL, with the provider's default fallback."},
-	{Key: "intent_model", Label: "Intent model", Group: groupIntent, Kind: FieldString, Help: "Empty inherits the global chat model."},
+	"kb_language", "query_translation", "query_transform", "multi_query_count", "condense_enabled",
 
-	{Key: "language", Label: "Language", Group: groupSession, Kind: FieldEnum, Options: []string{LangEn, LangZh}, Help: "TUI and prompt language. Query-time only."},
-	{Key: "session_enabled", Label: "Session memory", Group: groupSession, Kind: FieldBool, Help: "Porto: persist per-workspace turns, summary and facts across TUI runs."},
-	{Key: "facts_enabled", Label: "Fact extraction", Group: groupSession, Kind: FieldBool, Help: "Porto: extract durable decisions, preferences, context and open questions."},
-	{Key: "facts_max_per_category", Label: "Facts cap", Group: groupSession, Kind: FieldInt, Min: 1, Max: 100, Step: 1, Help: "Porto: oldest active fact is evicted past this cap."},
-	{Key: "facts_similarity_threshold", Label: "Fact Jaccard", Group: groupSession, Kind: FieldFloat, Min: 0, Max: 1, Step: 0.05, Help: "Porto: token Jaccard threshold for upsert deduplication."},
-	{Key: "facts_recent_context_turns", Label: "Fact context turns", Group: groupSession, Kind: FieldInt, Min: 1, Max: 20, Step: 1, Help: "Porto: recent turns passed to fact extraction."},
-	{Key: "compact_after_turns", Label: "Compact after", Group: groupSession, Kind: FieldInt, Min: 1, Max: 1000, Step: 5, Help: "Porto: summarize older turns once history exceeds this count."},
-	{Key: "session_memory_top_k", Label: "Memory top K", Group: groupSession, Kind: FieldInt, Min: 0, Max: 50, Step: 1, Help: "Porto: session-isolated memory passages injected each round. 0 disables."},
+	"intent_mode", "intent_provider", "intent_api_key", "intent_base_url", "intent_model",
+
+	"language", "session_enabled", "facts_enabled", "facts_max_per_category", "facts_similarity_threshold", "facts_recent_context_turns", "compact_after_turns",
+	"session_memory_top_k",
+}
+
+// hostFields are the fields only the host knows, whole: the provider and the
+// secret fields, which are never engine settings; the name of the index file
+// and the path of the reranker; and the session memory, which belongs to the
+// host (ruling 9).
+var hostFields = map[string]Field{
+	"rerank_model_path": {Key: "rerank_model_path", Label: "Rerank model path", Group: groupModels, Kind: FieldString, Help: "Empty uses ~/.kbcli/model/<rerank_model>."},
+	"rerank_base_url":   {Key: "rerank_base_url", Label: "Rerank URL", Group: groupModels, Kind: FieldString, Help: "Cross-encoder /rerank endpoint base URL."},
+	"rerank_api_key":    {Key: "rerank_api_key", Label: "Rerank key", Group: groupModels, Kind: FieldString, Secret: true},
+
+	"chat_provider": {Key: "chat_provider", Label: "Chat provider", Group: groupLLM, Kind: FieldEnum, Options: []string{ChatProviderOpenAI, ChatProviderAnthropic}, Help: "Chat API protocol. OpenAI-compatible or Anthropic Messages."},
+	"api_key":       {Key: "api_key", Label: "API key", Group: groupLLM, Kind: FieldString, Secret: true, Help: "LLM API key. Never printed in full."},
+	"base_url":      {Key: "base_url", Label: "Base URL", Group: groupLLM, Kind: FieldString, Help: "Chat Completions or Anthropic Messages endpoint."},
+	"model":         {Key: "model", Label: "Chat model", Group: groupLLM, Kind: FieldString, Help: "Model name sent to the endpoint."},
+
+	"index_file": {Key: "index_file", Label: "Index file", Group: groupFoundation, Kind: FieldString, Help: "Vector file name inside a workspace."},
+
+	"intent_provider": {Key: "intent_provider", Label: "Intent provider", Group: groupIntent, Kind: FieldEnum, Options: []string{IntentProviderInherit, ChatProviderOpenAI, ChatProviderAnthropic}, Help: "inherit uses the global chat provider, endpoint, model and key."},
+	"intent_api_key":  {Key: "intent_api_key", Label: "Intent key", Group: groupIntent, Kind: FieldString, Secret: true, Help: "Empty inherits the global API key."},
+	"intent_base_url": {Key: "intent_base_url", Label: "Intent URL", Group: groupIntent, Kind: FieldString, Help: "Empty inherits the global base URL, with the provider's default fallback."},
+	"intent_model":    {Key: "intent_model", Label: "Intent model", Group: groupIntent, Kind: FieldString, Help: "Empty inherits the global chat model."},
+
+	"session_enabled":            {Key: "session_enabled", Label: "Session memory", Group: groupSession, Kind: FieldBool, Help: "Porto: persist per-workspace turns, summary and facts across TUI runs."},
+	"facts_enabled":              {Key: "facts_enabled", Label: "Fact extraction", Group: groupSession, Kind: FieldBool, Help: "Porto: extract durable decisions, preferences, context and open questions."},
+	"facts_max_per_category":     {Key: "facts_max_per_category", Label: "Facts cap", Group: groupSession, Kind: FieldInt, Min: 1, Max: 100, Step: 1, Help: "Porto: oldest active fact is evicted past this cap."},
+	"facts_similarity_threshold": {Key: "facts_similarity_threshold", Label: "Fact Jaccard", Group: groupSession, Kind: FieldFloat, Min: 0, Max: 1, Step: 0.05, Help: "Porto: token Jaccard threshold for upsert deduplication."},
+	"facts_recent_context_turns": {Key: "facts_recent_context_turns", Label: "Fact context turns", Group: groupSession, Kind: FieldInt, Min: 1, Max: 20, Step: 1, Help: "Porto: recent turns passed to fact extraction."},
+	"compact_after_turns":        {Key: "compact_after_turns", Label: "Compact after", Group: groupSession, Kind: FieldInt, Min: 1, Max: 1000, Step: 5, Help: "Porto: summarize older turns once history exceeds this count."},
+	"session_memory_top_k":       {Key: "session_memory_top_k", Label: "Memory top K", Group: groupSession, Kind: FieldInt, Min: 0, Max: 50, Step: 1, Help: "Porto: session-isolated memory passages injected each round. 0 disables."},
+}
+
+// fieldText is what the host adds to an engine-backed field.
+type fieldText struct {
+	label, group, help string
+}
+
+// engineFields are the engine-backed fields, by key, with their text. What a
+// field is (its kind, range, step, options and index flag) is the engine's,
+// from engine.SettingCatalog. The engine's groups are stable keys, so the
+// group the screen shows is the host's: language sits with the session, where
+// the screen has always had it.
+var engineFields = map[string]fieldText{
+	"profile":        {label: "Profile", group: groupModels, help: "lite: zero downloads, hash embedder, no rerank (default). pro: multilingual neural embeddings + hybrid + token-level MaxSim rerank. custom: manual."},
+	"embedder":       {label: "Embedder", group: groupModels, help: "Changing this requires a re-index."},
+	"embed_model":    {label: "Embed model", group: groupModels, help: "Neural model reference. Changing this requires a re-index."},
+	"rerank_enabled": {label: "Rerank", group: groupModels, help: "Porto: enable post-retrieval reranking."},
+	"rerank_type":    {label: "Rerank backend", group: groupModels, help: "local_maxsim: same rembed model, token-level, offline. aikit: bundled English cross-encoder."},
+	"rerank_top_n":   {label: "Rerank top N", group: groupModels},
+	"rerank_model":   {label: "Rerank model", group: groupModels, help: "Model name: HF leaf name or external HTTP model."},
+
+	"agent":           {label: "Agent", group: groupFoundation},
+	"timeout_seconds": {label: "Timeout (s)", group: groupFoundation},
+	"max_iterations":  {label: "Max iterations", group: groupFoundation},
+
+	"chunk_size":     {label: "Chunk size", group: groupIngestion, help: "Rune cap for plain-text chunks only (default 4000). Structured formats use section_size. Changing this requires a re-index."},
+	"chunk_overlap":  {label: "Chunk overlap", group: groupIngestion, help: "Rune overlap between chunks (default 200). Changing this requires a re-index."},
+	"section_size":   {label: "Section size", group: groupIngestion, help: "Rune cap for one structured section: Markdown heading, CSV row group, HTML heading, PDF page, DOCX section (default 1000). Changing this requires a re-index."},
+	"chunk_strategy": {label: "Chunk strategy", group: groupIngestion, help: "auto picks a structure-aware chunker per file extension; fixed forces the legacy single-size splitter for every format. Changing this requires a re-index."},
+
+	"top_k":                   {label: "Top K", group: groupRetrieval, help: "Final number of evidence passages."},
+	"candidate_k":             {label: "Candidate K", group: groupRetrieval, help: "Broad candidate pool fetched before reranking (default 40). Query-time only; no re-index needed."},
+	"retrieval_method":        {label: "Retrieval", group: groupRetrieval, help: "Default: hybrid. Fuses dense vectors with BM25 by weighted RRF. vector and bm25 select a single channel."},
+	"bm25_top_k":              {label: "BM25 candidate K", group: groupRetrieval, help: "Porto: sparse candidate pool amplification before RRF fusion."},
+	"hybrid_vector_weight":    {label: "Vector weight", group: groupRetrieval, help: "Porto: RRF weight for the vector list; BM25 gets 1-w."},
+	"rrf_k":                   {label: "RRF k", group: groupRetrieval, help: "Porto: reciprocal rank smoothing constant, default 60."},
+	"bm25_k1":                 {label: "BM25 k1", group: groupRetrieval, help: "Porto: term frequency saturation."},
+	"bm25_b":                  {label: "BM25 b", group: groupRetrieval, help: "Porto: length normalization."},
+	"min_score":               {label: "Min score", group: groupRetrieval, help: "kbcli extension: drop hits below this score."},
+	"context_expand":          {label: "Adjacent chunks", group: groupRetrieval, help: "kbcli extension: expand each hit with neighbouring chunks."},
+	"context_char_budget":     {label: "Context budget", group: groupRetrieval, help: "Porto: character budget for the assembled prompt."},
+	"context_max_chunk_chars": {label: "Per-chunk cap", group: groupRetrieval, help: "Porto: per-citation character cap."},
+
+	"kb_language":       {label: "KB language", group: groupTransform, help: "auto detects the corpus language from indexed chunks."},
+	"query_translation": {label: "Query translation", group: groupTransform, help: "auto translates only when query and KB language differ."},
+	"query_transform":   {label: "Query transform", group: groupTransform, help: "Porto: HyDE / multi-query / decomposition / step-back. Needs an LLM."},
+	"multi_query_count": {label: "Query variants", group: groupTransform},
+	"condense_enabled":  {label: "Condense query", group: groupTransform, help: "Porto: resolve pronouns and ellipsis from recent history before retrieval."},
+
+	"intent_mode": {label: "Intent mode", group: groupIntent, help: "Porto: off / binary (direct|rag) / adaptive (direct|quick_rag|deep_rag)."},
+
+	"language": {label: "Language", group: groupSession, help: "TUI and prompt language. Query-time only."},
+}
+
+// buildFieldCatalog makes the catalog: each key of catalogOrder as the host
+// defines it or, when the engine backs the field, as the engine's catalog
+// says of it.
+//
+// For intent_mode alone the options are the engine's without deep_rag, which
+// config.Validate refuses for the TUI.
+//
+// The tables are code, so a key that the order lists and neither source
+// defines, or that a source defines and the order does not list, is a mistake
+// to catch the moment the package loads, not a field the screen loses.
+func buildFieldCatalog() []Field {
+	if len(hostFields)+len(engineFields) != len(catalogOrder) {
+		panic(fmt.Errorf("config: the catalog order lists %d keys, and the two sources define %d and %d",
+			len(catalogOrder), len(hostFields), len(engineFields)))
+	}
+	specs := make(map[string]engine.SettingSpec, len(engineFields))
+	for _, spec := range engine.SettingCatalog() {
+		specs[spec.Key] = spec
+	}
+	out := make([]Field, 0, len(catalogOrder))
+	for _, key := range catalogOrder {
+		if host, ok := hostFields[key]; ok {
+			out = append(out, host)
+			continue
+		}
+		spec, backed := specs[key]
+		text, described := engineFields[key]
+		if !backed || !described {
+			panic(fmt.Errorf("config: %q is neither a host-only field nor an engine-backed one (the engine lists it: %t, the catalog describes it: %t)",
+				key, backed, described))
+		}
+		options := slices.Clone(spec.Options)
+		if key == "intent_mode" {
+			options = slices.DeleteFunc(options, func(option string) bool { return option == string(engine.IntentDeepRAG) })
+		}
+		out = append(out, Field{
+			Key:         key,
+			Label:       text.label,
+			Group:       text.group,
+			Kind:        fieldKind(spec.Kind),
+			Min:         spec.Min,
+			Max:         spec.Max,
+			Step:        spec.Step,
+			Options:     options,
+			IndexAffect: spec.IndexAffecting,
+			Help:        text.help,
+		})
+	}
+	return out
+}
+
+// fieldKind is the FieldKind of an engine.SettingKind.
+func fieldKind(kind engine.SettingKind) FieldKind {
+	switch kind {
+	case engine.SettingInt:
+		return FieldInt
+	case engine.SettingFloat:
+		return FieldFloat
+	case engine.SettingBool:
+		return FieldBool
+	case engine.SettingEnum:
+		return FieldEnum
+	case engine.SettingString:
+		return FieldString
+	}
+	panic(fmt.Errorf("config: the engine setting kind %q has no FieldKind", kind))
 }
 
 // Fields returns the ordered field catalog. Callers must not mutate it.

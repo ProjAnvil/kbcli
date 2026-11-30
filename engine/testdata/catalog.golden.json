@@ -1,0 +1,431 @@
+[
+  {
+    "Key": "profile",
+    "Group": "models",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "lite",
+      "pro",
+      "custom"
+    ],
+    "IndexAffecting": false,
+    "Default": "lite"
+  },
+  {
+    "Key": "embedder",
+    "Group": "models",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "local",
+      "rembed"
+    ],
+    "IndexAffecting": true,
+    "Default": "local"
+  },
+  {
+    "Key": "embed_model",
+    "Group": "models",
+    "Kind": "string",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": null,
+    "IndexAffecting": true,
+    "Default": ""
+  },
+  {
+    "Key": "rerank_enabled",
+    "Group": "models",
+    "Kind": "bool",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "off"
+  },
+  {
+    "Key": "rerank_type",
+    "Group": "models",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "local_maxsim",
+      "aikit",
+      "cross_encoder",
+      "llm"
+    ],
+    "IndexAffecting": false,
+    "Default": "aikit"
+  },
+  {
+    "Key": "rerank_top_n",
+    "Group": "models",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 50,
+    "Step": 1,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "5"
+  },
+  {
+    "Key": "rerank_model",
+    "Group": "models",
+    "Kind": "string",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "ms-marco-MiniLM-L-6-v2"
+  },
+  {
+    "Key": "rerank_model_dir",
+    "Group": "models",
+    "Kind": "string",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": ""
+  },
+  {
+    "Key": "agent",
+    "Group": "foundation",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "react",
+      "deep"
+    ],
+    "IndexAffecting": false,
+    "Default": "react"
+  },
+  {
+    "Key": "timeout_seconds",
+    "Group": "foundation",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 600,
+    "Step": 10,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "120"
+  },
+  {
+    "Key": "max_iterations",
+    "Group": "foundation",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 50,
+    "Step": 1,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "50"
+  },
+  {
+    "Key": "language",
+    "Group": "foundation",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "en",
+      "zh"
+    ],
+    "IndexAffecting": false,
+    "Default": "en"
+  },
+  {
+    "Key": "chunk_size",
+    "Group": "ingest",
+    "Kind": "int",
+    "Min": 100,
+    "Max": 8000,
+    "Step": 100,
+    "Options": null,
+    "IndexAffecting": true,
+    "Default": "4000"
+  },
+  {
+    "Key": "chunk_overlap",
+    "Group": "ingest",
+    "Kind": "int",
+    "Min": 0,
+    "Max": 2000,
+    "Step": 20,
+    "Options": null,
+    "IndexAffecting": true,
+    "Default": "200"
+  },
+  {
+    "Key": "section_size",
+    "Group": "ingest",
+    "Kind": "int",
+    "Min": 100,
+    "Max": 8000,
+    "Step": 100,
+    "Options": null,
+    "IndexAffecting": true,
+    "Default": "1000"
+  },
+  {
+    "Key": "chunk_strategy",
+    "Group": "ingest",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "auto",
+      "fixed"
+    ],
+    "IndexAffecting": true,
+    "Default": "auto"
+  },
+  {
+    "Key": "exclude_hidden",
+    "Group": "ingest",
+    "Kind": "bool",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": null,
+    "IndexAffecting": true,
+    "Default": "off"
+  },
+  {
+    "Key": "top_k",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 50,
+    "Step": 1,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "6"
+  },
+  {
+    "Key": "candidate_k",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 200,
+    "Step": 5,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "40"
+  },
+  {
+    "Key": "retrieval_method",
+    "Group": "retrieval",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "vector",
+      "bm25",
+      "hybrid"
+    ],
+    "IndexAffecting": false,
+    "Default": "hybrid"
+  },
+  {
+    "Key": "bm25_top_k",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 200,
+    "Step": 5,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "20"
+  },
+  {
+    "Key": "hybrid_vector_weight",
+    "Group": "retrieval",
+    "Kind": "float",
+    "Min": 0,
+    "Max": 1,
+    "Step": 0.05,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "0.5"
+  },
+  {
+    "Key": "rrf_k",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 1,
+    "Max": 200,
+    "Step": 5,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "60"
+  },
+  {
+    "Key": "bm25_k1",
+    "Group": "retrieval",
+    "Kind": "float",
+    "Min": 0,
+    "Max": 10,
+    "Step": 0.1,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "1.5"
+  },
+  {
+    "Key": "bm25_b",
+    "Group": "retrieval",
+    "Kind": "float",
+    "Min": 0,
+    "Max": 1,
+    "Step": 0.05,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "0.75"
+  },
+  {
+    "Key": "min_score",
+    "Group": "retrieval",
+    "Kind": "float",
+    "Min": 0,
+    "Max": 1,
+    "Step": 0.01,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "0"
+  },
+  {
+    "Key": "context_expand",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 0,
+    "Max": 10,
+    "Step": 1,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "0"
+  },
+  {
+    "Key": "context_char_budget",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 1000,
+    "Max": 64000,
+    "Step": 1000,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "16000"
+  },
+  {
+    "Key": "context_max_chunk_chars",
+    "Group": "retrieval",
+    "Kind": "int",
+    "Min": 100,
+    "Max": 4000,
+    "Step": 100,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "1600"
+  },
+  {
+    "Key": "kb_language",
+    "Group": "transform",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "auto",
+      "en",
+      "zh"
+    ],
+    "IndexAffecting": false,
+    "Default": "auto"
+  },
+  {
+    "Key": "query_translation",
+    "Group": "transform",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "auto",
+      "on",
+      "off"
+    ],
+    "IndexAffecting": false,
+    "Default": "auto"
+  },
+  {
+    "Key": "query_transform",
+    "Group": "transform",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "none",
+      "hyde",
+      "multi_query",
+      "decomposition",
+      "step_back"
+    ],
+    "IndexAffecting": false,
+    "Default": "none"
+  },
+  {
+    "Key": "multi_query_count",
+    "Group": "transform",
+    "Kind": "int",
+    "Min": 2,
+    "Max": 8,
+    "Step": 1,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "4"
+  },
+  {
+    "Key": "condense_enabled",
+    "Group": "transform",
+    "Kind": "bool",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": null,
+    "IndexAffecting": false,
+    "Default": "on"
+  },
+  {
+    "Key": "intent_mode",
+    "Group": "intent",
+    "Kind": "enum",
+    "Min": 0,
+    "Max": 0,
+    "Step": 0,
+    "Options": [
+      "off",
+      "binary",
+      "adaptive",
+      "deep_rag"
+    ],
+    "IndexAffecting": false,
+    "Default": "adaptive"
+  }
+]

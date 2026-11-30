@@ -130,6 +130,18 @@ const (
 	ForcedCustomEnglishReranker ForcedReason = "custom_english_reranker"
 )
 
+// forcedReasons is every ForcedReason, in the order the constants declare them.
+var forcedReasons = []ForcedReason{
+	ForcedLiteEmbedder, ForcedLiteRerankOff, ForcedLiteTranslation,
+	ForcedProEmbedder, ForcedProRerankType, ForcedProRerankOn, ForcedProTranslation,
+	ForcedProRetrievalMethod, ForcedProCandidateK, ForcedProBM25TopK,
+	ForcedCustomEnglishReranker,
+}
+
+// ForcedReasons returns every ForcedReason, in declared order and in a new
+// slice.
+func ForcedReasons() []ForcedReason { return clone(forcedReasons) }
+
 // PolicyNote records one setting a profile forced: the field, what the host
 // asked for, what the profile made of it, and why. Field is the setting's key
 // and Old and New are its values as the settings catalog writes them.

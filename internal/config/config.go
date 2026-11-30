@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
+	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/internal/index"
 	"github.com/ProjAnvil/kbcli/internal/ingest"
 	"github.com/ProjAnvil/kbcli/internal/intent"
@@ -299,75 +299,92 @@ func canonicalProfile(name string) string {
 	}
 }
 
+// policyReasons is what the TUI shows for a forced change: the sentence of
+// each ForcedReason the engine reports, keyed by the reason. A host branches
+// on the reason; these words are for a person.
+var policyReasons = map[engine.ForcedReason]string{
+	engine.ForcedLiteEmbedder:          "lite profile uses the dependency-free hash embedder and downloads nothing",
+	engine.ForcedLiteRerankOff:         "lite profile has no model, so neural reranking is unavailable",
+	engine.ForcedLiteTranslation:       "lite profile uses query translation for lexical cross-language recall",
+	engine.ForcedProEmbedder:           "pro profile needs in-process multilingual embeddings",
+	engine.ForcedProRerankType:         "pro profile reranks with the same tokenizer-level model",
+	engine.ForcedProRerankOn:           "pro profile keeps local token-level reranking",
+	engine.ForcedProTranslation:        "pro profile translates queries for the lexical lane",
+	engine.ForcedProRetrievalMethod:    "pro profile needs dense recall plus literal BM25",
+	engine.ForcedProCandidateK:         "token-level reranking needs a wider candidate pool",
+	engine.ForcedProBM25TopK:           "pro profile needs a wider lexical pool",
+	engine.ForcedCustomEnglishReranker: "custom profile keeps this combination; the bundled reranker is English-only",
+}
+
 // ApplyProfile enforces the selected retrieval profile. It records every
-// forced change so the TUI can show why a switch was disabled. It is idempotent.
+// forced change so the TUI can show why a switch was disabled. It is
+// idempotent: a second call forces nothing more.
+//
+// The rules are the engine's (engine.ApplyProfileOptions). This package adds
+// the sentence the TUI shows for each forced change, and writes the forced
+// values back.
 func (c *Config) ApplyProfile() []PolicyNote {
 	c.PolicyNotes = nil
 	c.Profile = canonicalProfile(c.Profile)
-	switch c.Profile {
-	case ProfileLite:
-		c.force("embedder", c.Embedder, ProviderLocal,
-			"lite profile uses the dependency-free hash embedder and downloads nothing")
-		c.Embedder = ProviderLocal
-		c.force("rerank_enabled", boolValue(c.RerankEnabled), "off",
-			"lite profile has no model, so neural reranking is unavailable")
-		c.RerankEnabled = false
-		c.force("query_translation", c.QueryTranslation, QueryTranslationAuto,
-			"lite profile uses query translation for lexical cross-language recall")
-		c.QueryTranslation = QueryTranslationAuto
-	case ProfilePro:
-		c.force("embedder", c.Embedder, ProviderRembed,
-			"pro profile needs in-process multilingual embeddings")
-		c.Embedder = ProviderRembed
-		c.force("rerank_type", c.RerankType, RerankLocalMaxSim,
-			"pro profile reranks with the same tokenizer-level model")
-		c.RerankType = RerankLocalMaxSim
-		c.force("rerank_enabled", boolValue(c.RerankEnabled), "on",
-			"pro profile keeps local token-level reranking")
-		c.RerankEnabled = true
-		c.force("query_translation", c.QueryTranslation, QueryTranslationAuto,
-			"pro profile translates queries for the lexical lane")
-		c.QueryTranslation = QueryTranslationAuto
-		c.force("retrieval_method", c.RetrievalMethod, RetrievalHybrid,
-			"pro profile needs dense recall plus literal BM25")
-		c.RetrievalMethod = RetrievalHybrid
-		if c.CandidateK < 50 {
-			c.force("candidate_k", strconv.Itoa(c.CandidateK), "50",
-				"token-level reranking needs a wider candidate pool")
-			c.CandidateK = 50
+	index, query, notes := engine.ApplyProfileOptions(c.profileIndexOptions(), c.profileQueryOptions())
+	for _, note := range notes {
+		c.PolicyNotes = append(c.PolicyNotes, PolicyNote{
+			Field:  note.Field,
+			Old:    note.Old,
+			New:    note.New,
+			Reason: policyReasons[note.Reason],
+		})
+		// A note whose Old and New agree reports no change, only what a
+		// combination costs: the custom profile's flag. Nothing is written back.
+		if note.Old == note.New {
+			continue
 		}
-		if c.BM25TopK < 50 {
-			c.force("bm25_top_k", strconv.Itoa(c.BM25TopK), "50",
-				"pro profile needs a wider lexical pool")
-			c.BM25TopK = 50
-		}
-	case ProfileCustom:
-		if c.Embedder == ProviderLocal && c.RerankEnabled && c.RerankType == RerankAikit {
-			c.PolicyNotes = append(c.PolicyNotes, PolicyNote{
-				Field:  "rerank_type",
-				Old:    c.RerankType,
-				New:    c.RerankType,
-				Reason: "custom profile keeps this combination; the bundled reranker is English-only",
-			})
-		}
+		c.writeForced(note.Field, index, query)
 	}
 	return c.PolicyNotes
 }
 
-func (c *Config) force(field, old, next, reason string) {
-	if old == next {
-		return
+// profileIndexOptions and profileQueryOptions are the config in the engine's
+// form, as far as the profile's rules read it: the profile and the embedder,
+// and the six query-time settings a profile can force. They are all that goes
+// to the engine, so they are all that can be written back: no other setting of
+// the config moves when a profile is applied.
+func (c *Config) profileIndexOptions() engine.IndexOptions {
+	return engine.IndexOptions{
+		Profile:  engine.Profile(c.Profile),
+		Embedder: c.Embedder,
 	}
-	c.PolicyNotes = append(c.PolicyNotes, PolicyNote{
-		Field: field, Old: old, New: next, Reason: reason,
-	})
 }
 
-func boolValue(v bool) string {
-	if v {
-		return "on"
+func (c *Config) profileQueryOptions() engine.QueryOptions {
+	return engine.QueryOptions{
+		RerankEnabled:    c.RerankEnabled,
+		RerankType:       c.RerankType,
+		QueryTranslation: c.QueryTranslation,
+		RetrievalMethod:  c.RetrievalMethod,
+		CandidateK:       c.CandidateK,
+		BM25TopK:         c.BM25TopK,
 	}
-	return "off"
+}
+
+// writeForced stores the value the profile made of field.
+func (c *Config) writeForced(field string, index engine.IndexOptions, query engine.QueryOptions) {
+	switch field {
+	case "embedder":
+		c.Embedder = index.Embedder
+	case "rerank_enabled":
+		c.RerankEnabled = query.RerankEnabled
+	case "query_translation":
+		c.QueryTranslation = query.QueryTranslation
+	case "rerank_type":
+		c.RerankType = query.RerankType
+	case "retrieval_method":
+		c.RetrievalMethod = query.RetrievalMethod
+	case "candidate_k":
+		c.CandidateK = query.CandidateK
+	case "bm25_top_k":
+		c.BM25TopK = query.BM25TopK
+	}
 }
 
 // signatureInput maps the index-affecting settings onto index.SignatureInput.
