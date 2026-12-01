@@ -363,6 +363,17 @@ const (
 	StatusRefused    Status = "refused"
 )
 
+type AnswerMeta struct {
+	Intent, IntentReason, IntentEngine string
+	Condensed                          bool
+	Original, Rewritten, Method, SearchQuery string
+	QueryLang, KBLang                        string
+	Translated                               bool
+	TranslateFrom, TranslateTo               string
+	Degraded                                 bool
+	Reason                                   string
+}
+
 type Outcome struct {
 	Status     Status
 	Answer     string
@@ -371,6 +382,7 @@ type Outcome struct {
 	KBs        []IndexInfo // in request order
 	Warnings   []Warning
 	ActiveLang Lang // the language this answer used; carry it into the next request
+	Meta       AnswerMeta // the answer's diagnostics; the zero value when no answer ran
 }
 
 func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome, error)
@@ -381,6 +393,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 - `Model` nil: `MODEL_REQUIRED`.
 - A blank `Question`: `INVALID_ARGUMENT`.
 - `Outcome.Status` is `failed` only as an error: the call returns `*engine.Error` and no `Outcome`. `Outcome.Answer` is never empty for the four returned statuses.
+- `Outcome.Meta` is a copy of the agent's answer diagnostics: the intent, condense and translation detail and the reason for a fallback. It is the zero value when no answer ran (a `Search` has no answer at all). Facts, session title and summary counts are host-owned and are not in `AnswerMeta`.
 - With several knowledge bases, evidence and file paths are written `<KB.ID>/<Source>`, and `ls`, `glob`, `grep` and `read_file` resolve that form. A relative path without a knowledge-base name is an error that asks for the prefix. With one knowledge base the tools take bare relative paths, as today.
 - `FSDeny` names path fragments (slash-separated, relative to `KB.Root`) the file tools must not read. A call that touches one reports `ToolDenied` and returns an error result to the model. Empty keeps today's fixed skip lists.
 

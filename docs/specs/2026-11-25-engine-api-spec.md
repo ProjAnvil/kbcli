@@ -433,6 +433,17 @@ type Outcome struct {
     Index    IndexInfo    // the index revision this answer was produced from
     Warnings []Warning
     Memory   *MemoryState // only when the host passed one
+    Meta     AnswerMeta   // the answer's diagnostics, copied from the agent; zero in Search
+}
+type AnswerMeta struct {
+    Intent, IntentReason, IntentEngine string
+    Condensed                          bool
+    Original, Rewritten, Method, SearchQuery string
+    QueryLang, KBLang                        string
+    Translated                               bool
+    TranslateFrom, TranslateTo               string
+    Degraded                                 bool
+    Reason                                   string
 }
 type StageReport struct {
     Name       StageName
@@ -442,6 +453,13 @@ type StageReport struct {
     Err        *Error
 }
 ```
+
+`Outcome.Meta` carries the diagnostics the answer object already made: the
+intent decision, the condense and translation detail, and the reason for a
+fallback. It passes them through unchanged so the host's TUI status line and
+`kbcli ask --json` keep the fields they have always shown; a search has no
+answer and reports none. The host's own counts (facts, session title, summary)
+are not in this contract and stay with the host.
 
 | Status | Meaning | Reachable under Strict |
 |---|---|---|
