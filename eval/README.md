@@ -107,6 +107,28 @@ uv run eval matrix --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --lang e
 
 不要为每个档位建独立 env 文件。档位差异由引擎定义，复制 env 会造成漂移。CLI 显式参数优先于 `.env`。
 
+## Batch runner
+
+评测不再每条查询启动一个 kbcli 进程。改用 `kbcli-batch`：一次 `engine.Open()`，进程常驻，循环查询。
+
+```bash
+cd .. && go build -o /tmp/kbcli-batch ./cmd/kbcli-batch
+cd eval
+uv run eval run --dataset datasets/miracl-zh --kbcli /tmp/kbcli-eval-bin \
+  --batch-bin /tmp/kbcli-batch --profile custom
+```
+
+`--batch-bin` 默认取 `--kbcli` 同目录下的 `kbcli-batch`。
+
+`kbcli-batch` 读 stdin 的 JSONL 查询，写 stdout 的 JSONL 结果。不是 kbcli 子命令，不改 engine spec。实现在 `internal/app/batch.go` 与 `cmd/kbcli-batch/main.go`。
+
+实测 MIRACL zh 393 查询从 2.3 小时降到不足 1 秒。首条查询含索引加载约 247ms，后续约 3ms/条。
+
+延迟报告分两类：
+
+- `latency_ms` 来自引擎内部计时，不含进程启动。
+- CLI subprocess cold path 约 20s/次，不作为引擎性能。
+
 ## 索引缓存
 
 索引缓存在 `.cache/<dataset>/`，含固定路径的 `documents/`、`index.kbvec`、`fingerprint.json`。

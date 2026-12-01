@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -41,8 +42,12 @@ class RunResult:
     workdir: Path
 
 
-def run_command(cmd: list[str], env: dict[str, str]) -> str:
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def run_command(cmd: list[str], env: dict[str, str], stdin: str | None = None) -> str:
+    proc = subprocess.run(cmd, env=env, input=stdin, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(
             f"command failed ({proc.returncode}): {' '.join(cmd)}\n{proc.stderr.strip()}"
@@ -51,15 +56,8 @@ def run_command(cmd: list[str], env: dict[str, str]) -> str:
 
 
 def parse_hits(raw: str) -> list[dict]:
-    payload = json.loads(raw)
-    if isinstance(payload, list):
-        return payload
-    if isinstance(payload, dict):
-        for key in ("result", "hits", "results"):
-            value = payload.get(key)
-            if isinstance(value, list):
-                return value
-    raise ValueError("unexpected search --json shape")
+    """Parse the batch runner's JSONL output."""
+    return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
 
 def rank_docids(hits: list[dict], mapping: dict[str, str], source_is_docid: bool) -> list[str]:
@@ -91,9 +89,11 @@ def execute(dataset: Dataset, settings: Settings) -> RunResult:
 
     version = run_command([settings.kbcli, "version"], child_env).strip()
 
+    corpus_dir = work / "corpus"
     if settings.reuse_index:
         index = Path(settings.reuse_index).resolve()
         cache_dir = index.parent
+        corpus_dir.mkdir(parents=True, exist_ok=True)
         manifest = cache_dir / "manifest.json"
         if manifest.is_file():
             mapping = json.loads(manifest.read_text(encoding="utf-8"))
@@ -118,45 +118,27 @@ def execute(dataset: Dataset, settings: Settings) -> RunResult:
                 child_env,
             )
             cache_mod.write_fingerprint(cache_dir, expected)
+    queries = [q for q in dataset.queries if q.id in dataset.qrels]
+    payload = "".join(
+        json.dumps({"id": q.id, "text": q.text, "answer": settings.answers},
+                   ensure_ascii=False) + "\n"
+        for q in queries
+    )
+    batch_env = settings.child_env(config_file, index)
+    batch_env["KBCLI_TOP_K"] = str(settings.top_k)
+    raw = run_command(
+        [settings.batch_bin, str(corpus_dir)],
+        env=batch_env,
+        stdin=payload,
+    )
+    by_id = {r.get("id", ""): r for r in parse_hits(raw)}
     results: list[QueryResult] = []
-    for query in dataset.queries:
-        if query.id not in dataset.qrels:
-            continue
-        start = time.perf_counter()
-        search_env = dict(child_env)
-        raw = run_command(
-            [
-                settings.kbcli,
-                "search",
-                "--json",
-                "--index",
-                str(index),
-                "--top-k",
-                str(settings.top_k),
-                query.text,
-            ],
-            search_env,
-        )
-        latency = (time.perf_counter() - start) * 1000
-        hits = parse_hits(raw)
+    for query in queries:
+        row = by_id.get(query.id, {})
+        hits = row.get("hits", [])
         ranked = rank_docids(hits, mapping, settings.source_is_docid)
-
-        answer = ""
-        intent = ""
-        degraded = False
-        translated = False
-        if settings.answers:
-            payload = json.loads(
-                run_command(
-                    [settings.kbcli, "ask", "--json", "--index", str(index), query.text],
-                    child_env,
-                )
-            )
-            answer = str(payload.get("answer", ""))
-            intent = str(payload.get("intent", ""))
-            degraded = bool(payload.get("degraded", False))
-            translated = bool(payload.get("translation_applied", False))
-
+        if row.get("error"):
+            log(f"warning: {query.id}: {row['error']}")
         results.append(
             QueryResult(
                 id=query.id,
@@ -164,11 +146,11 @@ def execute(dataset: Dataset, settings: Settings) -> RunResult:
                 lang=query.lang,
                 type=query.type,
                 ranked=ranked,
-                answer=answer,
-                intent=intent,
-                degraded=degraded,
-                translation_applied=translated,
-                latency_ms=latency,
+                answer=str(row.get("answer", "")),
+                intent=str(row.get("intent", "")),
+                degraded=bool(row.get("degraded", False)),
+                translation_applied=bool(row.get("translated", False)),
+                latency_ms=float(row.get("latency_ms", 0.0)),
                 retrieval_context=[str(h.get("body", "")) for h in hits[: settings.top_k]],
                 raw_hits=hits[: settings.top_k],
             )

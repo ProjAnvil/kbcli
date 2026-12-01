@@ -14,6 +14,7 @@ class Settings:
     """Runtime settings for one evaluation run."""
 
     kbcli: str
+    batch_bin: str
     dataset: Path
     out: Path
     top_k: int

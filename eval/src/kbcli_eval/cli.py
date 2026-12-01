@@ -101,6 +101,9 @@ def run_profile(args: argparse.Namespace, profile: str | None, out: Path | None)
     )
     settings = Settings(
         kbcli=args.kbcli,
+        batch_bin=getattr(args, "batch_bin", None) or str(
+            Path(args.kbcli).parent / "kbcli-batch"
+        ),
         dataset=Path(args.dataset).resolve(),
         out=out or (Path(args.out).resolve() if getattr(args, "out", None)
                     else root / "results" / f"{selected}.json"),
@@ -255,6 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run retrieval evaluation")
     run.add_argument("--dataset", required=True)
     run.add_argument("--kbcli", default="kbcli")
+    run.add_argument("--batch-bin", default=None, help="kbcli-batch binary path")
     run.add_argument("--out")
     run.add_argument("--profile", default=None, choices=PROFILES)
     run.add_argument("--embedder", default=None)
@@ -276,6 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
     matrix = sub.add_parser("matrix", help="run all three profiles in sequence")
     matrix.add_argument("--dataset", required=True)
     matrix.add_argument("--kbcli", default="kbcli")
+    matrix.add_argument("--batch-bin", default=None, help="kbcli-batch binary path")
     matrix.add_argument("--out-dir")
     matrix.add_argument("--top-k", type=int, default=10)
     matrix.add_argument("--answers", action="store_true")
