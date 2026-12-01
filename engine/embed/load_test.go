@@ -1,6 +1,7 @@
 package embed
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -161,24 +162,24 @@ func TestLoadNeverMutatesEnvironment(t *testing.T) {
 		wantErr error
 	}{
 		{"local provider", nil, func(t *testing.T) error {
-			_, err := Load(ProviderLocal, "", LoadOptions{})
+			_, err := Load(context.Background(), ProviderLocal, "", LoadOptions{}, nil)
 			return err
 		}, nil},
 		{"explicit CacheDir", nil, func(t *testing.T) error {
-			_, err := Load(ProviderRembed, "", LoadOptions{CacheDir: cacheDir})
+			_, err := Load(context.Background(), ProviderRembed, "", LoadOptions{CacheDir: cacheDir}, nil)
 			return err
 		}, ErrModelMissing},
 		{"REMBED_CACHE set", func(t *testing.T) {
 			t.Setenv("REMBED_CACHE", t.TempDir())
 		}, func(t *testing.T) error {
-			_, err := Load(ProviderRembed, "", LoadOptions{})
+			_, err := Load(context.Background(), ProviderRembed, "", LoadOptions{}, nil)
 			return err
 		}, ErrModelMissing},
 		// This is the case the old constructor wrote the variable in.
 		{"REMBED_CACHE unset", func(t *testing.T) {
 			t.Setenv("REMBED_CACHE", "")
 		}, func(t *testing.T) error {
-			_, err := Load(ProviderRembed, "", LoadOptions{})
+			_, err := Load(context.Background(), ProviderRembed, "", LoadOptions{}, nil)
 			return err
 		}, ErrModelMissing},
 		{"model bundled beside the executable", func(t *testing.T) {
@@ -186,7 +187,7 @@ func TestLoadNeverMutatesEnvironment(t *testing.T) {
 			useExecutableDir(t, bundle)
 			plantModel(t, filepath.Join(bundle, "model", "rembed", defaultLeaf))
 		}, func(t *testing.T) error {
-			_, err := Load(ProviderRembed, "", LoadOptions{})
+			_, err := Load(context.Background(), ProviderRembed, "", LoadOptions{}, nil)
 			return err
 		}, errLoadStub},
 	}
@@ -237,7 +238,7 @@ func TestLoadMissingModelIsErrModelMissing(t *testing.T) {
 			useEmptyExecutableDir(t)
 			rec := recordRembedLoads(t)
 
-			if _, err := Load(ProviderRembed, "", tc.setup(t)); !errors.Is(err, ErrModelMissing) {
+			if _, err := Load(context.Background(), ProviderRembed, "", tc.setup(t), nil); !errors.Is(err, ErrModelMissing) {
 				t.Fatalf("Load error = %v, want ErrModelMissing", err)
 			}
 			rec.assertNotCalled(t)
@@ -292,7 +293,7 @@ func TestDomainVersionIsStatic(t *testing.T) {
 	rec.assertNotCalled(t)
 
 	// The key a loaded embedder reports is the one an index header stores.
-	local, err := Load(ProviderLocal, "org/name", LoadOptions{})
+	local, err := Load(context.Background(), ProviderLocal, "org/name", LoadOptions{}, nil)
 	if err != nil {
 		t.Fatalf("Load(local): %v", err)
 	}
@@ -358,7 +359,7 @@ func TestLoadLocalDirDoesNotUseHub(t *testing.T) {
 			rec := recordRembedLoads(t)
 			opts, dir := tc.setup(t)
 
-			if _, err := Load(ProviderRembed, tc.ref, opts); !errors.Is(err, errLoadStub) {
+			if _, err := Load(context.Background(), ProviderRembed, tc.ref, opts, nil); !errors.Is(err, errLoadStub) {
 				t.Fatalf("Load(rembed) error = %v, want the stub's error: the model was not loaded from %q", err, dir)
 			}
 			rec.assertLoadedFrom(t, dir)
@@ -373,36 +374,64 @@ func TestLoadReadsAModelDirectory(t *testing.T) {
 	dir := t.TempDir()
 	rec := recordRembedLoads(t)
 
-	if _, err := Load(ProviderRembed, dir, LoadOptions{CacheDir: t.TempDir()}); !errors.Is(err, errLoadStub) {
+	if _, err := Load(context.Background(), ProviderRembed, dir, LoadOptions{CacheDir: t.TempDir()}, nil); !errors.Is(err, errLoadStub) {
 		t.Fatalf("Load(rembed, directory) error = %v, want the stub's error", err)
 	}
 	rec.assertLoadedFrom(t, dir)
 }
 
-// When the model is missing and downloads are allowed, Load asks rembed for
-// the model reference itself and leaves it to the library, exactly as New
-// always did. The ref is passed unchanged: rembed's own rules decide whether
-// it is a Hub model id, and refuse a path that looks like a typo offline.
-func TestLoadMissingModelGoesToRembedWhenDownloadAllowed(t *testing.T) {
-	cases := []struct {
-		name, ref, want string
-	}{
-		{"default ref", "", DefaultRembedRef},
-		{"model id", "org/name", "org/name"},
-		{"hf-prefixed id", "hf:org/name", "hf:org/name"},
+// Downloads are allowed only when the host injects a downloader. Without one
+// a missing model is refused, and no Hub model id is ever handed to rembed.
+func TestLoadNeverCallsTheHubForm(t *testing.T) {
+	cases := []struct{ name, ref string }{
+		{"default ref", ""},
+		{"model id", "org/name"},
+		{"hf-prefixed id", "hf:org/name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateHome(t)
 			useEmptyExecutableDir(t)
-			t.Setenv("REMBED_CACHE", t.TempDir())
 			rec := recordRembedLoads(t)
 
-			if _, err := Load(ProviderRembed, tc.ref, LoadOptions{AllowDownload: true}); !errors.Is(err, errLoadStub) {
-				t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
+			if _, err := Load(context.Background(), ProviderRembed, tc.ref,
+				LoadOptions{AllowDownload: true}, nil); !errors.Is(err, ErrModelMissing) {
+				t.Fatalf("Load(rembed) error = %v, want ErrModelMissing", err)
 			}
-			rec.assertLoadedFrom(t, tc.want)
+			rec.assertNotCalled(t)
 		})
+	}
+}
+
+// With a host downloader, the files land under CacheDir and rembed is pointed
+// at that directory. The progress callback sees the downloader's checkpoints.
+func TestLoadDownloadsIntoCacheDir(t *testing.T) {
+	isolateHome(t)
+	useEmptyExecutableDir(t)
+	rec := recordRembedLoads(t)
+	cache := t.TempDir()
+	wantDir := filepath.Join(cache, defaultLeaf)
+	var fetchedID, fetchedDir string
+	var reports []Progress
+	fetch := func(_ context.Context, modelID, dir string, progress func(Progress)) error {
+		fetchedID, fetchedDir = modelID, dir
+		plantModel(t, dir)
+		progress(Progress{File: "model.safetensors", Downloaded: 6, Total: 6, FilesDone: 6, FilesTotal: 6})
+		return nil
+	}
+
+	_, err := Load(context.Background(), ProviderRembed, "", LoadOptions{
+		CacheDir: cache, AllowDownload: true, Fetch: fetch,
+	}, func(p Progress) { reports = append(reports, p) })
+	if !errors.Is(err, errLoadStub) {
+		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
+	}
+	if fetchedID != DefaultRembedRef || fetchedDir != wantDir {
+		t.Fatalf("fetch = (%q, %q), want (%q, %q)", fetchedID, fetchedDir, DefaultRembedRef, wantDir)
+	}
+	rec.assertLoadedFrom(t, wantDir)
+	if len(reports) != 1 || reports[0].FilesTotal != 6 || reports[0].Downloaded != 6 {
+		t.Fatalf("progress = %+v, want one completed report of six files", reports)
 	}
 }
 
@@ -431,7 +460,7 @@ func TestLoadDoesNotLookUpARefThatIsNotAModelID(t *testing.T) {
 
 	for _, ref := range refs {
 		for _, opts := range []LoadOptions{{CacheDir: cacheDir}, {}} {
-			if _, err := Load(ProviderRembed, ref, opts); !errors.Is(err, ErrModelMissing) {
+			if _, err := Load(context.Background(), ProviderRembed, ref, opts, nil); !errors.Is(err, ErrModelMissing) {
 				t.Errorf("Load(rembed, %q, CacheDir %q) error = %v, want ErrModelMissing", ref, opts.CacheDir, err)
 			}
 		}
@@ -453,7 +482,7 @@ func TestLoadPassesWorkersToRembed(t *testing.T) {
 	rec := recordRembedLoads(t)
 
 	for _, workers := range []int{0, 4} {
-		if _, err := Load(ProviderRembed, "", LoadOptions{CacheDir: root, Workers: workers}); !errors.Is(err, errLoadStub) {
+		if _, err := Load(context.Background(), ProviderRembed, "", LoadOptions{CacheDir: root, Workers: workers}, nil); !errors.Is(err, errLoadStub) {
 			t.Fatalf("Load(rembed, Workers %d) error = %v, want the stub's error", workers, err)
 		}
 		if got := rec.workers[len(rec.workers)-1]; got != workers {
@@ -468,7 +497,7 @@ func TestLoadUnknownProviderIsErrModelUnsupported(t *testing.T) {
 	rec := recordRembedLoads(t)
 
 	for _, provider := range []string{"", "foo", "LOCAL"} {
-		_, err := Load(provider, "", LoadOptions{AllowDownload: true})
+		_, err := Load(context.Background(), provider, "", LoadOptions{AllowDownload: true}, nil)
 		if !errors.Is(err, ErrModelUnsupported) {
 			t.Errorf("Load(%q) error = %v, want ErrModelUnsupported", provider, err)
 		}

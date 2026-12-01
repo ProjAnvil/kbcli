@@ -1,6 +1,7 @@
 package embed_test
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -20,7 +21,7 @@ import (
 // The model is loaded once, before the loop, and is not part of the time.
 func BenchmarkProIndexBuild(b *testing.B) {
 	testcorpus.RequireModelRoot(b)
-	emb, err := embed.Load(embed.ProviderRembed, "", embed.LoadOptions{AllowDownload: true})
+	emb, err := embed.Load(context.Background(), embed.ProviderRembed, "", embed.LoadOptions{AllowDownload: true}, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func BenchmarkProIndexBuild(b *testing.B) {
 // Close. The hash embedder holds no resources, so this is construction only.
 func BenchmarkLiteModelLoad(b *testing.B) {
 	for b.Loop() {
-		emb, err := embed.Load(embed.ProviderLocal, "", embed.LoadOptions{AllowDownload: true})
+		emb, err := embed.Load(context.Background(), embed.ProviderLocal, "", embed.LoadOptions{AllowDownload: true}, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -65,7 +66,7 @@ func BenchmarkLiteModelLoad(b *testing.B) {
 func BenchmarkProModelLoad(b *testing.B) {
 	testcorpus.RequireModelRoot(b)
 	for b.Loop() {
-		emb, err := embed.Load(embed.ProviderRembed, "", embed.LoadOptions{AllowDownload: true})
+		emb, err := embed.Load(context.Background(), embed.ProviderRembed, "", embed.LoadOptions{AllowDownload: true}, nil)
 		if err != nil {
 			b.Fatal(err)
 		}

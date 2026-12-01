@@ -29,6 +29,7 @@ package agent
 //     line because the real API does, and because the adapter's own tests do.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -329,7 +330,7 @@ func newLiveAnswer(t *testing.T, fake *streamFake) AnswerRunner {
 	// model is built. Clear it so nothing ambient can cut the stream short.
 	t.Setenv("LANGCHAIN_OPENAI_STREAM_CHUNK_TIMEOUT_S", "")
 
-	emb, err := embed.Load(embed.ProviderLocal, "", embed.LoadOptions{AllowDownload: true})
+	emb, err := embed.Load(context.Background(), embed.ProviderLocal, "", embed.LoadOptions{AllowDownload: true}, nil)
 	if err != nil {
 		t.Fatalf("build the local hash embedder: %v", err)
 	}

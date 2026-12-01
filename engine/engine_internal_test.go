@@ -22,13 +22,13 @@ import (
 func TestOpenAppliesDefaults(t *testing.T) {
 	t.Run("zero options take the defaults", func(t *testing.T) {
 		want := Options{Workers: runtime.GOMAXPROCS(0), MaxOpenKBs: 8, IndexSlots: 1}
-		if got := mustOpen(t, Options{}).opts; got != want {
+		if got := mustOpen(t, Options{}).opts; !reflect.DeepEqual(got, want) {
 			t.Errorf("Open(Options{}) keeps %+v, want %+v", got, want)
 		}
 	})
 	t.Run("explicit options are kept", func(t *testing.T) {
 		want := Options{CacheDir: "/models", Workers: 3, MaxOpenKBs: 2, IndexSlots: 4, AllowDownload: true}
-		if got := mustOpen(t, want).opts; got != want {
+		if got := mustOpen(t, want).opts; !reflect.DeepEqual(got, want) {
 			t.Errorf("Open(%+v) keeps %+v, want the options as given", want, got)
 		}
 	})
@@ -68,7 +68,7 @@ func TestEmbedderPassesOptionsToTheLoader(t *testing.T) {
 				t.Errorf("the loader was asked for provider %q and model %q, want %q and %q",
 					call.provider, call.model, tt.provider, tt.model)
 			}
-			if call.opts != tt.want {
+			if !reflect.DeepEqual(call.opts, tt.want) {
 				t.Errorf("the loader received %+v, want %+v", call.opts, tt.want)
 			}
 		})
@@ -1010,7 +1010,7 @@ func stubLoader(t *testing.T, respond func(call loadCall) (embed.Embedder, error
 	t.Helper()
 	loader := &fakeLoader{respond: respond}
 	loadEmbedder = loader.load
-	t.Cleanup(func() { loadEmbedder = embed.Load })
+	t.Cleanup(func() { loadEmbedder = defaultLoadEmbedder })
 	return loader
 }
 
@@ -1058,7 +1058,7 @@ type trackedEmbedder struct {
 }
 
 func newTrackedEmbedder() *trackedEmbedder {
-	emb, err := embed.Load(embed.ProviderLocal, "", embed.LoadOptions{})
+	emb, err := embed.Load(context.Background(), embed.ProviderLocal, "", embed.LoadOptions{}, nil)
 	if err != nil {
 		panic("engine test: load the local embedder: " + err.Error())
 	}

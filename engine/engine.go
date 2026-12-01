@@ -2,6 +2,7 @@ package engine
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"runtime"
@@ -22,6 +23,10 @@ type Options struct {
 	MaxOpenKBs    int    // LRU bound on loaded knowledge bases; 0 = 8
 	IndexSlots    int    // concurrent index jobs across the engine; 0 = 1
 	AllowDownload bool   // may a missing model be downloaded? Default false.
+	// ModelFetch is the host's downloader, injected because this module is
+	// self-contained and cannot import the root product. It is called only
+	// when AllowDownload is true; nil means no model can be downloaded.
+	ModelFetch func(ctx context.Context, modelID, dir string, progress func(ModelProgress)) error
 }
 
 // ModelInfo describes one embedder the engine has loaded, as Models reports it.
@@ -82,9 +87,16 @@ var testHooks struct {
 	AfterPublish func(kb resolvedKB, rev *index.Revision)
 }
 
+// defaultLoadEmbedder is the real loader with the context and progress the
+// embed package asks for. The package variable below keeps the older, narrow
+// signature that most engine tests stub.
+var defaultLoadEmbedder = func(provider, modelRef string, opts embed.LoadOptions) (embed.Embedder, error) {
+	return embed.Load(context.Background(), provider, modelRef, opts, nil)
+}
+
 // loadEmbedder builds an embedder for a provider and a model ref. It is a
 // package variable so that tests can stand in for the real loader.
-var loadEmbedder = embed.Load
+var loadEmbedder = defaultLoadEmbedder
 
 // Open creates an engine configured by opts. A zero Workers, MaxOpenKBs or
 // IndexSlots takes its default: GOMAXPROCS, 8 and 1. A negative one is
@@ -238,6 +250,7 @@ func (e *Engine) embedderWith(provider, model string, allowDownload bool) (embed
 		CacheDir:      e.opts.CacheDir,
 		Workers:       e.opts.Workers,
 		AllowDownload: allowDownload,
+		Fetch:         e.opts.fetchFor(),
 	})
 	if err != nil {
 		return nil, ModelInfo{}, loadError(err)

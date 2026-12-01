@@ -18,6 +18,10 @@ type Options struct {
 	MaxOpenKBs    int    // LRU bound on loaded knowledge bases; 0 = 8
 	IndexSlots    int    // concurrent index jobs across the engine; 0 = 1
 	AllowDownload bool   // may a missing model be downloaded? Default false.
+	// ModelFetch is the host's downloader. The nested engine module is
+	// self-contained (spec §19 ruling 16), so the root product injects its
+	// modelstore.Fetch here. Nil means no download can happen.
+	ModelFetch func(ctx context.Context, modelID, dir string, progress func(ModelProgress)) error
 }
 
 func Open(opts Options) (*Engine, error)
@@ -39,8 +43,10 @@ type ModelProgress struct {
 }
 
 // EnsureModel makes the embedder the profile and options select available
-// under opts.CacheDir and loads it. A missing model is downloaded only when
-// opts.AllowDownload is true; otherwise it is PROFILE_UNSUPPORTED.
+// under opts.CacheDir, loading and closing it again; it provisions, the engine
+// loads on use. A missing model is downloaded through opts.ModelFetch only
+// when opts.AllowDownload is true; otherwise it is PROFILE_UNSUPPORTED.
+// The explicit profile wins over index.Profile.
 func EnsureModel(ctx context.Context, opts Options, profile Profile, index IndexOptions, progress func(ModelProgress)) (ModelInfo, error)
 
 type KB struct {

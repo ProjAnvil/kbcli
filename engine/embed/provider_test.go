@@ -1,6 +1,7 @@
 package embed
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -167,7 +168,7 @@ func TestLoadPrefersOfflineBundle(t *testing.T) {
 
 	before := envSnapshot()
 	opts := LoadOptions{CacheDir: filepath.Join(root, "model", "rembed")}
-	if _, err := Load(ProviderRembed, DefaultRembedRef, opts); !errors.Is(err, errLoadStub) {
+	if _, err := Load(context.Background(), ProviderRembed, DefaultRembedRef, opts, nil); !errors.Is(err, errLoadStub) {
 		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
 	}
 	rec.assertLoadedFrom(t, dir)
@@ -187,7 +188,7 @@ func TestLoadPrefersRembedCacheOverOfflineBundle(t *testing.T) {
 	t.Setenv("REMBED_CACHE", root)
 	rec := recordRembedLoads(t)
 
-	if _, err := Load(ProviderRembed, DefaultRembedRef, LoadOptions{}); !errors.Is(err, errLoadStub) {
+	if _, err := Load(context.Background(), ProviderRembed, DefaultRembedRef, LoadOptions{}, nil); !errors.Is(err, errLoadStub) {
 		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
 	}
 	rec.assertLoadedFrom(t, dir)

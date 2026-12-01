@@ -64,6 +64,8 @@ func (s StageName) ConfiguredValues() []StageConfigured
 type Engine struct {
 }
 
+func EnsureModel(ctx context.Context, opts Options, profile Profile, index IndexOptions, progress func(ModelProgress)) (ModelInfo, error)
+
 var ErrCanceled = errors.New("engine: canceled")
 
 type Error struct {
@@ -217,6 +219,12 @@ type ModelInfo struct {
 	LoadedAt  time.Time
 }
 
+type ModelProgress struct {
+	File                  string
+	Downloaded, Total     int64
+	FilesDone, FilesTotal int
+}
+
 func (e *Engine) Models() []ModelInfo
 
 func NewLedger() *Ledger
@@ -229,6 +237,7 @@ type Options struct {
 	MaxOpenKBs    int
 	IndexSlots    int
 	AllowDownload bool
+	ModelFetch    func(ctx context.Context, modelID, dir string, progress func(ModelProgress)) error
 }
 
 func OptionsFromSettings(s Settings) (Profile, IndexOptions, QueryOptions, []Issue)

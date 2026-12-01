@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 
 	"github.com/ProjAnvil/kbcli/internal/embed"
@@ -21,7 +22,7 @@ func openRootStore(path, root string) (*rootStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	emb, err := embed.Load(indexLocalProvider, "", embed.LoadOptions{})
+	emb, err := embed.Load(context.Background(), indexLocalProvider, "", embed.LoadOptions{}, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package index_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -51,7 +52,7 @@ func TestIndexBytesPerChunk(t *testing.T) {
 // the index, and asserts and logs its bytes per chunk.
 func checkIndexBytesPerChunk(t *testing.T, provider, buildSignature string) {
 	t.Helper()
-	emb, err := embed.Load(provider, "", embed.LoadOptions{AllowDownload: true})
+	emb, err := embed.Load(context.Background(), provider, "", embed.LoadOptions{AllowDownload: true}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

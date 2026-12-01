@@ -115,7 +115,7 @@ git commit -m "feat: add the model downloader"
 Spec §19 rulings 4 and 5: a missing model is never downloaded to satisfy a search or an ask; it is downloaded on request, into kbcli's own directory.
 
 **Files:**
-- Modify: `internal/embed/load.go`, `internal/embed/load_test.go`
+- Modify: `engine/embed/load.go`, `engine/embed/load_test.go` (post-split paths; the pre-split `internal/embed` names in this task are stale)
 - Create: `engine/model.go`, `engine/model_test.go`
 - Modify: `engine/engine.go`, `engine/index.go`, `engine/search.go`, `engine/ask.go`, `engine/status.go`
 - Modify: `engine/testdata/api.txt` (regenerated)
@@ -124,8 +124,9 @@ Spec §19 rulings 4 and 5: a missing model is never downloaded to satisfy a sear
 - Produces:
 
 ```go
-// embed. Load gains a context and a progress callback.
-func Load(ctx context.Context, provider, modelRef string, opts LoadOptions, progress func(modelstore.Progress)) (Embedder, error)
+// embed. Load gains a context and a progress callback; the downloader is
+// injected because this module cannot import the root modelstore.
+func Load(ctx context.Context, provider, modelRef string, opts LoadOptions, progress func(embed.Progress)) (Embedder, error)
 
 // engine, as in contract.md
 type ModelProgress struct {
@@ -137,7 +138,7 @@ type ModelProgress struct {
 func EnsureModel(ctx context.Context, opts Options, profile Profile, index IndexOptions, progress func(ModelProgress)) (ModelInfo, error)
 ```
 
-`embed.Load` for `rembed`, step 4 of task 1.3: when the model is missing and `opts.AllowDownload` is true, `modelstore.Fetch(ctx, ref, dir, progress)` runs first, then `rembed.Load(dir, ...)`. The Hub form of `rembed.Load` is never called again.
+`embed.Load` for `rembed`, step 4 of task 1.3: when the model is missing and `opts.AllowDownload` is true, `modelstore.Fetch(ctx, ref, dir, progress)` runs first, then `rembed.Load(dir, ...)`. The Hub form of `rembed.Load` is never called again. Because the self-contained engine module must not depend on the root product (spec §19 ruling 16), the downloader is injected: `engine.Options.ModelFetch` and `embed.LoadOptions.Fetch` carry the host's fetch function. See ruling P92.
 
 The engine passes `AllowDownload: false` to the loader on every `Search`, `Ask`, `Update` and `Status`, whatever `Options.AllowDownload` says, and `Options.AllowDownload` on `Index`. So a long-lived engine opened with downloads allowed still never downloads because a question was asked.
 
