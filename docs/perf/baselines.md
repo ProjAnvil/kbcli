@@ -54,6 +54,15 @@ each of them after a full neural build in its own setup. The `lite` search
 measured a median of 1.29 ms (1.28 to 1.30 ms) on a lightly loaded machine,
 against the 1.37 ms recorded right after the `pro` runs.
 
+| `lite` retrieval, no model calls | 1 | 2026-12-01 | apple-m5-pro | 1.29 ms per hybrid search: median 1,296,902 ns/op over five runs (1,282,696 to 1,356,680). 862,356 B/op, 186 allocs/op. Ran in `engine/retrieval` after the nested module split. | `go test ./engine/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 1 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 1 | 2026-12-01 | apple-m5-pro | local index of 2,124 chunks is 5,759,101 bytes: 2,711 bytes per chunk, unchanged from phase 0. | `go test ./engine/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 1 | 2026-12-01 | apple-m5-pro | not measured: capability arrives in phase 4 | none until phase 4 |
+| `Status` check, nothing changed | 1 | 2026-12-01 | apple-m5-pro | not measured: arrives in phase 3 | none until phase 3 |
+| Search latency during a full `pro` rebuild | 1 | 2026-12-01 | apple-m5-pro | not measured: model absent and rebuild beside search arrives in phase 3 | none until phase 3 |
+| `pro` `local_maxsim` rerank, 50 candidates | 1 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 1 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.20 ns per load, median over five runs (2.156 to 2.211), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent. | `go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
+
 ## Cross-compile record
 
 The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
@@ -75,6 +84,7 @@ EOF
 | Phase | Date | Machine | darwin/amd64 | darwin/arm64 | linux/amd64 | linux/arm64 | windows/amd64 |
 |---|---|---|---|---|---|---|---|
 | 0 | 2026-11-29 | apple-m5-pro | ok | ok | ok | ok | ok |
+| 1 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 
 ## Phase gate record
 
