@@ -178,66 +178,76 @@ func newReindexCmd(cfg *config.Config, g *globals) *cobra.Command {
 		Short: "Rebuild the current index from scratch",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cwd, err := g.resolveRoot("")
-			if err != nil {
-				return err
-			}
-			indexPath := g.index
-			if indexPath == "" {
-				indexPath = app.Discover(cwd, cfg)
-			}
-			if indexPath == "" {
-				return errNoIndex
-			}
-			if _, err := os.Stat(indexPath); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					return errNoIndex
+			for _, dir := range g.dirs() {
+				if err := reindexOne(cmd, cfg, g, dir, out); err != nil {
+					return err
 				}
-				return fmt.Errorf("stat index %s: %w", indexPath, err)
 			}
-
-			// Read the recorded root from the header without loading vectors.
-			// This keeps reindex working across an embedder change and from a
-			// different working directory, including when --out is used.
-			root, err := app.IndexRoot(indexPath)
-			if err != nil {
-				return fmt.Errorf("read index header: %w", err)
-			}
-			if resolved, err := app.ResolveRoot(root); err == nil {
-				root = resolved
-			}
-
-			if app.NeedsEmbedModel(cfg) {
-				return modelMissing(cfg)
-			}
-			a, err := app.OpenFresh(cfg, root)
-			if err != nil {
-				return fmt.Errorf("open knowledge base: %w", err)
-			}
-			outPath := indexPath
-			if out != "" {
-				outPath = app.ResolveIndexPath(root, out, cfg)
-			}
-			w := cmd.OutOrStdout()
-			printer := newProgressPrinter(w)
-			n, err := a.BuildWithProgress(commandContext(cmd), root, outPath, printer.on)
-			printer.finish()
-			if err != nil {
-				return modelError(cfg, fmt.Errorf("reindex: %w", err))
-			}
-			fmt.Fprintf(w, "chunks indexed: %d\n", n)
-			if n == 0 {
-				// A build with nothing to embed writes no vector file, so do
-				// not report a path that does not exist.
-				fmt.Fprintln(w, "no index written")
-				return nil
-			}
-			fmt.Fprintf(w, "index: %s\n", outPath)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&out, "out", "", "output vector file (default: overwrite the current index)")
 	return cmd
+}
+
+// reindexOne rebuilds the index of one directory and prints its summary. A
+// failure stops the loop in newReindexCmd with a non-zero exit.
+func reindexOne(cmd *cobra.Command, cfg *config.Config, g *globals, dir, out string) error {
+	cwd, err := app.ResolveRoot(dir)
+	if err != nil {
+		return err
+	}
+	indexPath := g.index
+	if indexPath == "" {
+		indexPath = app.Discover(cwd, cfg)
+	}
+	if indexPath == "" {
+		return fmt.Errorf("%s: %w", cwd, errNoIndex)
+	}
+	if _, err := os.Stat(indexPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s: %w", cwd, errNoIndex)
+		}
+		return fmt.Errorf("stat index %s: %w", indexPath, err)
+	}
+
+	// Read the recorded root from the header without loading vectors. This
+	// keeps reindex working across an embedder change and from a different
+	// working directory, including when --out is used.
+	root, err := app.IndexRoot(indexPath)
+	if err != nil {
+		return fmt.Errorf("read index header: %w", err)
+	}
+	if resolved, err := app.ResolveRoot(root); err == nil {
+		root = resolved
+	}
+	if app.NeedsEmbedModel(cfg) {
+		return modelMissing(cfg)
+	}
+	a, err := app.OpenFresh(cfg, root)
+	if err != nil {
+		return fmt.Errorf("open knowledge base: %w", err)
+	}
+	outPath := indexPath
+	if out != "" {
+		outPath = app.ResolveIndexPath(root, out, cfg)
+	}
+	w := cmd.OutOrStdout()
+	printer := newProgressPrinter(w)
+	n, err := a.BuildWithProgress(commandContext(cmd), root, outPath, printer.on)
+	printer.finish()
+	if err != nil {
+		return modelError(cfg, fmt.Errorf("reindex: %w", err))
+	}
+	fmt.Fprintf(w, "chunks indexed: %d\n", n)
+	if n == 0 {
+		// A build with nothing to embed writes no vector file, so do not
+		// report a path that does not exist.
+		fmt.Fprintln(w, "no index written")
+		return nil
+	}
+	fmt.Fprintf(w, "index: %s\n", outPath)
+	return nil
 }
 
 // newUpdateCmd builds "kbcli update [path]".

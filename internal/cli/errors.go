@@ -13,6 +13,14 @@ import (
 // errModelMissingHint is the one hint commands give when a model is absent.
 const errModelMissingHint = "run 'kbcli model download'"
 
+const (
+	// errManyDirs is the refusal for commands that stay on one directory.
+	errManyDirs = `--dir may be given more than once only for "kbcli search", "kbcli ask" and "kbcli reindex"`
+	// errIndexOutManyDirs is the refusal for a caller-chosen file path with
+	// several knowledge bases: each directory owns its own index file.
+	errIndexOutManyDirs = "--index and --out cannot be combined with more than one --dir"
+)
+
 // modelMissing is the exit-code-2 failure for a command that needs a model
 // which has not been downloaded. No command downloads on demand.
 func modelMissing(cfg *config.Config) error {
@@ -58,7 +66,7 @@ func ExitCode(err error) int {
 	if errors.As(err, &ee) {
 		return ee.Code
 	}
-	if errors.Is(err, errNoIndex) {
+	if errors.Is(err, errNoIndex) || strings.Contains(err.Error(), "no kbcli index found") {
 		return 3
 	}
 	var engineErr *engine.Error

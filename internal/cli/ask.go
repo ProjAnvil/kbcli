@@ -7,8 +7,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
+	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
 // newAskCmd builds the headless "kbcli ask" command. It writes only the answer
@@ -25,24 +28,49 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 			if app.NeedsEmbedModel(cfg) {
 				return modelMissing(cfg)
 			}
-			a, _, err := g.openExisting(cfg)
-			if err != nil {
-				return exitError(3, err)
-			}
 			question := strings.Join(args, " ")
-			answer, hits, askErr := a.Ask(commandContext(cmd), nil, question)
-			meta := a.LastMeta()
-			if askErr != nil {
-				return exitError(askExitCode(askErr), modelError(cfg, fmt.Errorf("ask: %w", askErr)))
+			var answer string
+			var hits []searchHit
+			var meta agent.AnswerMeta
+			effective := cfg
+			if len(g.dirs()) > 1 {
+				out, err := app.AskMany(commandContext(cmd), cfg, g.dirs(), question)
+				if err != nil {
+					return exitError(askExitCode(err), modelError(cfg, fmt.Errorf("ask: %w", err)))
+				}
+				answer, meta = out.Answer, engineMeta(out.Meta)
+				for i, h := range out.Hits {
+					hit := engineHit(h)
+					hit.Rank = i + 1
+					hits = append(hits, hit)
+				}
+			} else {
+				a, _, err := g.openExisting(cfg)
+				if err != nil {
+					return exitError(3, err)
+				}
+				var askedHits []index.Hit
+				var askErr error
+				answer, askedHits, askErr = a.Ask(commandContext(cmd), nil, question)
+				if askErr != nil {
+					return exitError(askExitCode(askErr), modelError(cfg, fmt.Errorf("ask: %w", askErr)))
+				}
+				meta = a.LastMeta()
+				effective = a.Config()
+				for i, h := range askedHits {
+					hits = append(hits, searchHit{
+						Rank: i + 1, Score: h.Score, Source: h.Chunk.Source,
+						Heading: h.Chunk.Heading, Body: h.Chunk.Body, ID: h.Chunk.ID,
+					})
+				}
 			}
-			cfg := a.Config()
 			payload := askResult{
 				Answer:        answer,
 				Question:      question,
-				Profile:       cfg.Profile,
-				Embedder:      cfg.Embedder,
-				Rerank:        cfg.RerankType,
-				RerankEnabled: cfg.RerankEnabled,
+				Profile:       effective.Profile,
+				Embedder:      effective.Embedder,
+				Rerank:        effective.RerankType,
+				RerankEnabled: effective.RerankEnabled,
 				Intent:        meta.Intent,
 				IntentEngine:  meta.IntentEngine,
 				IntentReason:  meta.IntentReason,
@@ -57,16 +85,7 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 				Reason:        meta.Reason,
 				Hits:          make([]searchHit, 0, len(hits)),
 			}
-			for i, h := range hits {
-				payload.Hits = append(payload.Hits, searchHit{
-					Rank:    i + 1,
-					Score:   h.Score,
-					Source:  h.Chunk.Source,
-					Heading: h.Chunk.Heading,
-					Body:    h.Chunk.Body,
-					ID:      h.Chunk.ID,
-				})
-			}
+			payload.Hits = append(payload.Hits, hits...)
 			out := cmd.OutOrStdout()
 			if jsonOut {
 				enc := json.NewEncoder(out)
@@ -103,6 +122,18 @@ func askExitCode(err error) int {
 		return 4
 	default:
 		return 4
+	}
+}
+
+// engineMeta maps the engine's answer diagnostics onto the host's agent type,
+// which keeps the ask envelope unchanged for one directory as well as many.
+func engineMeta(m engine.AnswerMeta) agent.AnswerMeta {
+	return agent.AnswerMeta{
+		Intent: m.Intent, IntentReason: m.IntentReason, IntentEngine: m.IntentEngine,
+		Condensed: m.Condensed, Original: m.Original, Rewritten: m.Rewritten,
+		Method: m.Method, SearchQuery: m.SearchQuery, QueryLang: m.QueryLang,
+		KBLang: m.KBLang, Translated: m.Translated, TranslateFrom: m.TranslateFrom,
+		TranslateTo: m.TranslateTo, Degraded: m.Degraded, Reason: m.Reason,
 	}
 }
 

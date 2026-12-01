@@ -19,7 +19,16 @@ var errNoIndex = errors.New("no kbcli index found; run 'kbcli index <dir>' first
 // lookups independent of cobra's flag-set merging across subcommands.
 type globals struct {
 	index string
-	dir   string
+	dir   []string
+}
+
+// dirs is the command's working directories. An empty flag means the current
+// directory, as it always did for a single --dir.
+func (g *globals) dirs() []string {
+	if len(g.dir) == 0 {
+		return []string{""}
+	}
+	return g.dir
 }
 
 // NewRootCmd builds the complete kbcli command tree. cfg is the active
@@ -56,7 +65,10 @@ func NewRootCmd(cfg *config.Config, version string) *cobra.Command {
 	}
 
 	root.PersistentFlags().StringVar(&g.index, "index", "", "path to the kbcli vector index file")
-	root.PersistentFlags().StringVar(&g.dir, "dir", "", "working directory (default: current directory)")
+	root.PersistentFlags().StringSliceVar(&g.dir, "dir", nil, "working directory; may be repeated for search, ask and reindex (default: current directory)")
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		return g.checkDirs(cmd)
+	}
 
 	root.AddCommand(newIndexCmd(cfg, g))
 	root.AddCommand(newReindexCmd(cfg, g))
@@ -77,10 +89,28 @@ func NewRootCmd(cfg *config.Config, version string) *cobra.Command {
 // an absolute path.
 func (g *globals) resolveRoot(explicit string) (string, error) {
 	arg := explicit
-	if arg == "" {
-		arg = g.dir
+	if arg == "" && len(g.dir) > 0 {
+		arg = g.dir[0]
 	}
 	return app.ResolveRoot(arg)
+}
+
+// checkDirs enforces rulings 7 and 8 at the command boundary: only search,
+// ask and reindex take several directories, and none of them combines that
+// with a caller-chosen index or output file.
+func (g *globals) checkDirs(cmd *cobra.Command) error {
+	if len(g.dir) < 2 {
+		return nil
+	}
+	switch cmd.Name() {
+	case "search", "ask", "reindex":
+	default:
+		return errors.New(errManyDirs)
+	}
+	if g.index != "" || cmd.Flags().Changed("out") || cmd.Flags().Changed("index") {
+		return errors.New(errIndexOutManyDirs)
+	}
+	return nil
 }
 
 // openExisting resolves the working root and an index path, then opens the

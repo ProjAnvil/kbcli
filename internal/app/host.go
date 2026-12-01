@@ -101,7 +101,11 @@ func EmbedCacheDir() string {
 // directory kbcli owns; the root downloader is injected because the engine is
 // a self-contained module. AllowDownload stays true for an explicit Index:
 // no question may download, and the commands check the model first.
-func (a *App) engineOptions() engine.Options {
+func (a *App) engineOptions() engine.Options { return sharedEngineOptions() }
+
+// sharedEngineOptions is the engine configuration of a headless host that
+// opens an engine without an App session, as SearchMany and AskMany do.
+func sharedEngineOptions() engine.Options {
 	return engine.Options{
 		CacheDir: EmbedCacheDir(), AllowDownload: true, Workers: 0,
 		ModelFetch: FetchEmbedModel,
