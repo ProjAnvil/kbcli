@@ -90,6 +90,15 @@ against the 1.37 ms recorded right after the `pro` runs.
 | `pro` `local_maxsim` rerank, 50 candidates | 3b | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
 | Model load | 3b | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.195 ns per load, median over five runs (2.190 to 2.227), 0 B/op. `BenchmarkProModelLoad` from `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/`, files already present and explicitly pinned for this one measurement (no download): cold, first load in a fresh process with the files still in the OS page cache, 195.95 ms median over five processes (194.84 to 198.05 ms); warm, repeated loads in one process, 147.87 ms median over five runs (146.07 to 158.47 ms), about 1.06 GB allocated per load. Cold is 33% above warm, which is the in-process setup the gate's other `pro` rows skip. | warm: `KBCLI_BENCH_MODEL_ROOT="$HOME/.kbcli/model/rembed" go test ./engine/embed/ -run '^$' -bench '^BenchmarkProModelLoad$' -benchmem -count 5`; cold: the same command with `-benchtime=1x -count=1` in five fresh processes |
 
+| `lite` retrieval, no model calls | 4 | 2026-12-01 | apple-m5-pro | 1.315 ms per hybrid search: median 1,315,475 ns/op over five runs (1,309,759 to 1,323,846). 617,128 B/op, 317 allocs/op; 10% below phase 0 and within the 20% gate. Multi-source fan-out changed the single-source path only by the hit-key pair. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 4 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 4 | 2026-12-01 | apple-m5-pro | local index of 2,124 chunks is 5,759,101 bytes: 2,711 bytes per chunk, unchanged from phase 0. An `Update` of one knowledge base leaves the other index file's bytes and mtime alone, pinned by `TestDocsOnlyUpdateLeavesTheOtherIndexAlone`. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 4 | 2026-12-01 | apple-m5-pro | 0.946 ms per search: median 946,462 ns/op over five runs (926,067 to 976,958), 1,371,451 B/op, 1,193 allocs/op. One op searches two knowledge bases of 1,062 chunks each as one fused list; indexing is setup. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/ -run '^$' -bench '^BenchmarkEngineMultiKBSearch$' -benchmem -benchtime=10x -count=5` |
+| `Status` check, nothing changed | 4 | 2026-12-01 | apple-m5-pro | one `stat` per supported file, no file opened; pinned by `TestStatusNothingChangedOpensNoSourceFile` and `TestCheckNothingChangedReadsNoFile`. No wall-clock number recorded yet. | `go test ./engine/ -run '^TestStatusNothingChangedOpensNoSourceFile$' -v` |
+| Search latency during a full `pro` rebuild | 4 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule; the rebuild-beside-search path stays pinned by `TestAcceptanceSearchesDuringIndexAndUpdate`. | `go test -race ./engine/ -run '^TestAcceptanceSearchesDuringIndexAndUpdate$'` |
+| `pro` `local_maxsim` rerank, 50 candidates | 4 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 4 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.081 ns per load, median over five runs (2.068 to 2.092), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent to the benchmark. Four embedders of two knowledge bases are shared one per model, as before. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
+
 ## Cross-compile record
 
 The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
@@ -115,6 +124,7 @@ EOF
 | 2 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 3 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 3b | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
+| 4 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 
 ## Phase gate record
 
@@ -189,3 +199,24 @@ table above; each entry records the commit the gate ran on.
   and resume, no download on a question, the `kbcli status` / `kbcli model
   download` contract, the README documentation, the unchanged CLI/TUI suites
   and the cross-compile matrix.
+
+### Phase 4, 2026-12-01, commit `ec52869`
+
+- The rows dated 2026-12-01 in phase 4's section above are this gate's
+  numbers. `lite` retrieval is 10 percent below phase 0 and `lite` model load
+  and the index bytes per chunk are unchanged, so no §12 number regressed by
+  more than 20 percent. The `Search over several knowledge bases` row is new:
+  0.946 ms median over five runs of two knowledge bases of 1,062 chunks each
+  with `BenchmarkEngineMultiKBSearch`, which was added in this phase. The
+  `pro` rows and the full-rebuild search-latency row are
+  `not measured: model absent to the benchmark` because the gate ran with
+  `KBCLI_BENCH_MODEL_ROOT` unset by rule.
+- `make fmt vet race test` green with `KBCLI_BENCH_MODEL_ROOT` unset, so the
+  no-model path is what the gate exercised; `cd engine && GOWORK=off go test
+  ./...` green; API golden `TestAPIGoldenMatches` green and unchanged; the race
+  subset `-run 'Concurrent|Race|During|Swap|CatchUp'` green; the protected CLI
+  and TUI diff against `v0.4.1` has ten added files and no modification or
+  deletion; all five `CGO_ENABLED=0` cross-compile targets green.
+- §13 checked off in the plan README: several knowledge bases and the index
+  half of no partial state; CLI/TUI suites and the cross-compile matrix stay
+  green.
