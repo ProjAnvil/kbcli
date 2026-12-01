@@ -129,36 +129,10 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchOutcome, 
 		return SearchOutcome{}, err
 	}
 
-	// The index stage: ready, or refused with the error of the call.
-	start := time.Now()
-	loaded, err := e.load(res)
+	opened, stale, embedder, indexReport, err := e.openIndex(ctx, res, req.Profile, req.OnStage)
 	if err != nil {
-		report := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "refused", Duration: time.Since(start)}
-		var refused *Error
-		if errors.As(err, &refused) && refused != nil && refused.Stage == StageIndex {
-			report.Err = refused
-			reportStage(req.OnStage, report)
-		}
 		return SearchOutcome{}, err
 	}
-	if err := canceled(ctx, res.ID); err != nil {
-		return SearchOutcome{}, err
-	}
-	opened, err := e.kbs.open(loaded)
-	if err != nil {
-		return SearchOutcome{}, failed(res.ID, fmt.Errorf("build the retriever of %s: %w", res.IndexPath, err))
-	}
-	if opened.store == nil || opened.ret == nil {
-		return SearchOutcome{}, failed(res.ID, fmt.Errorf("the index of %s is no longer in memory", res.IndexPath))
-	}
-	// What the request would index with is the profile's own defaults: a
-	// search carries no index options.
-	stale, embedder, err := staleAgainst(req.Profile, opened.store)
-	if err != nil {
-		return SearchOutcome{}, atStage(StageIndex, forKB(res.ID, err))
-	}
-	indexReport := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "ready", Duration: time.Since(start)}
-	reportStage(req.OnStage, indexReport)
 
 	// The pipeline, with the request's settings and model.
 	turns := make([]retrieval.Turn, len(req.History))
@@ -203,28 +177,100 @@ func GroundingPrompt(lang Lang) string {
 
 // checkSearchRequest refuses what no search can take, before anything is
 // resolved or loaded, and returns the options a search runs with and what the
-// profile forced. Its errors are all INVALID_ARGUMENT.
+// profile forced. Its errors are all INVALID_ARGUMENT: a search has no rule
+// beyond those of checkRequest.
 func checkSearchRequest(req SearchRequest) (QueryOptions, []PolicyNote, error) {
-	if n := len(req.KBs); n != 1 {
+	return checkRequest("SearchRequest", len(req.KBs), "Query", req.Query, req.Profile, req.Policy, req.Options, nil)
+}
+
+// checkRequest is what a search and an ask check of a request alike, before
+// anything is resolved or loaded, and what they keep of it: the options the
+// operation runs with, every default filled and the profile applied, and what
+// the profile forced.
+//
+// It refuses, in this order: a request that holds other than exactly one
+// knowledge base; one whose field holds no text; a policy that is neither of
+// the two, and the strict one, which this version does not serve; what extra
+// refuses, when it is not nil; and a value of an Options field the contract
+// does not list. Every error is INVALID_ARGUMENT but what extra returns.
+//
+// request names the request's type in an error, as its declaration does;
+// kbs is how many knowledge bases the request holds; field is the name of the
+// one that must hold text, and text what it holds; extra is the rule one
+// operation adds between the policy and the options, which a search does not
+// have.
+func checkRequest(request string, kbs int, field, text string, profile Profile, policy Policy, options QueryOptions, extra func() error) (QueryOptions, []PolicyNote, error) {
+	if n := kbs; n != 1 {
 		return QueryOptions{}, nil, &Error{
 			Code:  CodeInvalidArgument,
-			Cause: fmt.Errorf("SearchRequest.KBs holds %d knowledge bases, want exactly 1", n),
+			Cause: fmt.Errorf("%s.KBs holds %d knowledge bases, want exactly 1", request, n),
 		}
 	}
-	if strings.TrimSpace(req.Query) == "" {
-		return QueryOptions{}, nil, &Error{Code: CodeInvalidArgument, Cause: errors.New("SearchRequest.Query is blank")}
+	if strings.TrimSpace(text) == "" {
+		return QueryOptions{}, nil, &Error{Code: CodeInvalidArgument, Cause: errors.New(request + "." + field + " is blank")}
 	}
-	policy, err := policyOf(req.Policy)
+	got, err := policyOf(policy)
 	if err != nil {
 		return QueryOptions{}, nil, err
 	}
-	if policy == PolicyStrict {
+	if got == PolicyStrict {
 		return QueryOptions{}, nil, &Error{
 			Code:  CodeInvalidArgument,
 			Cause: errors.New("Policy \"strict\" is not available in this version"),
 		}
 	}
-	return resolveQuery(req.Profile, req.Options)
+	if extra != nil {
+		if err := extra(); err != nil {
+			return QueryOptions{}, nil, err
+		}
+	}
+	return resolveQuery(profile, options)
+}
+
+// openIndex is the index stage of a search or of an ask over the knowledge base
+// kb, which both begin the same way. It makes the index ready as load does,
+// with the embedder recorded in its file; it opens it for reading; and it names
+// what that index differs from what profile would index with, which is the
+// profile's own defaults, as neither operation carries index options.
+//
+// The stage is reported to onStage, which may be nil: refused, with the error
+// of the call, before the call fails with that error, and ready once the index
+// can be read. It returns the index opened for reading, what differs from what
+// the profile would index with, the provider of the embedder recorded in the
+// index and the report of the ready stage.
+//
+// Its errors are the operation's own and name kb: those of load and of
+// staleAgainst as they are, INDEX_FAILED for an index that cannot be opened
+// for reading, and CANCELED for a ctx cancelled while the index was made ready.
+func (e *Engine) openIndex(ctx context.Context, kb resolvedKB, profile Profile, onStage func(StageReport)) (openIndex, []string, string, StageReport, error) {
+	start := time.Now()
+	loaded, err := e.load(kb)
+	if err != nil {
+		report := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "refused", Duration: time.Since(start)}
+		var refused *Error
+		if errors.As(err, &refused) && refused != nil && refused.Stage == StageIndex {
+			report.Err = refused
+			reportStage(onStage, report)
+		}
+		return openIndex{}, nil, "", StageReport{}, err
+	}
+	if err := canceled(ctx, kb.ID); err != nil {
+		return openIndex{}, nil, "", StageReport{}, err
+	}
+	opened, err := e.kbs.open(loaded)
+	if err != nil {
+		return openIndex{}, nil, "", StageReport{}, failed(kb.ID, fmt.Errorf("build the retriever of %s: %w", kb.IndexPath, err))
+	}
+	if opened.store == nil || opened.ret == nil {
+		return openIndex{}, nil, "", StageReport{}, failed(kb.ID, fmt.Errorf("the index of %s is no longer in memory", kb.IndexPath))
+	}
+	stale, embedder, err := staleAgainst(profile, opened.store)
+	if err != nil {
+		return openIndex{}, nil, "", StageReport{}, atStage(StageIndex, forKB(kb.ID, err))
+	}
+	report := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "ready", Duration: time.Since(start)}
+	reportStage(onStage, report)
+	return opened, stale, embedder, report, nil
 }
 
 // load makes the index of res ready for a search and returns its entry. The
@@ -417,8 +463,9 @@ func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
 // newSearchRetriever builds the retriever a knowledge base is searched with:
 // over its index in memory, embedding queries with emb, the embedder its file
 // records. Its settings come with each run, and so does its completion
-// function, through the context of the run (withComplete).
-func newSearchRetriever(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
+// function, through the context of the run (withComplete). A variable, as
+// loadEmbedder is, so a test can stand another retriever behind the engine.
+var newSearchRetriever = func(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
 	return retrieval.New(retrieval.Options{Store: store, Complete: completeFromContext, Embedder: emb})
 }
 

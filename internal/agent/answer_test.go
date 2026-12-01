@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,12 +43,45 @@ func evidenceShown(t *testing.T, stub *stubInvoker) string {
 	return stub.got[1].Content
 }
 
+// citation is one passage as the evidence numbers it: "[n] source".
+var citation = regexp.MustCompile(`\[(\d+)\] (\S+) score=`)
+
+// cited lists every passage shown as evidence, in order, as "[n] source".
+func cited(shown string) []string {
+	var out []string
+	for _, m := range citation.FindAllStringSubmatch(shown, -1) {
+		out = append(out, "["+m[1]+"] "+m[2])
+	}
+	return out
+}
+
+// answerHits is the evidence of answer i: two passages of its own, whose IDs
+// and sources carry i, so that no other answer retrieves them.
+func answerHits(i int) []index.Hit {
+	hits := makeHits(2)
+	for j := range hits {
+		hits[j].Chunk.ID = fmt.Sprintf("answer-%d-%d", i, j+1)
+		hits[j].Chunk.Source = fmt.Sprintf("doc%d-%d.md", i, j+1)
+		hits[j].Chunk.Body = fmt.Sprintf("body %d-%d", i, j+1)
+		hits[j].Chunk.Text = fmt.Sprintf("text %d-%d", i, j+1)
+	}
+	return hits
+}
+
 func TestAnswersAreIndependent(t *testing.T) {
-	// Run under -race. Thirty-two answers share one retriever, and the
-	// evidence of each is numbered from [1] on its own. No sink is passed:
+	// Run under -race. Thirty-two answers share one retriever, and each is
+	// shown its own evidence, numbered from [1] on its own: answer i asks for
+	// two passages that no other answer retrieves, so one ledger shared by
+	// them all would number a later answer's from [3] on. No sink is passed:
 	// one is optional.
-	ret := &fakeRetriever{hits: makeHits(2)}
 	const answers = 32
+	questions := make([]string, answers)
+	byQuery := make(map[string][]index.Hit, answers)
+	for i := range answers {
+		questions[i] = fmt.Sprintf("what does document %d say?", i+1)
+		byQuery[questions[i]] = answerHits(i + 1)
+	}
+	ret := &fakeRetriever{byQuery: byQuery}
 	var wg sync.WaitGroup
 	failures := make([]error, answers)
 	shown := make([]string, answers)
@@ -60,18 +95,18 @@ func TestAnswersAreIndependent(t *testing.T) {
 				failures[i] = err
 				return
 			}
-			res, err := a.Run(context.Background(), nil, "what?", StreamHooks{})
+			res, err := a.Run(context.Background(), nil, questions[i], StreamHooks{})
 			if err != nil {
 				failures[i] = err
 				return
-			}
-			if len(res.Hits) != 2 {
-				failures[i] = fmt.Errorf("the answer returned %d hits, want 2", len(res.Hits))
 			}
 			// evidenceShown would fail the test, which only this goroutine may.
 			if len(stub.got) < 2 || stub.got[1].Role != messages.RoleHuman {
 				failures[i] = errors.New("the model received no question with the evidence")
 				return
+			}
+			if got, want := hitSources(res.Hits), []string{fmt.Sprintf("doc%d-1.md", i+1), fmt.Sprintf("doc%d-2.md", i+1)}; !slices.Equal(got, want) {
+				failures[i] = fmt.Errorf("the answer retrieved %v, want its own two passages %v", got, want)
 			}
 			shown[i] = stub.got[1].Content
 		}(i)
@@ -81,8 +116,9 @@ func TestAnswersAreIndependent(t *testing.T) {
 		if failures[i] != nil {
 			t.Fatalf("answer %d: %v", i+1, failures[i])
 		}
-		if ev := shown[i]; !strings.Contains(ev, "[1] doc1.md") || !strings.Contains(ev, "[2] doc2.md") || strings.Contains(ev, "[3]") {
-			t.Errorf("answer %d was shown %q, want doc1 as [1] and doc2 as [2] and nothing else", i+1, ev)
+		want := []string{fmt.Sprintf("[1] doc%d-1.md", i+1), fmt.Sprintf("[2] doc%d-2.md", i+1)}
+		if got := cited(shown[i]); !slices.Equal(got, want) {
+			t.Errorf("answer %d was shown the citations %q, want %q and nothing else: its own two passages, numbered from [1]", i+1, got, want)
 		}
 	}
 	ret.mu.Lock()

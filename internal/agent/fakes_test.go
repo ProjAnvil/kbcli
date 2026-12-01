@@ -31,6 +31,10 @@ type fakeRetriever struct {
 	perCall [][]index.Hit
 	// errs, when set, is the error of each call in turn, the same way.
 	errs []error
+	// byQuery, when set, gives the hits of a call from its query, so answers
+	// that share the fake can each retrieve their own evidence. It replaces
+	// hits and perCall.
+	byQuery map[string][]index.Hit
 
 	searchCalls      int
 	quickCalls       int
@@ -45,7 +49,7 @@ func (f *fakeRetriever) Search(ctx context.Context, query string, k int) ([]inde
 	defer f.mu.Unlock()
 	f.searchCalls++
 	f.gotQuery, f.gotK = query, k
-	return f.answer(), f.failure()
+	return f.answer(query), f.failure()
 }
 
 func (f *fakeRetriever) SearchQuick(ctx context.Context, query string, k int) ([]index.Hit, error) {
@@ -53,7 +57,7 @@ func (f *fakeRetriever) SearchQuick(ctx context.Context, query string, k int) ([
 	defer f.mu.Unlock()
 	f.quickCalls++
 	f.gotQuery, f.gotK = query, k
-	return f.answer(), f.failure()
+	return f.answer(query), f.failure()
 }
 
 func (f *fakeRetriever) SearchWithHistory(ctx context.Context, query string, k int, history []retrieval.Turn) ([]index.Hit, error) {
@@ -61,7 +65,7 @@ func (f *fakeRetriever) SearchWithHistory(ctx context.Context, query string, k i
 	defer f.mu.Unlock()
 	f.withHistoryCalls++
 	f.gotQuery, f.gotK, f.gotHistory = query, k, history
-	return f.answer(), f.failure()
+	return f.answer(query), f.failure()
 }
 
 // Run is the traced entry point; the answer does not call it, but the
@@ -69,7 +73,7 @@ func (f *fakeRetriever) SearchWithHistory(ctx context.Context, query string, k i
 func (f *fakeRetriever) Run(ctx context.Context, s retrieval.Settings, in retrieval.Input) (retrieval.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return retrieval.Result{Hits: f.answer()}, f.failure()
+	return retrieval.Result{Hits: f.answer(in.Query)}, f.failure()
 }
 
 // stubInvoker records the messages it received and returns canned output.
@@ -84,8 +88,11 @@ func (s *stubInvoker) Invoke(ctx context.Context, msgs []messages.Message) ([]me
 	return s.msgs, s.err
 }
 
-// answer is the hits of the call being served, which holds f.mu.
-func (f *fakeRetriever) answer() []index.Hit {
+// answer is the hits of the call being served for query, which holds f.mu.
+func (f *fakeRetriever) answer(query string) []index.Hit {
+	if f.byQuery != nil {
+		return f.byQuery[query]
+	}
 	if len(f.perCall) == 0 {
 		return f.hits
 	}

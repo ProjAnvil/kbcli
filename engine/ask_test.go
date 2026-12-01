@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/runnables"
@@ -433,6 +434,36 @@ func TestAskExtractiveUnderLenient(t *testing.T) {
 	}
 }
 
+func TestAskExtractiveWhenRetrievalFails(t *testing.T) {
+	// The answer's own retrieval fails, and the answer falls back as it does
+	// when the model fails: the answer reports retrieval_failed, and the
+	// outcome is the extractive fallback. Nothing was retrieved, so the model
+	// is not asked and no passage is shown.
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := askDocs(t, e)
+	stubRetriever(t, func(retrieval.TracedRetriever) (retrieval.TracedRetriever, error) {
+		return failingRetriever{err: errors.New("the index is unreadable")}, nil
+	})
+	model := &askModel{rounds: []askRound{say("must not be asked")}}
+	out := mustAsk(t, e, askRequest(kb, model), Hooks{})
+	if out.Status != StatusExtractive {
+		t.Errorf("Ask whose retrieval failed returned status %s, want %s", out.Status, StatusExtractive)
+	}
+	if want := "LLM unavailable (agent: retrieve evidence: the index is unreadable); showing retrieved evidence instead."; !strings.HasPrefix(out.Answer, want) {
+		t.Errorf("the answer is %q, want the fallback that names the cause of the failed retrieval", out.Answer)
+	}
+	if len(out.Hits) != 0 {
+		t.Errorf("Ask returned %d hits with the fallback, want none: nothing was retrieved", len(out.Hits))
+	}
+	if got := model.callCount(); got != 0 {
+		t.Errorf("the model was called %d times, want 0: there is no evidence to answer from", got)
+	}
+	if len(out.KBs) != 1 || out.KBs[0].KB != kbID {
+		t.Errorf("KBs = %+v, want the knowledge base that was asked", out.KBs)
+	}
+}
+
 func TestAskHooksRunOnTheCallerGoroutine(t *testing.T) {
 	// Every hook runs on the goroutine that called Ask, one at a time, in
 	// this order: the stages, the evidence, the deltas, a reset when a tool
@@ -638,21 +669,29 @@ func TestAskCanceledWhileTheModelAnswers(t *testing.T) {
 	kb := askDocs(t, e)
 	model := &askModel{rounds: []askRound{{block: true}}}
 
+	// What Ask returns is checked on the test's goroutine. An assertion that
+	// fails in the goroutine that called Ask ends that one alone, so nothing
+	// would reach the channel and the test would fail on its timeout, with a
+	// message about the wait instead of the outcome.
+	type returned struct {
+		out Outcome
+		err error
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
+	done := make(chan returned, 1)
 	go func() {
 		out, err := e.Ask(ctx, askRequest(kb, model), Hooks{})
-		assertNoOutcome(t, out, err)
-		done <- err
+		done <- returned{out, err}
 	}()
 	waitUntilCalled(t, model, 1)
 	cancel()
 	select {
-	case err := <-done:
-		assertError(t, err, CodeCanceled, kbID)
-		if !errors.Is(err, ErrCanceled) {
-			t.Errorf("errors.Is(err, ErrCanceled) = false for %v, want true", err)
+	case got := <-done:
+		assertNoOutcome(t, got.out, got.err)
+		assertError(t, got.err, CodeCanceled, kbID)
+		if !errors.Is(got.err, ErrCanceled) {
+			t.Errorf("errors.Is(err, ErrCanceled) = false for %v, want true", got.err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Ask did not return within 10 seconds of the cancel")

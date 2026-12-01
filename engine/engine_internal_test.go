@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/internal/index"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
 )
 
 func TestOpenAppliesDefaults(t *testing.T) {
@@ -924,6 +926,42 @@ func stubLoader(t *testing.T, respond func(call loadCall) (embed.Embedder, error
 	loadEmbedder = loader.load
 	t.Cleanup(func() { loadEmbedder = embed.Load })
 	return loader
+}
+
+// failingRetriever is a retriever whose every call fails with err.
+type failingRetriever struct{ err error }
+
+func (r failingRetriever) Search(context.Context, string, int) ([]index.Hit, error) {
+	return nil, r.err
+}
+
+func (r failingRetriever) SearchQuick(context.Context, string, int) ([]index.Hit, error) {
+	return nil, r.err
+}
+
+func (r failingRetriever) SearchWithHistory(context.Context, string, int, []retrieval.Turn) ([]index.Hit, error) {
+	return nil, r.err
+}
+
+func (r failingRetriever) Run(context.Context, retrieval.Settings, retrieval.Input) (retrieval.Result, error) {
+	return retrieval.Result{}, r.err
+}
+
+// stubRetriever replaces newSearchRetriever for the test: a knowledge base's
+// retriever is what build returns for the real one over its index. The real
+// builder is put back when the test ends. A retriever is built the first time
+// a knowledge base is searched, so stub before that.
+func stubRetriever(t *testing.T, build func(inner retrieval.TracedRetriever) (retrieval.TracedRetriever, error)) {
+	t.Helper()
+	real := newSearchRetriever
+	newSearchRetriever = func(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
+		inner, err := real(store, emb)
+		if err != nil {
+			return nil, err
+		}
+		return build(inner)
+	}
+	t.Cleanup(func() { newSearchRetriever = real })
 }
 
 // trackedEmbedder is the real local embedder with a count of its Close calls.

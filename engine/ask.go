@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
-	"time"
 
 	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/index"
@@ -148,35 +146,11 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		return Outcome{}, err
 	}
 
-	// The index stage, as a Search's: ready, or refused with the error of
-	// the call.
-	start := time.Now()
-	loaded, err := e.load(kb)
+	// The index stage, as a Search's.
+	opened, stale, embedder, indexReport, err := e.openIndex(ctx, kb, req.Profile, hooks.OnStage)
 	if err != nil {
-		report := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "refused", Duration: time.Since(start)}
-		var refused *Error
-		if errors.As(err, &refused) && refused != nil && refused.Stage == StageIndex {
-			report.Err = refused
-			reportStage(hooks.OnStage, report)
-		}
 		return Outcome{}, err
 	}
-	if err := canceled(ctx, kb.ID); err != nil {
-		return Outcome{}, err
-	}
-	opened, err := e.kbs.open(loaded)
-	if err != nil {
-		return Outcome{}, failed(kb.ID, fmt.Errorf("build the retriever of %s: %w", kb.IndexPath, err))
-	}
-	if opened.store == nil || opened.ret == nil {
-		return Outcome{}, failed(kb.ID, fmt.Errorf("the index of %s is no longer in memory", kb.IndexPath))
-	}
-	stale, embedder, err := staleAgainst(req.Profile, opened.store)
-	if err != nil {
-		return Outcome{}, atStage(StageIndex, forKB(kb.ID, err))
-	}
-	indexReport := StageReport{Name: StageIndex, Configured: "host-managed", Ran: "ready", Duration: time.Since(start)}
-	reportStage(hooks.OnStage, indexReport)
 
 	// The answer, created for this ask alone, with its evidence and tools
 	// reported to the hooks. The request's model reaches the retrieval
@@ -244,34 +218,18 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	return out, nil
 }
 
-// checkAskRequest refuses what no ask can take, before anything is resolved
-// or loaded, and returns the options an ask runs with and what the profile
-// forced. Its errors are all INVALID_ARGUMENT but a missing Model, which is
-// MODEL_REQUIRED.
+// checkAskRequest refuses what no ask can take, before anything is resolved or
+// loaded, and returns the options an ask runs with and what the profile forced.
+// Its errors are all INVALID_ARGUMENT but a missing Model, which is
+// MODEL_REQUIRED. The rules are checkRequest's, and the one an ask adds: a nil
+// Model, refused once the policy is known and before the options are read.
 func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
-	if n := len(req.KBs); n != 1 {
-		return QueryOptions{}, nil, &Error{
-			Code:  CodeInvalidArgument,
-			Cause: fmt.Errorf("AskRequest.KBs holds %d knowledge bases, want exactly 1", n),
+	return checkRequest("AskRequest", len(req.KBs), "Question", req.Question, req.Profile, req.Policy, req.Options, func() error {
+		if req.Model == nil {
+			return &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
 		}
-	}
-	if strings.TrimSpace(req.Question) == "" {
-		return QueryOptions{}, nil, &Error{Code: CodeInvalidArgument, Cause: errors.New("AskRequest.Question is blank")}
-	}
-	policy, err := policyOf(req.Policy)
-	if err != nil {
-		return QueryOptions{}, nil, err
-	}
-	if policy == PolicyStrict {
-		return QueryOptions{}, nil, &Error{
-			Code:  CodeInvalidArgument,
-			Cause: errors.New("Policy \"strict\" is not available in this version"),
-		}
-	}
-	if req.Model == nil {
-		return QueryOptions{}, nil, &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
-	}
-	return resolveQuery(req.Profile, req.Options)
+		return nil
+	})
 }
 
 // askStatus says how an answer came about, from what the answer reports of
