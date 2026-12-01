@@ -139,9 +139,10 @@ func ResolveSettings(defaults, overrides Settings) (Settings, []Issue) {
 // catalog is present in it: with the value the profile made of it where the
 // profile forced one, and otherwise with the value the typed options hold for
 // it. That is the value s carries, unless the typed options read it as the
-// default: a key s does not carry, a value that is not of its kind, or a zero
-// where the zero of a typed field means the default. A key that is not a
-// setting is carried as it is. s is not changed.
+// default: a key s does not carry, a value that is not of its kind, a zero
+// where the zero of a typed field means the default, or a nil pointer where the
+// field is one. A key that is not a setting is carried as it is. s is not
+// changed.
 //
 // ApplyProfile reports no issue. A host that needs to know what is wrong with
 // s calls ResolveSettings or OptionsFromSettings first.
@@ -159,10 +160,12 @@ func ApplyProfile(s Settings) (effective Settings, forced []PolicyNote) {
 // field of the same meaning. A key s does not carry reads as the default of
 // its setting.
 //
-// The ingest options come back with their defaults filled. A chunk_overlap of
-// 0 reads as its default, 200, as a zero overlap does in IngestOptions. The
-// query options come back as s carries them, a zero field being the default
-// that ApplyProfileOptions fills.
+// The ingest options come back with their defaults filled. The four settings
+// whose range includes 0 are pointers in the typed form (spec §19 ruling 14):
+// a key s carries becomes a pointer, a 0 included, and an absent one is nil in
+// the query options, which reads as the default. The query options otherwise
+// come back as s carries them, a zero field being the default that
+// ApplyProfileOptions fills.
 //
 // A key that is not a setting, a value that is not of its kind, a number
 // outside its range, a value its enum does not list and an overlap that is
@@ -177,7 +180,7 @@ func OptionsFromSettings(s Settings) (Profile, IndexOptions, QueryOptions, []Iss
 	}
 	ingest := withIngestDefaults(IngestOptions{
 		ChunkSize:     settingInt(s, "chunk_size"),
-		ChunkOverlap:  settingInt(s, "chunk_overlap"),
+		ChunkOverlap:  settingIntPtr(s, "chunk_overlap"),
 		SectionSize:   settingInt(s, "section_size"),
 		ChunkStrategy: s["chunk_strategy"],
 		ExcludeHidden: s["exclude_hidden"] == "on",
@@ -193,10 +196,10 @@ func OptionsFromSettings(s Settings) (Profile, IndexOptions, QueryOptions, []Iss
 		CandidateK:           settingInt(s, "candidate_k"),
 		BM25TopK:             settingInt(s, "bm25_top_k"),
 		RetrievalMethod:      s["retrieval_method"],
-		HybridVectorWeight:   settingFloat(s, "hybrid_vector_weight"),
+		HybridVectorWeight:   settingFloatPtr(s, "hybrid_vector_weight"),
 		RRFK:                 settingInt(s, "rrf_k"),
-		BM25K1:               settingFloat(s, "bm25_k1"),
-		BM25B:                settingFloat(s, "bm25_b"),
+		BM25K1:               settingFloatPtr(s, "bm25_k1"),
+		BM25B:                settingFloatPtr(s, "bm25_b"),
 		MinScore:             settingFloat(s, "min_score"),
 		ContextExpand:        settingInt(s, "context_expand"),
 		ContextCharBudget:    settingInt(s, "context_char_budget"),
@@ -234,7 +237,7 @@ func settingsFromOptions(profile Profile, index IndexOptions, query QueryOptions
 		"embedder":                index.Embedder,
 		"embed_model":             index.EmbedModel,
 		"chunk_size":              strconv.Itoa(ingest.ChunkSize),
-		"chunk_overlap":           strconv.Itoa(ingest.ChunkOverlap),
+		"chunk_overlap":           strconv.Itoa(*ingest.ChunkOverlap),
 		"section_size":            strconv.Itoa(ingest.SectionSize),
 		"chunk_strategy":          ingest.ChunkStrategy,
 		"exclude_hidden":          onOff(ingest.ExcludeHidden),
@@ -251,10 +254,10 @@ func settingsFromOptions(profile Profile, index IndexOptions, query QueryOptions
 		"candidate_k":             strconv.Itoa(query.CandidateK),
 		"retrieval_method":        query.RetrievalMethod,
 		"bm25_top_k":              strconv.Itoa(query.BM25TopK),
-		"hybrid_vector_weight":    formatFloat(query.HybridVectorWeight),
+		"hybrid_vector_weight":    formatFloat(*query.HybridVectorWeight),
 		"rrf_k":                   strconv.Itoa(query.RRFK),
-		"bm25_k1":                 formatFloat(query.BM25K1),
-		"bm25_b":                  formatFloat(query.BM25B),
+		"bm25_k1":                 formatFloat(*query.BM25K1),
+		"bm25_b":                  formatFloat(*query.BM25B),
 		"min_score":               formatFloat(query.MinScore),
 		"context_expand":          strconv.Itoa(query.ContextExpand),
 		"context_char_budget":     strconv.Itoa(query.ContextCharBudget),
@@ -348,6 +351,36 @@ func settingInt(s Settings, key string) int {
 func settingFloat(s Settings, key string) float64 {
 	v, _ := strconv.ParseFloat(s[key], 64)
 	return v
+}
+
+// settingIntPtr is the integer at key as a pointer, for the one setting whose
+// typed field is one (spec §19 ruling 14): nil for an absent key and for a
+// value that is not an integer, which both read as the default, the second
+// reported by validateSettings.
+func settingIntPtr(s Settings, key string) *int {
+	raw, ok := s[key]
+	if !ok {
+		return nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return nil
+	}
+	return Int(n)
+}
+
+// settingFloatPtr is the float at key as a pointer, on the terms of
+// settingIntPtr.
+func settingFloatPtr(s Settings, key string) *float64 {
+	raw, ok := s[key]
+	if !ok {
+		return nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return nil
+	}
+	return Float(v)
 }
 
 // formatFloat writes a float as its shortest exact form, which ParseFloat

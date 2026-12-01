@@ -17,10 +17,10 @@ var queryDefaults = QueryOptions{
 	CandidateK:           40,
 	BM25TopK:             20,
 	RetrievalMethod:      "hybrid",
-	HybridVectorWeight:   0.5,
+	HybridVectorWeight:   Float(0.5),
 	RRFK:                 60,
-	BM25K1:               1.5,
-	BM25B:                0.75,
+	BM25K1:               Float(1.5),
+	BM25B:                Float(0.75),
 	MinScore:             0,
 	ContextExpand:        0,
 	ContextCharBudget:    16000,
@@ -56,8 +56,9 @@ func with(overrides QueryOptions) QueryOptions {
 	return out
 }
 
-// sameOptions reports whether a and b agree on every field, CondenseEnabled
-// by what it points to.
+// sameOptions reports whether a and b agree on every field, the pointer fields
+// by what they point to: CondenseEnabled, HybridVectorWeight, BM25K1 and BM25B.
+// A nil pointer and a set one are never the same.
 func sameOptions(a, b QueryOptions) bool {
 	if (a.CondenseEnabled == nil) != (b.CondenseEnabled == nil) {
 		return false
@@ -87,6 +88,66 @@ func TestSameOptionsComparesWhatCondenseEnabledPointsTo(t *testing.T) {
 	unset.CondenseEnabled = nil
 	if sameOptions(off, unset) || sameOptions(unset, on) {
 		t.Errorf("sameOptions says a set CondenseEnabled and an unset one are the same options, want different")
+	}
+
+	// The float fields are compared by what they point to (ruling 14): two
+	// pointers to 0 are the same option, and a pointer to 0 is not the default.
+	zero, anotherZero := with(QueryOptions{BM25K1: Float(0)}), with(QueryOptions{BM25K1: Float(0)})
+	if !sameOptions(zero, anotherZero) {
+		t.Errorf("sameOptions says two options with BM25K1 0 differ, want the same: what it points to is compared, not the pointer")
+	}
+	if sameOptions(zero, with(QueryOptions{})) || sameOptions(with(QueryOptions{}), zero) {
+		t.Errorf("sameOptions says BM25K1 0 and the default are the same options, want different")
+	}
+}
+
+// pointed writes what p points to, or nil for a nil pointer, for a message.
+func pointed(p *float64) string {
+	if p == nil {
+		return "nil"
+	}
+	return strconv.FormatFloat(*p, 'g', -1, 64)
+}
+
+// TestResolveQueryKeepsAnExplicitZero pins ruling 14 for the three query
+// settings whose legal range includes 0: a pointer to 0 resolves to 0, where a
+// nil pointer resolves to the default, and a pointer to a negative number does
+// too, as a negative always read as the default. What comes back always holds
+// a pointer, so that what runs is never a nil dereference.
+func TestResolveQueryKeepsAnExplicitZero(t *testing.T) {
+	rows := []struct {
+		name     string
+		set      func(QueryOptions, float64) QueryOptions
+		get      func(QueryOptions) *float64
+		defaults float64
+	}{
+		{"hybrid_vector_weight", func(q QueryOptions, v float64) QueryOptions { q.HybridVectorWeight = Float(v); return q }, func(q QueryOptions) *float64 { return q.HybridVectorWeight }, 0.5},
+		{"bm25_k1", func(q QueryOptions, v float64) QueryOptions { q.BM25K1 = Float(v); return q }, func(q QueryOptions) *float64 { return q.BM25K1 }, 1.5},
+		{"bm25_b", func(q QueryOptions, v float64) QueryOptions { q.BM25B = Float(v); return q }, func(q QueryOptions) *float64 { return q.BM25B }, 0.75},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			resolve := func(in QueryOptions) *float64 {
+				t.Helper()
+				got, notes, err := resolveQuery(ProfileCustom, in)
+				if err != nil {
+					t.Fatalf("resolveQuery(custom, %+v): %v", in, err)
+				}
+				if notes != nil {
+					t.Errorf("resolveQuery(custom, %+v) reported the forced changes %+v, want none: custom forces nothing", in, notes)
+				}
+				return row.get(got)
+			}
+			if got := resolve(row.set(QueryOptions{}, 0)); got == nil || *got != 0 {
+				t.Errorf("Float(0) resolves to %s, want 0: an explicit zero is not the default", pointed(got))
+			}
+			if got := resolve(QueryOptions{}); got == nil || *got != row.defaults {
+				t.Errorf("a nil pointer resolves to %s, want the default %g", pointed(got), row.defaults)
+			}
+			if got := resolve(row.set(QueryOptions{}, -1)); got == nil || *got != row.defaults {
+				t.Errorf("Float(-1) resolves to %s, want the default %g: a negative number is a zero", pointed(got), row.defaults)
+			}
+		})
 	}
 }
 

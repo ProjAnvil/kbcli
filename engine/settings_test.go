@@ -565,7 +565,7 @@ func TestOptionsFromSettingsRoundTrip(t *testing.T) {
 		wantIndex := IndexOptions{
 			Profile:  ProfileLite,
 			Embedder: "local",
-			Ingest:   &IngestOptions{ChunkSize: defaultChunkSize, ChunkOverlap: defaultChunkOverlap, SectionSize: defaultSectionSize, ChunkStrategy: "auto"},
+			Ingest:   &IngestOptions{ChunkSize: defaultChunkSize, ChunkOverlap: Int(defaultChunkOverlap), SectionSize: defaultSectionSize, ChunkStrategy: "auto"},
 		}
 		if !reflect.DeepEqual(index, wantIndex) {
 			t.Errorf("the index options of the catalog's defaults are\n %+v\n want\n %+v", index, wantIndex)
@@ -587,14 +587,14 @@ func TestOptionsFromSettingsRoundTrip(t *testing.T) {
 			Profile:    ProfileCustom,
 			Embedder:   "rembed",
 			EmbedModel: "intfloat/multilingual-e5-base",
-			Ingest:     &IngestOptions{ChunkSize: 1200, ChunkOverlap: 150, SectionSize: 800, ChunkStrategy: "fixed", ExcludeHidden: true},
+			Ingest:     &IngestOptions{ChunkSize: 1200, ChunkOverlap: Int(150), SectionSize: 800, ChunkStrategy: "fixed", ExcludeHidden: true},
 		}
 		if !reflect.DeepEqual(index, wantIndex) {
 			t.Errorf("the index options are\n %+v\n want\n %+v", index, wantIndex)
 		}
 		wantQuery := QueryOptions{
 			TopK: 10, CandidateK: 60, BM25TopK: 33, RetrievalMethod: "vector",
-			HybridVectorWeight: 0.35, RRFK: 17, BM25K1: 1.25, BM25B: 0.6, MinScore: 0.2,
+			HybridVectorWeight: Float(0.35), RRFK: 17, BM25K1: Float(1.25), BM25B: Float(0.6), MinScore: 0.2,
 			ContextExpand: 2, ContextCharBudget: 8000, ContextMaxChunkChars: 2000,
 			RerankEnabled: true, RerankType: "cross_encoder", RerankTopN: 12,
 			RerankModel: "bge-reranker-v2-m3", RerankModelDir: "/models/bge",
@@ -626,20 +626,58 @@ func TestOptionsFromSettingsRoundTrip(t *testing.T) {
 		}
 	})
 
-	t.Run("a chunk_overlap of 0 is the default", func(t *testing.T) {
-		// A zero overlap in IngestOptions reads as the default (ruling P69),
-		// and the options say so rather than hold a 0 that means something else.
-		in := withSettings(t, Settings{"chunk_overlap": "0"})
-		_, index, _, issues := OptionsFromSettings(in)
-		if len(issues) != 0 {
-			t.Fatalf("a chunk_overlap of 0 converts with the issues %+v, want none: it is inside the range", issues)
+	t.Run("a 0 is kept, and an absent key is the default", func(t *testing.T) {
+		// Ruling 14, which supersedes P69: the four settings whose range
+		// includes 0 are pointers in the typed form, so a 0 goes round as 0
+		// and only an absent key reads as the default.
+		zeroKeys := []string{"chunk_overlap", "hybrid_vector_weight", "bm25_k1", "bm25_b"}
+		zeros := Settings{}
+		for _, key := range zeroKeys {
+			zeros[key] = "0"
 		}
-		if index.Ingest == nil || index.Ingest.ChunkOverlap != defaultChunkOverlap {
-			t.Errorf("a chunk_overlap of 0 converts to %+v, want the default %d", index.Ingest, defaultChunkOverlap)
+		in := withSettings(t, zeros)
+		_, index, query, issues := OptionsFromSettings(in)
+		if len(issues) != 0 {
+			t.Fatalf("a 0 for each of %v converts with the issues %+v, want none: 0 is inside every range", zeroKeys, issues)
+		}
+		if index.Ingest == nil || index.Ingest.ChunkOverlap == nil || *index.Ingest.ChunkOverlap != 0 {
+			t.Errorf("a chunk_overlap of 0 converts to %+v, want a pointer to 0", index.Ingest)
+		}
+		if query.HybridVectorWeight == nil || *query.HybridVectorWeight != 0 ||
+			query.BM25K1 == nil || *query.BM25K1 != 0 ||
+			query.BM25B == nil || *query.BM25B != 0 {
+			t.Errorf("a 0 converts to hybrid_vector_weight %v, bm25_k1 %v and bm25_b %v, want a pointer to 0 for each", query.HybridVectorWeight, query.BM25K1, query.BM25B)
 		}
 		effective, _ := ApplyProfile(in)
-		if effective["chunk_overlap"] != "200" {
-			t.Errorf("the effective settings hold chunk_overlap %q, want the default 200", effective["chunk_overlap"])
+		for _, key := range zeroKeys {
+			if effective[key] != "0" {
+				t.Errorf("the effective settings hold %s %q, want the 0 that went in", key, effective[key])
+			}
+		}
+
+		// An absent key is a nil pointer in the query options, which resolves
+		// to the default; the ingest options come back with it filled.
+		absent := Settings{}
+		for key, value := range catalogDefaults(t) {
+			if !slices.Contains(zeroKeys, key) {
+				absent[key] = value
+			}
+		}
+		_, index, query, issues = OptionsFromSettings(absent)
+		if len(issues) != 0 {
+			t.Fatalf("settings without %v convert with the issues %+v, want none: an absent key is the default", zeroKeys, issues)
+		}
+		if index.Ingest == nil || index.Ingest.ChunkOverlap == nil || *index.Ingest.ChunkOverlap != defaultChunkOverlap {
+			t.Errorf("an absent chunk_overlap converts to %+v, want the default %d", index.Ingest, defaultChunkOverlap)
+		}
+		if query.HybridVectorWeight != nil || query.BM25K1 != nil || query.BM25B != nil {
+			t.Errorf("absent keys convert to hybrid_vector_weight %v, bm25_k1 %v and bm25_b %v, want nil for each", query.HybridVectorWeight, query.BM25K1, query.BM25B)
+		}
+		effective, _ = ApplyProfile(absent)
+		for key, want := range map[string]string{"chunk_overlap": "200", "hybrid_vector_weight": "0.5", "bm25_k1": "1.5", "bm25_b": "0.75"} {
+			if effective[key] != want {
+				t.Errorf("the effective settings hold %s %q for an absent key, want the default %q", key, effective[key], want)
+			}
 		}
 	})
 
@@ -660,7 +698,7 @@ func TestOptionsFromSettingsRoundTrip(t *testing.T) {
 		if index.Embedder != "" || index.EmbedModel != "" {
 			t.Errorf("an absent embedder and embed_model convert to %q and %q, want both empty: the profile's own", index.Embedder, index.EmbedModel)
 		}
-		if want := (&IngestOptions{ChunkSize: defaultChunkSize, ChunkOverlap: defaultChunkOverlap, SectionSize: defaultSectionSize, ChunkStrategy: "auto"}); !reflect.DeepEqual(index.Ingest, want) {
+		if want := (&IngestOptions{ChunkSize: defaultChunkSize, ChunkOverlap: Int(defaultChunkOverlap), SectionSize: defaultSectionSize, ChunkStrategy: "auto"}); !reflect.DeepEqual(index.Ingest, want) {
 			t.Errorf("the ingest options are %+v, want the defaults %+v", index.Ingest, want)
 		}
 		// The query options come back as written: every absent key is a zero
@@ -680,7 +718,7 @@ func TestOptionsFromSettingsRoundTrip(t *testing.T) {
 			t.Errorf("no settings convert to profile %q, index %+v, query %+v and issues %+v, want lite, an empty embedder and the zero query options",
 				profile, index, query, issues)
 		}
-		if !reflect.DeepEqual(index.Ingest, &IngestOptions{ChunkSize: defaultChunkSize, ChunkOverlap: defaultChunkOverlap, SectionSize: defaultSectionSize, ChunkStrategy: "auto"}) {
+		if !reflect.DeepEqual(index.Ingest, &IngestOptions{ChunkSize: defaultChunkSize, ChunkOverlap: Int(defaultChunkOverlap), SectionSize: defaultSectionSize, ChunkStrategy: "auto"}) {
 			t.Errorf("no settings convert to the ingest options %+v, want the defaults", index.Ingest)
 		}
 		if _, resolved, _ := ApplyProfileOptions(index, query); !sameOptions(resolved, queryDefaults) {

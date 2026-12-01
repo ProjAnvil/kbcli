@@ -426,20 +426,22 @@ func stageFrom(r retrieval.Run) StageReport {
 }
 
 // retrievalSettings is what the retrieval pipeline reads of the resolved
-// options. embedder names the embedder in use, which the pipeline only quotes
-// in an error that says which embedder cannot rerank. The options the agent
-// reads, the evidence budget, the intent mode and the agent's own, are not
-// the pipeline's.
+// options: q has been through resolveQuery or ApplyProfileOptions, so its
+// HybridVectorWeight, BM25K1 and BM25B hold a pointer, and what each points to
+// is passed on as it is, a 0 included (spec §19 ruling 14). embedder names the
+// embedder in use, which the pipeline only quotes in an error that says which
+// embedder cannot rerank. The options the agent reads, the evidence budget,
+// the intent mode and the agent's own, are not the pipeline's.
 func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
 	return retrieval.Settings{
 		TopK:               q.TopK,
 		CandidateK:         q.CandidateK,
 		BM25TopK:           q.BM25TopK,
 		RetrievalMethod:    q.RetrievalMethod,
-		HybridVectorWeight: q.HybridVectorWeight,
+		HybridVectorWeight: *q.HybridVectorWeight,
 		RRFK:               q.RRFK,
-		BM25K1:             q.BM25K1,
-		BM25B:              q.BM25B,
+		BM25K1:             *q.BM25K1,
+		BM25B:              *q.BM25B,
 		MinScore:           q.MinScore,
 		ContextExpand:      q.ContextExpand,
 		KBLanguage:         q.KBLanguage,

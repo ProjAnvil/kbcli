@@ -14,6 +14,7 @@ import (
 
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
+	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
 	"github.com/projanvil/langchain-golang/core/runnables"
@@ -888,6 +889,75 @@ func TestSearchPassesTheOptionsToThePipeline(t *testing.T) {
 			t.Errorf("Forced = %+v, want %+v", out.KBs[0].Forced, want)
 		}
 	})
+}
+
+// settingsRecorder is a knowledge base's retriever with the settings of every
+// Run it was handed, as the engine passed them.
+type settingsRecorder struct {
+	retrieval.TracedRetriever
+	settings []retrieval.Settings
+}
+
+func (r *settingsRecorder) Run(ctx context.Context, s retrieval.Settings, in retrieval.Input) (retrieval.Result, error) {
+	r.settings = append(r.settings, s)
+	return r.TracedRetriever.Run(ctx, s, in)
+}
+
+// TestSearchPassesAnExplicitZeroToTheRetrievalSettings pins ruling 14 where it
+// reaches the pipeline: the three settings whose legal range includes 0 arrive
+// in retrieval.Settings as the 0 a host passed with engine.Float, and as their
+// default when the host passed nil. Before the ruling a 0 read as the default
+// all the way down.
+func TestSearchPassesAnExplicitZeroToTheRetrievalSettings(t *testing.T) {
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := KB{ID: kbID, Root: searchDocs(t)}
+	indexed(t, e, kb.Root, "v1")
+	// A retriever is built the first time a knowledge base is searched, so the
+	// recorder is put behind the builder before that.
+	var recorder *settingsRecorder
+	stubRetriever(t, func(inner retrieval.TracedRetriever) (retrieval.TracedRetriever, error) {
+		recorder = &settingsRecorder{TracedRetriever: inner}
+		return recorder, nil
+	})
+
+	rows := []struct {
+		name     string
+		set      func(*QueryOptions, float64)
+		get      func(retrieval.Settings) float64
+		defaults float64
+	}{
+		{"hybrid_vector_weight", func(q *QueryOptions, v float64) { q.HybridVectorWeight = Float(v) }, func(s retrieval.Settings) float64 { return s.HybridVectorWeight }, 0.5},
+		{"bm25_k1", func(q *QueryOptions, v float64) { q.BM25K1 = Float(v) }, func(s retrieval.Settings) float64 { return s.BM25K1 }, 1.5},
+		{"bm25_b", func(q *QueryOptions, v float64) { q.BM25B = Float(v) }, func(s retrieval.Settings) float64 { return s.BM25B }, 0.75},
+	}
+	for _, row := range rows {
+		for _, given := range []struct {
+			name string
+			pass func(*QueryOptions)
+			want float64
+		}{
+			{"engine.Float(0) reaches the pipeline as 0", func(q *QueryOptions) { row.set(q, 0) }, 0},
+			{"nil reaches the pipeline as the default", func(*QueryOptions) {}, row.defaults},
+		} {
+			t.Run(row.name+": "+given.name, func(t *testing.T) {
+				req := lenient(kb, "retry policy")
+				given.pass(&req.Options)
+				// The retriever, and with it the recorder, is built by the first search.
+				before := 0
+				if recorder != nil {
+					before = len(recorder.settings)
+				}
+				mustSearch(t, e, req)
+				if len(recorder.settings) != before+1 {
+					t.Fatalf("the pipeline ran %d times for one search, want once", len(recorder.settings)-before)
+				}
+				if got := row.get(recorder.settings[before]); got != given.want {
+					t.Errorf("the pipeline was handed %g, want %g", got, given.want)
+				}
+			})
+		}
+	}
 }
 
 func TestSearchCanceled(t *testing.T) {

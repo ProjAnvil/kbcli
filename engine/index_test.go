@@ -658,13 +658,13 @@ func TestProfileEmbedderRules(t *testing.T) {
 			in   *IngestOptions
 			want IngestOptions
 		}{
-			{"no options", nil, IngestOptions{ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 1000, ChunkStrategy: "auto"}},
-			{"an empty struct", &IngestOptions{}, IngestOptions{ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 1000, ChunkStrategy: "auto"}},
-			{"only hidden files excluded", &IngestOptions{ExcludeHidden: true}, IngestOptions{ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 1000, ChunkStrategy: "auto", ExcludeHidden: true}},
-			{"a chunk size", &IngestOptions{ChunkSize: 1200}, IngestOptions{ChunkSize: 1200, ChunkOverlap: 200, SectionSize: 1000, ChunkStrategy: "auto"}},
-			{"an overlap of 0, a zero field like any other", &IngestOptions{ChunkOverlap: 0}, IngestOptions{ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 1000, ChunkStrategy: "auto"}},
-			{"negative sizes", &IngestOptions{ChunkSize: -5, ChunkOverlap: -1}, IngestOptions{ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 1000, ChunkStrategy: "auto"}},
-			{"the fixed strategy", &IngestOptions{ChunkStrategy: "fixed", SectionSize: 700}, IngestOptions{ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 700, ChunkStrategy: "fixed"}},
+			{"no options", nil, IngestOptions{ChunkSize: 4000, ChunkOverlap: Int(200), SectionSize: 1000, ChunkStrategy: "auto"}},
+			{"an empty struct", &IngestOptions{}, IngestOptions{ChunkSize: 4000, ChunkOverlap: Int(200), SectionSize: 1000, ChunkStrategy: "auto"}},
+			{"only hidden files excluded", &IngestOptions{ExcludeHidden: true}, IngestOptions{ChunkSize: 4000, ChunkOverlap: Int(200), SectionSize: 1000, ChunkStrategy: "auto", ExcludeHidden: true}},
+			{"a chunk size", &IngestOptions{ChunkSize: 1200}, IngestOptions{ChunkSize: 1200, ChunkOverlap: Int(200), SectionSize: 1000, ChunkStrategy: "auto"}},
+			{"an overlap of 0 is a real zero", &IngestOptions{ChunkOverlap: Int(0)}, IngestOptions{ChunkSize: 4000, ChunkOverlap: Int(0), SectionSize: 1000, ChunkStrategy: "auto"}},
+			{"negative sizes", &IngestOptions{ChunkSize: -5, ChunkOverlap: Int(-1)}, IngestOptions{ChunkSize: 4000, ChunkOverlap: Int(200), SectionSize: 1000, ChunkStrategy: "auto"}},
+			{"the fixed strategy", &IngestOptions{ChunkStrategy: "fixed", SectionSize: 700}, IngestOptions{ChunkSize: 4000, ChunkOverlap: Int(200), SectionSize: 700, ChunkStrategy: "fixed"}},
 		}
 		for _, tt := range rows {
 			t.Run(tt.name, func(t *testing.T) {
@@ -672,11 +672,11 @@ func TestProfileEmbedderRules(t *testing.T) {
 				if err != nil {
 					t.Fatalf("indexOptionsFor(Ingest %+v): %v", tt.in, err)
 				}
-				if res.Ingest != tt.want {
+				if !reflect.DeepEqual(res.Ingest, tt.want) {
 					t.Errorf("the ingest options are %+v, want %+v", res.Ingest, tt.want)
 				}
 				// The signature carries the same four numbers and names.
-				if sig.ChunkSize != tt.want.ChunkSize || sig.ChunkOverlap != tt.want.ChunkOverlap ||
+				if sig.ChunkSize != tt.want.ChunkSize || sig.ChunkOverlap != *tt.want.ChunkOverlap ||
 					sig.SectionSize != tt.want.SectionSize || sig.ChunkStrategy != tt.want.ChunkStrategy ||
 					sig.ExcludeHidden != tt.want.ExcludeHidden {
 					t.Errorf("the signature records %+v, want the ingest options %+v", sig, tt.want)
@@ -1121,7 +1121,7 @@ func TestUpdateChunksWithTheRecordedIngestOptions(t *testing.T) {
 	root := docsDir(t, t.TempDir(), map[string]string{"a.md": longBody})
 	kb := KB{ID: kbID, Root: root}
 	// An overlap of its own, so that the default would be another chunking.
-	recorded := IngestOptions{ChunkSize: 100, ChunkOverlap: 50, ChunkStrategy: "fixed"}
+	recorded := IngestOptions{ChunkSize: 100, ChunkOverlap: Int(50), ChunkStrategy: "fixed"}
 	_, err := e.Index(context.Background(), kb, IndexOptions{Ingest: &recorded, SourceTag: "v1"}, nil)
 	if err != nil {
 		t.Fatalf("Index with chunk_size 100: %v", err)
@@ -1148,9 +1148,9 @@ func TestUpdateChunksWithTheRecordedIngestOptions(t *testing.T) {
 
 	// A file that records a zero overlap is chunked with none: kbcli's own
 	// index command writes one for a user who set chunk_overlap to 0, and an
-	// update that read the 0 as the default would mix two chunkings. Such a
-	// file cannot be built through IndexOptions, where a zero is the default,
-	// so it is written by hand.
+	// update that read the 0 as the default would mix two chunkings. It is
+	// written by hand here, so that the test goes by the file's record alone;
+	// TestIndexKeepsAnExplicitZeroOverlap builds one through IndexOptions.
 	t.Run("a recorded overlap of 0 is used as recorded", func(t *testing.T) {
 		stubLoader(t, nil)
 		e := mustOpen(t, Options{})
@@ -1198,6 +1198,89 @@ func TestUpdateChunksWithTheRecordedIngestOptions(t *testing.T) {
 			t.Errorf("b.md is chunked into %d passages after the update that differ from a.md's %d, want the same passages: chunked with the recorded overlap of 0, not the default", len(got), len(aBodies))
 		}
 	})
+}
+
+// TestIndexKeepsAnExplicitZeroOverlap pins ruling 14 for the one ingest setting
+// whose legal range includes 0: an Index with engine.Int(0) chunks with no
+// overlap and records chunk_overlap=0, and a Status that passes the same option
+// finds nothing stale; a nil one chunks with 200 and records that. Before the
+// ruling a 0 read as the default, so a user who set chunk_overlap to 0 could
+// not get an index built that way.
+func TestIndexKeepsAnExplicitZeroOverlap(t *testing.T) {
+	rows := []struct {
+		name    string
+		overlap *int
+		builds  int    // the overlap the build chunks with
+		want    string // what the signature records for it
+	}{
+		{"engine.Int(0) builds with no overlap", Int(0), 0, "chunk_overlap=0"},
+		{"nil builds with the default overlap", nil, defaultChunkOverlap, "chunk_overlap=200"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			stubLoader(t, nil)
+			e := mustOpen(t, Options{})
+			// The fixed splitter, where the overlap alone decides the cut: the
+			// per-extension chunkers cap a section by section_size.
+			root := realPath(t, docsDir(t, t.TempDir(), map[string]string{"a.md": longText}))
+			kb := KB{ID: kbID, Root: root}
+			opts := &IngestOptions{ChunkStrategy: "fixed", ChunkOverlap: row.overlap}
+			info, err := e.Index(context.Background(), kb, IndexOptions{Ingest: opts, SourceTag: "v1"}, nil)
+			if err != nil {
+				t.Fatalf("Index with chunk_overlap %v: %v", row.overlap, err)
+			}
+			for _, where := range []struct{ name, signature string }{
+				{"IndexInfo.Signature", info.Signature},
+				{"the file's header", peek(t, indexPath(root)).BuildSignature},
+			} {
+				if !strings.Contains(where.signature, "|"+row.want+"|") {
+					t.Errorf("%s is %s, want it to hold %s", where.name, where.signature, row.want)
+				}
+			}
+
+			// The build chunked with that overlap and no other: its passages are
+			// those the splitter cuts with it, and not those of the other one.
+			// Everything else is the engine's ingest default, so that the
+			// overlap alone differs between the two cuts.
+			cut := ingest.DefaultOptions()
+			cut.ChunkSize, cut.SectionSize, cut.ChunkStrategy, cut.ChunkOverlap = defaultChunkSize, defaultSectionSize, "fixed", row.builds
+			res, err := ingest.ChunkFile(root, filepath.Join(root, "a.md"), cut)
+			if err != nil {
+				t.Fatalf("ChunkFile with an overlap of %d: %v", row.builds, err)
+			}
+			_, bySource := readIndex(t, indexPath(root))
+			if got, want := chunkBodies(bySource["a.md"]), chunkBodies(res.Chunks); !slices.Equal(got, want) {
+				t.Errorf("a.md was chunked into %d passages that differ from the %d cut with an overlap of %d", len(got), len(want), row.builds)
+			}
+			other := cut
+			other.ChunkOverlap = defaultChunkOverlap - row.builds
+			otherRes, err := ingest.ChunkFile(root, filepath.Join(root, "a.md"), other)
+			if err != nil {
+				t.Fatalf("ChunkFile with an overlap of %d: %v", other.ChunkOverlap, err)
+			}
+			if slices.Equal(chunkBodies(otherRes.Chunks), chunkBodies(res.Chunks)) {
+				t.Fatalf("the fixture cuts alike with an overlap of %d and of %d, so it cannot tell the two apart", row.builds, other.ChunkOverlap)
+			}
+
+			// Status reads the same option as what the index was built with.
+			st, err := e.Status(context.Background(), []KB{kb}, StatusRequest{Ingest: opts})
+			if err != nil {
+				t.Fatalf("Status with the same chunk_overlap: %v", err)
+			}
+			if st[0].State != KBReady || len(st[0].Index.StaleFields) != 0 {
+				t.Errorf("Status with chunk_overlap %v reports %s with the stale fields %v, want ready with none", row.overlap, st[0].State, st[0].Index.StaleFields)
+			}
+			// And it reads the 0, it does not skip it: the other overlap is stale.
+			otherOpts := &IngestOptions{ChunkStrategy: "fixed", ChunkOverlap: Int(other.ChunkOverlap)}
+			st, err = e.Status(context.Background(), []KB{kb}, StatusRequest{Ingest: otherOpts})
+			if err != nil {
+				t.Fatalf("Status with chunk_overlap %d: %v", other.ChunkOverlap, err)
+			}
+			if st[0].State != KBStale || !slices.Equal(st[0].Index.StaleFields, []string{"chunk_overlap"}) {
+				t.Errorf("Status with chunk_overlap %d reports %s with the stale fields %v, want stale with chunk_overlap alone", other.ChunkOverlap, st[0].State, st[0].Index.StaleFields)
+			}
+		})
+	}
 }
 
 func TestUpdateUsesTheRecordedEmbedder(t *testing.T) {

@@ -74,16 +74,18 @@ const (
 )
 
 // QueryOptions are query-time. Passed on every call. Never invalidates an
-// index. A zero value means the profile default.
+// index. A zero value means the profile default, but for the three fields a
+// host sets through Float: there a nil pointer is the default and a pointer to
+// 0 is 0 (spec §19 ruling 14).
 type QueryOptions struct {
 	TopK                 int
 	CandidateK           int
 	BM25TopK             int
 	RetrievalMethod      string
-	HybridVectorWeight   float64
+	HybridVectorWeight   *float64 // nil = 0.5; engine.Float(0) is a real zero (spec §19 ruling 14)
 	RRFK                 int
-	BM25K1               float64
-	BM25B                float64
+	BM25K1               *float64 // nil = 1.5; engine.Float(0) is a real zero
+	BM25B                *float64 // nil = 0.75; engine.Float(0) is a real zero
 	MinScore             float64
 	ContextExpand        int
 	ContextCharBudget    int
@@ -111,6 +113,13 @@ type QueryOptions struct {
 // Bool returns a pointer to b, for the one QueryOptions field a host must be
 // able to set to false on purpose: CondenseEnabled.
 func Bool(b bool) *bool { return &b }
+
+// Float returns a pointer to f, for the three float fields whose legal range
+// includes 0.
+func Float(f float64) *float64 { return &f }
+
+// Int returns a pointer to i, for IngestOptions.ChunkOverlap.
+func Int(i int) *int { return &i }
 
 // ForcedReason is why a profile forced a setting. It is what a host branches
 // on; the words of a note are for a person.
@@ -207,9 +216,9 @@ func forcedEmbedder(profile Profile) (string, ForcedReason) {
 // query comes back with its defaults filled, as QueryOptions documents that a
 // zero value is the default, and the profile applied on top: a profile forces
 // exactly the settings it requires, and a host's other choices stand (a lite
-// user's top_k stays what it set). Under custom nothing is forced, but one
-// combination is flagged: the hash embedder with reranking on and the bundled
-// reranker, which is English-only.
+// user's top_k stays what it set, and an explicit 0 stays 0). Under custom
+// nothing is forced, but one combination is flagged: the hash embedder with
+// reranking on and the bundled reranker, which is English-only.
 func ApplyProfileOptions(index IndexOptions, query QueryOptions) (IndexOptions, QueryOptions, []PolicyNote) {
 	index, notes := forceIndexProfile(index)
 	query = withQueryDefaults(query)
@@ -307,8 +316,11 @@ func resolveQuery(profile Profile, in QueryOptions) (QueryOptions, []PolicyNote,
 // withQueryDefaults reads every zero of in as the default of its field: the
 // contract's list of defaults, which are those of kbcli's own default
 // configuration (task 1.10 pins that; the engine cannot import the package
-// that holds them). A nil CondenseEnabled is on (decision A3). RerankModelDir,
-// RerankBaseURL and RerankAPIKey have no default, and FSDeny is the host's.
+// that holds them). A nil CondenseEnabled is on (decision A3). For
+// HybridVectorWeight, BM25K1 and BM25B a nil pointer is the default and what a
+// pointer holds is kept, 0 included (spec §19 ruling 14); what comes back holds
+// a pointer for each. RerankModelDir, RerankBaseURL and RerankAPIKey have no
+// default, and FSDeny is the host's.
 func withQueryDefaults(in QueryOptions) QueryOptions {
 	if in.TopK <= 0 {
 		in.TopK = 6
@@ -322,17 +334,20 @@ func withQueryDefaults(in QueryOptions) QueryOptions {
 	if in.RetrievalMethod == "" {
 		in.RetrievalMethod = RetrievalHybrid
 	}
-	if in.HybridVectorWeight <= 0 {
-		in.HybridVectorWeight = 0.5
+	// The three fields a host sets through Float keep a 0 (spec §19 ruling
+	// 14); a nil pointer, and a negative number as everywhere else, are the
+	// default.
+	if in.HybridVectorWeight == nil || *in.HybridVectorWeight < 0 {
+		in.HybridVectorWeight = Float(0.5)
 	}
 	if in.RRFK <= 0 {
 		in.RRFK = 60
 	}
-	if in.BM25K1 <= 0 {
-		in.BM25K1 = 1.5
+	if in.BM25K1 == nil || *in.BM25K1 < 0 {
+		in.BM25K1 = Float(1.5)
 	}
-	if in.BM25B <= 0 {
-		in.BM25B = 0.75
+	if in.BM25B == nil || *in.BM25B < 0 {
+		in.BM25B = Float(0.75)
 	}
 	if in.MinScore < 0 {
 		in.MinScore = 0

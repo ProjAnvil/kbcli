@@ -124,12 +124,14 @@ func rootContains(parent, dir string) bool {
 // IngestOptions are the settings of chunking. Each one changes the text the
 // embedder sees, so each is sealed into the index file and compared by Status.
 //
-// A nil *IngestOptions is the defaults, and so is every zero field inside one,
+// A nil *IngestOptions is the defaults, and so is every zero field inside one
 // as the contract's ingest defaults say: chunk_size 4000, chunk_overlap 200,
-// section_size 1000, chunk_strategy auto and exclude_hidden off.
+// section_size 1000, chunk_strategy auto and exclude_hidden off. ChunkOverlap
+// is the exception (spec §19 ruling 14): a nil pointer is the default and
+// engine.Int(0) is an overlap of none.
 type IngestOptions struct {
 	ChunkSize     int
-	ChunkOverlap  int
+	ChunkOverlap  *int // nil = 200; engine.Int(0) is a real zero (spec §19 ruling 14)
 	SectionSize   int
 	ChunkStrategy string // "auto" | "fixed"
 	ExcludeHidden bool

@@ -72,7 +72,7 @@ func indexOptionsFor(in IndexOptions) (resolvedIndex, index.SignatureInput, []Po
 	res := resolvedIndex{Ingest: ing, Embedder: choice.Provider, EmbedModel: choice.Model, SourceTag: in.SourceTag}
 	sig := index.SignatureInput{
 		ChunkSize:     ing.ChunkSize,
-		ChunkOverlap:  ing.ChunkOverlap,
+		ChunkOverlap:  *ing.ChunkOverlap,
 		SectionSize:   ing.SectionSize,
 		ChunkStrategy: ing.ChunkStrategy,
 		ExcludeHidden: ing.ExcludeHidden,
@@ -99,13 +99,17 @@ func resolveIngest(in *IngestOptions) (IngestOptions, error) {
 }
 
 // withIngestDefaults reads every zero of in as the default of its field, as
-// IngestOptions documents.
+// IngestOptions documents. ChunkOverlap reads a nil pointer as the default and
+// keeps what a pointer holds, and comes back as a pointer, so that what a
+// build chunks with is never a nil dereference.
 func withIngestDefaults(in IngestOptions) IngestOptions {
 	if in.ChunkSize <= 0 {
 		in.ChunkSize = defaultChunkSize
 	}
-	if in.ChunkOverlap <= 0 {
-		in.ChunkOverlap = defaultChunkOverlap
+	// A nil overlap is the default, and so is a negative one; a pointer to 0 is
+	// an overlap of none (spec §19 ruling 14).
+	if in.ChunkOverlap == nil || *in.ChunkOverlap < 0 {
+		in.ChunkOverlap = Int(defaultChunkOverlap)
 	}
 	if in.SectionSize <= 0 {
 		in.SectionSize = defaultSectionSize
@@ -122,7 +126,7 @@ func withIngestDefaults(in IngestOptions) IngestOptions {
 // real limit. A nil emb adds none: a walk needs no counter.
 func ingestOptions(ing IngestOptions, emb embed.Embedder, indexPath string) ingest.Options {
 	opts := ingest.DefaultOptions()
-	opts.ChunkSize, opts.ChunkOverlap, opts.SectionSize = ing.ChunkSize, ing.ChunkOverlap, ing.SectionSize
+	opts.ChunkSize, opts.ChunkOverlap, opts.SectionSize = ing.ChunkSize, *ing.ChunkOverlap, ing.SectionSize
 	opts.ChunkStrategy, opts.ExcludeHidden = ing.ChunkStrategy, ing.ExcludeHidden
 	if counter, ok := embed.TokenCounterOf(emb); ok {
 		opts.TokenCounter = counter
@@ -401,7 +405,7 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	if built, ok := index.ParseSignature(h.BuildSignature); ok {
 		ing = IngestOptions{
 			ChunkSize:     built.ChunkSize,
-			ChunkOverlap:  built.ChunkOverlap,
+			ChunkOverlap:  Int(built.ChunkOverlap),
 			SectionSize:   built.SectionSize,
 			ChunkStrategy: built.ChunkStrategy,
 			ExcludeHidden: built.ExcludeHidden,
