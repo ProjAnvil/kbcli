@@ -90,9 +90,9 @@ func runStrictMatrix(w Wiring) []matrixFailure {
 		out, err := w.Engine.Search(context.Background(), req)
 		check(name, err, code, stage, kb, reflect.DeepEqual(out, engine.SearchOutcome{}))
 	}
-	ask := func(name string, model *Model, question string, options engine.QueryOptions, hooks engine.Hooks, code engine.Code, stage engine.StageName) {
+	ask := func(name string, model *Model, question string, history []engine.Turn, options engine.QueryOptions, hooks engine.Hooks, code engine.Code, stage engine.StageName) {
 		req := engine.AskRequest{
-			KBs: []engine.KB{w.KB}, Question: question, Model: model,
+			KBs: []engine.KB{w.KB}, Question: question, History: history, Model: model,
 			Profile: engine.ProfileCustom, Options: options, Policy: engine.PolicyStrict,
 		}
 		out, err := w.Engine.Ask(context.Background(), req, hooks)
@@ -132,13 +132,26 @@ func runStrictMatrix(w Wiring) []matrixFailure {
 		nil, matrixOptions(w, "transform"), engine.CodeStageFailed, engine.StageTransform, "")
 	search("rerank", []engine.KB{w.KB}, "retry policy between attempts", Failing(FaultRerank),
 		nil, matrixOptions(w, "rerank"), engine.CodeStageFailed, engine.StageRerank, "")
-	ask("intent", Failing(FaultIntent), "what is the retry policy?",
+
+	// The same stage faults must fail an Ask as well (spec §3 and §6): a
+	// host reaches them through either call. The cases keep the stage under
+	// test enabled and every other model stage off, as the Search cases do.
+	ask("ask/condense", Failing(FaultCondense), "does it need a rebuild?", History(),
+		matrixOptions(w, "condense"), engine.Hooks{}, engine.CodeStageFailed, engine.StageCondense)
+	ask("ask/translation", Failing(FaultTranslation), "retry policy between attempts", nil,
+		matrixOptions(w, "translation"), engine.Hooks{}, engine.CodeStageFailed, engine.StageTranslation)
+	ask("ask/transform", Failing(FaultTransform), "retry policy between attempts", nil,
+		matrixOptions(w, "transform"), engine.Hooks{}, engine.CodeStageFailed, engine.StageTransform)
+	ask("ask/rerank", Failing(FaultRerank), "retry policy between attempts", nil,
+		matrixOptions(w, "rerank"), engine.Hooks{}, engine.CodeStageFailed, engine.StageRerank)
+
+	ask("intent", Failing(FaultIntent), "what is the retry policy?", nil,
 		matrixOptions(w, "intent"), engine.Hooks{}, engine.CodeStageFailed, engine.StageIntent)
-	ask("generation", Failing(FaultGeneration), "what is the retry policy?",
+	ask("generation", Failing(FaultGeneration), "what is the retry policy?", nil,
 		matrixOptions(w, "generation"), engine.Hooks{}, engine.CodeStageFailed, engine.StageGeneration)
 
 	streamModel := Failing(FaultGenStream)
-	ask("generation_stream", streamModel, "what is the retry policy?",
+	ask("generation_stream", streamModel, "what is the retry policy?", nil,
 		matrixOptions(w, "generation_stream"), engine.Hooks{OnDelta: func(string) {}},
 		engine.CodeStageFailed, engine.StageGeneration)
 	for _, call := range streamModel.Calls() {
