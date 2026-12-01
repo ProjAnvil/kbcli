@@ -63,6 +63,15 @@ against the 1.37 ms recorded right after the `pro` runs.
 | `pro` `local_maxsim` rerank, 50 candidates | 1 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
 | Model load | 1 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.20 ns per load, median over five runs (2.156 to 2.211), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent. | `go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
 
+| `lite` retrieval, no model calls | 2 | 2026-12-01 | apple-m5-pro | 1.30 ms per hybrid search: median 1,298,898 ns/op over five runs (1,293,927 to 1,302,211). 862,353 B/op, 186 allocs/op; 5% faster than the phase 0 baseline. | `go test ./engine/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 2 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 2 | 2026-12-01 | apple-m5-pro | local index of 2,124 chunks is 5,759,101 bytes: 2,711 bytes per chunk, unchanged from phase 0. | `go test ./engine/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 2 | 2026-12-01 | apple-m5-pro | not measured: capability arrives in phase 4 | none until phase 4 |
+| `Status` check, nothing changed | 2 | 2026-12-01 | apple-m5-pro | not measured: arrives in phase 3 | none until phase 3 |
+| Search latency during a full `pro` rebuild | 2 | 2026-12-01 | apple-m5-pro | not measured: model absent and rebuild beside search arrives in phase 3 | none until phase 3 |
+| `pro` `local_maxsim` rerank, 50 candidates | 2 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 2 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.115 ns per load, median over five runs (2.069 to 2.218), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent. | `go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
+
 ## Cross-compile record
 
 The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
@@ -85,6 +94,7 @@ EOF
 |---|---|---|---|---|---|---|---|
 | 0 | 2026-11-29 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 1 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
+| 2 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 
 ## Phase gate record
 
@@ -104,3 +114,17 @@ table above; each entry records the commit the gate ran on.
   SHA-256 equal to its line in `assets/model.sha256`.
 - `make fmt vet race test` with `KBCLI_BENCH_MODEL_ROOT` unset: 18 packages ok,
   so the no-model path is green.
+
+### Phase 2, 2026-12-01, commit `b588167`
+
+- The rows dated 2026-12-01 in phase 2's section above are this gate's
+  numbers; no §12 number regressed against phase 0 by more than 20 percent.
+  The `pro` rows are `not measured: model absent` because the gate ran with
+  `KBCLI_BENCH_MODEL_ROOT` unset.
+- `make fmt vet race test` green with `KBCLI_BENCH_MODEL_ROOT` unset;
+  `cd engine && GOWORK=off go test ./...` green; API golden green; the
+  protected CLI and TUI diff against `v0.4.1` has six added files and no
+  modification or deletion; all five `CGO_ENABLED=0` cross-compile targets
+  green.
+- §13 checked off in the plan README: strict matrix, one golden `Outcome`
+  per `Status`, and pinned intent.
