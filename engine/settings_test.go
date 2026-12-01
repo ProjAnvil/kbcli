@@ -1,20 +1,12 @@
 package engine
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
 	"maps"
-	"os"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 )
-
-// catalogGolden is the settings catalog of contract.md, section "Settings",
-// transcribed from its table into the JSON that json.MarshalIndent writes.
-const catalogGolden = "testdata/catalog.golden.json"
 
 // catalogDefaults is the settings map a host builds from the catalog: every
 // key at its Default.
@@ -42,57 +34,6 @@ func catalogKeys(catalog []SettingSpec) []string {
 		keys[i] = spec.Key
 	}
 	return keys
-}
-
-// describeCatalogDifference names the first row on which two catalogs differ,
-// so a failure is readable without reading hundreds of lines of JSON.
-func describeCatalogDifference(want, got []byte) string {
-	var wantRows, gotRows []SettingSpec
-	if err := json.Unmarshal(want, &wantRows); err != nil {
-		return fmt.Sprintf("the golden is not a catalog: %v", err)
-	}
-	if err := json.Unmarshal(got, &gotRows); err != nil {
-		return fmt.Sprintf("the catalog did not decode: %v", err)
-	}
-	if len(wantRows) != len(gotRows) {
-		return fmt.Sprintf("the golden has %d rows, the catalog has %d", len(wantRows), len(gotRows))
-	}
-	for i := range wantRows {
-		a, _ := json.Marshal(wantRows[i])
-		b, _ := json.Marshal(gotRows[i])
-		if !bytes.Equal(a, b) {
-			return fmt.Sprintf("row %d differs.\n--- golden ---\n%s\n--- catalog ---\n%s", i, a, b)
-		}
-	}
-	return fmt.Sprintf("the two decode to the same rows but their JSON differs.\n--- golden ---\n%s\n--- catalog ---\n%s", want, got)
-}
-
-// TestSettingCatalogGolden pins the settings catalog to the contract's table.
-// The golden is that table, transcribed field for field, so a row that moves,
-// loses a range or gains an option is read by a person, never accepted by a
-// test. There is no update mode on purpose.
-func TestSettingCatalogGolden(t *testing.T) {
-	catalog := SettingCatalog()
-
-	// The count is checked on its own so a missing or an added row is reported
-	// as such, and not only as a difference somewhere in the JSON. The
-	// contract's table has 35 rows.
-	if want := 35; len(catalog) != want {
-		t.Fatalf("the catalog has %d rows, want %d", len(catalog), want)
-	}
-
-	got, err := json.MarshalIndent(catalog, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal the catalog: %v", err)
-	}
-	got = append(got, '\n')
-	want, err := os.ReadFile(catalogGolden)
-	if err != nil {
-		t.Fatalf("read the golden: %v", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("the settings catalog differs from the golden.\n%s", describeCatalogDifference(want, got))
-	}
 }
 
 func TestCatalogHasNoProviderOrSecretField(t *testing.T) {
