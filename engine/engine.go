@@ -52,6 +52,8 @@ type Engine struct {
 	// unchanged. A Status on an open knowledge base reuses that snapshot.
 	statusMu    sync.Mutex
 	statusFiles map[string]coldSources
+
+	slots chan struct{} // one token per concurrent Index build
 }
 
 type coldSources struct {
@@ -69,6 +71,15 @@ type embedKey struct{ Provider, Model string }
 type embedEntry struct {
 	emb  embed.Embedder
 	info ModelInfo
+}
+
+// testHooks are white-box seams for the phase 3 swap tests. Both are nil in
+// production: BeforeSwap runs after the rename and before the pointer moves,
+// and AfterPublish runs after every publish.
+var testHooks struct {
+	sync.Mutex
+	BeforeSwap   func()
+	AfterPublish func(kb resolvedKB, rev *index.Revision)
 }
 
 // loadEmbedder builds an embedder for a provider and a model ref. It is a
@@ -108,6 +119,7 @@ func Open(opts Options) (*Engine, error) {
 		embedders:   make(map[embedKey]*embedEntry),
 		kbs:         newKBCache(),
 		statusFiles: make(map[string]coldSources),
+		slots:       make(chan struct{}, opts.IndexSlots),
 	}, nil
 }
 

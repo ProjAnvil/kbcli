@@ -98,12 +98,22 @@ type Source interface {
 	Published() *Revision
 }
 
+// Updater is a Source a writer can stage and commit. New and Load return one;
+// a retriever only ever asks for the narrower Source.
+type Updater interface {
+	Source
+	Stage() *Staged
+	Write(*Staged, string) (*Revision, error)
+	Publish(*Revision)
+	Commit(*Staged, string) error
+}
+
 // New creates an empty index rooted at root. Implemented in store.go.
-func New(emb embed.Embedder, root string) Source {
+func New(emb embed.Embedder, root string) Updater {
 	return newStore(emb, root)
 }
 
 // Load reads a kbcli vector file. Implemented in store.go.
-func Load(path string, emb embed.Embedder) (Source, error) {
+func Load(path string, emb embed.Embedder) (Updater, error) {
 	return loadStore(path, emb)
 }

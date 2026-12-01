@@ -371,6 +371,12 @@ func (st *Staged) SetSourceTag(tag string) { st.sourceTag = tag }
 // Len is the number of live chunks in the staged revision.
 func (st *Staged) Len() int { return st.live }
 
+// SetRevisionBase carries the number of a previous published revision into
+// this staged copy, so a rebuild from a fresh store continues the lineage.
+func (st *Staged) SetRevisionBase(num uint64) {
+	st.rev = &Revision{num: num}
+}
+
 // freeze turns the staged copy into an immutable revision. Metadata-only
 // changes keep the number; a change to the chunk set advances it.
 func (st *Staged) freeze() *Revision {

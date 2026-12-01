@@ -89,6 +89,22 @@ func (e *Engine) Status(ctx context.Context, kbs []KB, req StatusRequest) ([]KBS
 func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedIndex, signature index.SignatureInput, notes []PolicyNote, reqDeep bool) (KBStatus, error) {
 	st := KBStatus{KB: res.ID, Index: IndexInfo{KB: res.ID, Forced: notes}}
 
+	// A writer owns the write lock only for catch-up and the swap; a build
+	// marks building while it works without it. Neither state waits for a
+	// check: both are one read of this knowledge base's in-memory state.
+	if kb := e.kbs.lookup(res); kb != nil {
+		if !kb.mu.TryLock() {
+			st.State = KBUpdating
+			return st, nil
+		}
+		building := kb.building
+		kb.mu.Unlock()
+		if building {
+			st.State = KBBuilding
+			return st, nil
+		}
+	}
+
 	h, err := index.PeekHeader(res.IndexPath)
 	if errors.Is(err, os.ErrNotExist) {
 		st.State = KBMissing
@@ -194,7 +210,7 @@ func (e *Engine) changesOnDisk(ctx context.Context, res resolvedKB, want resolve
 	for _, state := range sources {
 		known[state.Path] = state
 	}
-	paths, changed, removed, err := ingest.CheckWithPaths(res.Root, "", known, deep, fileStateFor)
+	paths, changed, removed, err := ingest.CheckWithPaths(res.Root, "", known, deep, fileStateFor, ingestOptions(want.Ingest, nil, ""))
 	if err != nil {
 		return nil, nil, failed(res.ID, err)
 	}

@@ -280,6 +280,17 @@ type loadedKB struct {
 	ret   retrieval.TracedRetriever
 	rev   uint64
 	emb   embed.Embedder
+
+	// A build marks building while it runs without the write lock, then
+	// replays the updates it journaled before it swaps the new revision in.
+	building bool
+	journal  []updateDelta
+	readAt   map[string]index.FileState
+}
+
+// updateDelta is one update that succeeded while a build was running.
+type updateDelta struct {
+	Changed, Removed []string // relative, slash-separated paths
 }
 
 // openIndex is what a search runs over: the knowledge base's index in

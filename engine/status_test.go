@@ -344,8 +344,8 @@ func TestStatusNamesTheLiveRevision(t *testing.T) {
 	root := docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection, "b.md": oneSection})
 	kb := KB{ID: kbID, Root: root}
 	info := indexed(t, e, root, "v1")
-	if info.Revision < 2 {
-		t.Fatalf("the index was built at revision %d, want 2 or more: one build step per file", info.Revision)
+	if info.Revision < 1 {
+		t.Fatalf("the index was built at revision %d, want 1 or more: one published revision per build", info.Revision)
 	}
 	if got := statusOf(t, e, kb, StatusRequest{}).Index.Revision; got != info.Revision {
 		t.Errorf("Status names revision %d, want %d: the revision Index left the live index at", got, info.Revision)

@@ -190,6 +190,13 @@ func recordedEmbedderIn(domain string) (embedChoice, error) {
 // KB.IndexPath, and makes the result the knowledge base's live index. An
 // index file that is already there is replaced.
 //
+// The build runs off to the side: searches keep reading the published
+// revision and never wait for it. Updates applied while it runs are journaled
+// and replayed before the new revision is written; the files are checked once
+// more against the sizes and times recorded when the build read them. The
+// write happens before the swap, so a failure or a cancellation at any step
+// leaves the old revision and the old file in agreement.
+//
 // Zero chunks, for any reason, is a success that writes no file and leaves one
 // that is there untouched (spec §19 ruling 6); the returned Files and Chunks
 // say why nothing was built. A file that cannot be parsed fails the call.
@@ -215,24 +222,37 @@ func (e *Engine) Index(ctx context.Context, kb KB, opts IndexOptions, progress f
 	if err != nil {
 		return IndexInfo{}, err
 	}
-	return e.build(ctx, res, resolved, signature, notes, progress)
-}
-
-// build is Index under the knowledge base's writer lock.
-func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, signature index.SignatureInput, notes []PolicyNote, progress func(Progress)) (IndexInfo, error) {
-	kb := e.kbs.get(res)
-	kb.mu.Lock()
-	defer kb.mu.Unlock()
-	// Close may have run while this call waited for another writer.
+	entry := e.kbs.get(res)
+	entry.mu.Lock()
 	if err := e.checkOpen(); err != nil {
+		entry.mu.Unlock()
 		return IndexInfo{}, err
 	}
+	entry.building, entry.journal, entry.readAt = true, nil, nil
+	entry.mu.Unlock()
+	defer func() {
+		entry.mu.Lock()
+		entry.building = false
+		entry.mu.Unlock()
+	}()
+
+	select {
+	case e.slots <- struct{}{}:
+	case <-ctx.Done():
+		return IndexInfo{}, canceled(ctx, res.ID)
+	}
+	defer func() { <-e.slots }()
+	return e.buildBeside(ctx, res, entry, resolved, signature, notes, progress)
+}
+
+// buildBeside does the whole build with no knowledge base lock until the
+// catch-up and the swap at the end.
+func (e *Engine) buildBeside(ctx context.Context, res resolvedKB, entry *loadedKB, opts resolvedIndex, signature index.SignatureInput, notes []PolicyNote, progress func(Progress)) (IndexInfo, error) {
 	report := func(p Progress) {
 		if progress != nil {
 			progress(p)
 		}
 	}
-
 	report(Progress{Phase: PhaseLoadingModel})
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
@@ -242,7 +262,6 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 		return IndexInfo{}, forKB(res.ID, err)
 	}
 	ingestOpts := ingestOptions(opts.Ingest, emb, res.IndexPath)
-
 	paths, err := ingest.Walk(res.Root, ingestOpts)
 	if err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("walk %s: %w", res.Root, err))
@@ -252,7 +271,14 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 	}
 	report(Progress{Phase: PhaseScanning, FilesTotal: len(paths)})
 
-	store := index.New(emb, res.Root)
+	next := index.New(emb, res.Root).(index.Updater)
+	st := next.Stage()
+	// A rebuild carries the lineage of the revision already published, so
+	// its number advances even though it starts from a fresh store.
+	if live := e.kbs.live(entry); live != nil {
+		st.SetRevisionBase(live.Published().Num())
+	}
+	readAt := make(map[string]index.FileState, len(paths))
 	for i, p := range paths {
 		if err := canceled(ctx, res.ID); err != nil {
 			return IndexInfo{}, err
@@ -261,52 +287,151 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 		if err != nil {
 			return IndexInfo{}, failed(res.ID, fmt.Errorf("index %s: %w", p, err))
 		}
-		if err := store.Add(chunks.Chunks); err != nil {
+		if err := st.Add(chunks.Chunks); err != nil {
 			return IndexInfo{}, failed(res.ID, fmt.Errorf("embed %s: %w", p, err))
 		}
-		store.SetSource(chunks.State)
+		st.SetSource(chunks.State)
+		if chunks.State.Path != "" {
+			readAt[chunks.State.Path] = index.FileState{
+				Path: chunks.State.Path, Size: chunks.State.Size, ModTime: chunks.State.ModTime,
+			}
+		}
 		report(Progress{
 			Phase:      PhaseIndexing,
 			FilesDone:  i + 1,
 			FilesTotal: len(paths),
-			Chunks:     store.Len(),
+			Chunks:     st.Len(),
 			Current:    filepath.Base(p),
 		})
 	}
-	// Record the index-affecting settings and the host's tag in the file
-	// header, so a later call can tell what the index was built from.
-	store.SetBuildSignature(index.Signature(signature))
-	store.SetSourceTag(opts.SourceTag)
+	st.SetBuildSignature(index.Signature(signature))
+	st.SetSourceTag(opts.SourceTag)
 
 	info := IndexInfo{
 		KB:        res.ID,
 		Files:     len(paths),
-		Chunks:    store.Len(),
-		Revision:  store.Revision(),
+		Chunks:    st.Len(),
+		Revision:  next.Published().Num() + 1,
 		Signature: index.Signature(signature),
 		SourceTag: opts.SourceTag,
 		Forced:    notes,
 	}
 	// Nothing to index is not an error, and nothing is saved: saving the empty
 	// store would leave an empty file behind, or replace an index with one.
-	if store.Len() == 0 {
+	if st.Len() == 0 {
+		info.Revision = 0 // nothing was built or published
 		return info, nil
 	}
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
 	}
-	report(Progress{Phase: PhaseSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
-	// The report above may be the very place the host cancels from. Nothing is
-	// written once it has.
+	report(Progress{Phase: PhaseSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: st.Len()})
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
 	}
-	if err := store.Save(res.IndexPath); err != nil {
+
+	// Only from here on does the writer hold the lock: catch up, write and
+	// swap. Updates that landed during the build are in the journal.
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if err := e.checkOpen(); err != nil {
+		return IndexInfo{}, err
+	}
+	journal := append([]updateDelta(nil), entry.journal...)
+	if err := e.catchUp(ctx, res, st, journal, readAt, ingestOpts); err != nil {
+		return IndexInfo{}, err
+	}
+	info.Chunks = st.Len()
+	rev, err := next.Write(st, res.IndexPath)
+	if err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("save index: %w", err))
 	}
-	e.kbs.setLive(kb, store, emb)
+	testHooks.Lock()
+	before := testHooks.BeforeSwap
+	testHooks.Unlock()
+	if before != nil {
+		before()
+	}
+	if err := canceled(ctx, res.ID); err != nil {
+		return IndexInfo{}, err
+	}
+	next.Publish(rev)
+	e.kbs.setLive(entry, next, emb)
+	entry.journal = nil
+	info.Revision = rev.Num()
 	info.BuiltAt = time.Now()
+	testHooks.Lock()
+	after := testHooks.AfterPublish
+	testHooks.Unlock()
+	if after != nil {
+		after(res, rev)
+	}
 	return info, nil
+}
+
+// catchUp replays the updates the build journaled and then checks each source
+// against the size and time it had when the build read it. Both run under the
+// knowledge base's write lock, off the search path.
+func (e *Engine) catchUp(ctx context.Context, res resolvedKB, st *index.Staged, journal []updateDelta, readAt map[string]index.FileState, ingestOpts ingest.Options) error {
+	applyChanged := func(rel string) error {
+		p := filepath.Join(res.Root, filepath.FromSlash(rel))
+		chunks, err := ingest.ChunkFile(res.Root, p, ingestOpts)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				st.DropSource(rel)
+				return nil
+			}
+			return failed(res.ID, fmt.Errorf("catch up %s: %w", p, err))
+		}
+		if chunks.State.Path == "" {
+			return nil
+		}
+		st.DropSource(chunks.State.Path)
+		if err := st.Add(chunks.Chunks); err != nil {
+			return failed(res.ID, fmt.Errorf("catch up embed %s: %w", p, err))
+		}
+		st.SetSource(chunks.State)
+		return nil
+	}
+	for _, delta := range journal {
+		for _, rel := range delta.Changed {
+			if err := canceled(ctx, res.ID); err != nil {
+				return err
+			}
+			if err := applyChanged(rel); err != nil {
+				return err
+			}
+		}
+		for _, rel := range delta.Removed {
+			st.DropSource(rel)
+		}
+	}
+	changed, removed, err := ingest.CheckWith(res.Root, "", readAt, false, fileStateFor, ingestOpts)
+	if err != nil {
+		return failed(res.ID, err)
+	}
+	for _, p := range changed {
+		if err := canceled(ctx, res.ID); err != nil {
+			return err
+		}
+		if err := applyChanged(filepath.ToSlash(relPathOf(res.Root, p))); err != nil {
+			return err
+		}
+	}
+	for _, rel := range removed {
+		st.DropSource(rel)
+	}
+	return nil
+}
+
+// relPathOf is filepath.Rel with a single path, used when the check reports
+// absolute paths for files that moved during a build.
+func relPathOf(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return filepath.Base(path)
+	}
+	return rel
 }
 
 // Update brings the index of one knowledge base up to date with its folder:
@@ -322,31 +447,32 @@ func (e *Engine) build(ctx context.Context, res resolvedKB, opts resolvedIndex, 
 // The file is the authority on how the update chunks and embeds (spec §19
 // ruling 3): it chunks with the ingest options its signature records, and
 // embeds with the embedder its header records, whatever the host's profile.
-// So the errors are INDEX_NOT_FOUND when the file is missing; INDEX_INCOMPATIBLE
-// when it cannot be searched, because it stores another vector width or names
-// an embedder domain this kbcli does not know; and MODEL_UNAVAILABLE when the
-// recorded embedder cannot be loaded. That load follows the engine's
-// Options.AllowDownload, as an Index does; a search's never downloads.
-// INDEX_FAILED covers a file that cannot be read, walked, embedded or
-// written, and CANCELED a cancelled ctx, with nothing written. A file that is
-// gone between the walk and its read is no error: nothing is applied for it
-// (ruling P68).
+// The cheap check runs before any lock and before any model is loaded: with
+// nothing to apply this call embeds nothing, writes nothing and leaves the
+// file's modification time alone. The next revision is staged off to the
+// side, written to a hidden temp file and only then swapped in, so a search
+// in flight keeps the revision it took.
+//
+// So the errors are INDEX_NOT_FOUND when the file is missing;
+// INDEX_INCOMPATIBLE when it cannot be searched, because it stores another
+// vector width or names an embedder domain this kbcli does not know; and
+// MODEL_UNAVAILABLE when the recorded embedder cannot be loaded. That load
+// follows the engine's Options.AllowDownload, as an Index does; a search's
+// never downloads. INDEX_FAILED covers a file that cannot be read, walked,
+// embedded or written, and CANCELED a cancelled ctx, with nothing written. A
+// file that is gone between the check and its read is no error: nothing is
+// applied for it (ruling P68).
 //
 // progress may be nil and receives the same phases as Index's. IndexInfo
 // counts in Changed the files re-indexed and in Removed the ones dropped;
-// sourceTag is returned as given, and it is written even when both are 0.
+// sourceTag is returned as given and is written only when something was
+// applied, as "no change, no write" requires.
 func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, progress func(Progress)) (IndexInfo, error) {
 	res, err := e.resolveKB(kb)
 	if err != nil {
 		return IndexInfo{}, err
 	}
 	if err := canceled(ctx, res.ID); err != nil {
-		return IndexInfo{}, err
-	}
-	entry := e.kbs.get(res)
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if err := e.checkOpen(); err != nil {
 		return IndexInfo{}, err
 	}
 	report := func(p Progress) {
@@ -364,7 +490,6 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	if err != nil {
 		return IndexInfo{}, failed(res.ID, err)
 	}
-	// The width is judged here: the readers below fail on it as a read error.
 	if h.Dim != embed.Dim {
 		return IndexInfo{}, &Error{
 			Code:  CodeIndexIncompatible,
@@ -376,12 +501,56 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	if err != nil {
 		return IndexInfo{}, forKB(res.ID, err)
 	}
-
-	dir, isDir, err := resolveUpdateTarget(res.Root, target)
-	if err != nil {
+	if _, _, err := resolveUpdateTarget(res.Root, target); err != nil {
 		return IndexInfo{}, forKB(res.ID, err)
 	}
 
+	// The recorded sources come from the file: resident memory may be ahead
+	// of it only after a successful write, and a cold engine has none.
+	h2, _, payload, err := index.ReadPayload(res.IndexPath)
+	if err != nil {
+		return IndexInfo{}, failed(res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
+	}
+	sources := make(map[string]index.FileState, len(payload))
+	for _, state := range payload {
+		sources[state.Path] = state
+	}
+	// The recorded chunking decides which files are sources: a check that
+	// used the defaults would find files this index would never hold.
+	ing := withIngestDefaults(IngestOptions{})
+	if built, ok := index.ParseSignature(h2.BuildSignature); ok {
+		ing = IngestOptions{
+			ChunkSize:     built.ChunkSize,
+			ChunkOverlap:  Int(built.ChunkOverlap),
+			SectionSize:   built.SectionSize,
+			ChunkStrategy: built.ChunkStrategy,
+			ExcludeHidden: built.ExcludeHidden,
+		}
+	}
+	checkOpts := ingestOptions(ing, nil, res.IndexPath)
+	paths, changedPaths, removed, err := ingest.CheckWithPaths(res.Root, target, sources, false, fileStateFor, checkOpts)
+	if err != nil {
+		return IndexInfo{}, failed(res.ID, err)
+	}
+	if err := canceled(ctx, res.ID); err != nil {
+		return IndexInfo{}, err
+	}
+	if len(changedPaths) == 0 && len(removed) == 0 {
+		return IndexInfo{
+			KB:        res.ID,
+			Files:     len(sources),
+			Chunks:    len(payload),
+			Signature: h.BuildSignature,
+			SourceTag: sourceTag,
+		}, nil
+	}
+
+	entry := e.kbs.get(res)
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if err := e.checkOpen(); err != nil {
+		return IndexInfo{}, err
+	}
 	report(Progress{Phase: PhaseLoadingModel})
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
@@ -397,117 +566,81 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 			Cause: fmt.Errorf("the embedder loaded for the recorded domain %q reports the domain %q", h.EmbedderVersion, emb.Version()),
 		}
 	}
-	// The chunking the index was built with. A file that records none, as a
-	// version-1 file does not, is chunked with the defaults (ruling P60).
-	// What a file does record is used exactly as recorded, a zero overlap
-	// included: one index is never mixed across two chunkings.
-	ing := withIngestDefaults(IngestOptions{})
-	if built, ok := index.ParseSignature(h.BuildSignature); ok {
-		ing = IngestOptions{
-			ChunkSize:     built.ChunkSize,
-			ChunkOverlap:  Int(built.ChunkOverlap),
-			SectionSize:   built.SectionSize,
-			ChunkStrategy: built.ChunkStrategy,
-			ExcludeHidden: built.ExcludeHidden,
-		}
-	}
+	// A file that records none, as a version-1 file does not, is chunked with
+	// the defaults (ruling P60). What a file does record is used exactly as
+	// recorded, a zero overlap included.
 	ingestOpts := ingestOptions(ing, emb, res.IndexPath)
 
-	var paths []string
-	if isDir {
-		if paths, err = ingest.Walk(dir, ingestOpts); err != nil {
-			return IndexInfo{}, failed(res.ID, fmt.Errorf("walk %s: %w", dir, err))
+	var next index.Updater
+	if live := e.kbs.live(entry); live != nil && describes(h, live) {
+		next = live.(index.Updater)
+	} else {
+		next, err = index.Load(res.IndexPath, emb)
+		if err != nil {
+			return IndexInfo{}, failed(res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
 		}
-	} else if dir != res.IndexPath {
-		// The index file lies in the folder, so it can be named as the target.
-		// It is never a source: there is nothing to apply for it, so it is left
-		// out here, before anything reads or chunks it.
-		paths = []string{dir}
 	}
-	if err := canceled(ctx, res.ID); err != nil {
-		return IndexInfo{}, err
+	st := next.Stage()
+	changedSet := make(map[string]bool, len(changedPaths))
+	for _, p := range changedPaths {
+		changedSet[p] = true
 	}
 	report(Progress{Phase: PhaseScanning, FilesTotal: len(paths)})
-
-	// The next index is loaded from the file and edited there. It becomes the
-	// live index only once it is saved, so a call that fails or is cancelled
-	// leaves the live index and the file as they were.
-	next, err := index.Load(res.IndexPath, emb)
-	if err != nil {
-		return IndexInfo{}, failed(res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
-	}
-
-	known := next.Sources()
-	changed := 0
+	var appliedPaths []string
 	for i, p := range paths {
 		if err := canceled(ctx, res.ID); err != nil {
 			return IndexInfo{}, err
 		}
-		state, err := fileStateFor(res.Root, p)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return IndexInfo{}, failed(res.ID, fmt.Errorf("stat source %s: %w", p, err))
-		}
-		// A file that is gone since the walk listed it has nothing to apply
-		// (ruling P68). It is left in known, so the pass below drops what the
-		// index holds of it. Any other failure to read a file is the call's.
-		if err == nil {
-			prev, held := known[state.Path]
-			delete(known, state.Path)
-			// A file whose full hash and size are those the index recorded needs
-			// no embedding.
-			if unchanged := held && prev.SHA256 == state.SHA256 && prev.Size == state.Size; !unchanged {
-				chunks, err := ingest.ChunkFile(res.Root, p, ingestOpts)
-				if err != nil {
-					return IndexInfo{}, failed(res.ID, fmt.Errorf("index %s: %w", p, err))
+		if changedSet[p] {
+			chunks, err := ingest.ChunkFile(res.Root, p, ingestOpts)
+			if err != nil {
+				return IndexInfo{}, failed(res.ID, fmt.Errorf("index %s: %w", p, err))
+			}
+			// Chunking answers with no state for a file that is an index
+			// file of its own, as sub/.kbvec of a nested knowledge base is.
+			if chunks.State.Path != "" {
+				st.DropSource(chunks.State.Path)
+				if err := st.Add(chunks.Chunks); err != nil {
+					return IndexInfo{}, failed(res.ID, fmt.Errorf("embed %s: %w", p, err))
 				}
-				// Chunking answers with no state for a file that is an index
-				// file of its own, as sub/.kbvec of a knowledge base nested in
-				// the folder is. Such a file is no source, so nothing is
-				// applied for it. A source stored under an empty path would
-				// never be dropped again: no walk lists such a file.
-				if chunks.State.Path != "" {
-					next.DropSource(state.Path)
-					if err := next.Add(chunks.Chunks); err != nil {
-						return IndexInfo{}, failed(res.ID, fmt.Errorf("embed %s: %w", p, err))
-					}
-					next.SetSource(chunks.State)
-					changed++
-				}
+				st.SetSource(chunks.State)
+				appliedPaths = append(appliedPaths, chunks.State.Path)
 			}
 		}
-		report(Progress{Phase: PhaseIndexing, FilesDone: i + 1, FilesTotal: len(paths), Chunks: next.Len(), Current: filepath.Base(p)})
-	}
-	// What is left of the index's files was not on the walk. One that is gone
-	// from disk is dropped; one that is still there stays.
-	removed, err := removedSources(res.Root, known)
-	if err != nil {
-		return IndexInfo{}, failed(res.ID, err)
+		report(Progress{
+			Phase:      PhaseIndexing,
+			FilesDone:  i + 1,
+			FilesTotal: len(paths),
+			Chunks:     st.Len(),
+			Current:    filepath.Base(p),
+		})
 	}
 	for _, rel := range removed {
-		next.DropSource(rel)
+		st.DropSource(rel)
 	}
+	st.SetSourceTag(sourceTag)
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
 	}
-
-	next.SetSourceTag(sourceTag)
-	report(Progress{Phase: PhaseSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: next.Len()})
-	// Checked again after the report: a cancel made from it, or one that arrived
-	// since the last check, writes nothing.
+	report(Progress{Phase: PhaseSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: st.Len()})
+	// The report is where a host cancels from; nothing is written once it has.
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
 	}
-	if err := next.Save(res.IndexPath); err != nil {
+	if err := next.Commit(st, res.IndexPath); err != nil {
 		return IndexInfo{}, failed(res.ID, fmt.Errorf("save index: %w", err))
 	}
 	e.kbs.setLive(entry, next, emb)
-
+	if entry.building {
+		entry.journal = append(entry.journal, updateDelta{Changed: append([]string(nil), appliedPaths...), Removed: append([]string(nil), removed...)})
+	}
+	rev := next.Published()
 	return IndexInfo{
 		KB:        res.ID,
-		Files:     len(next.Sources()),
-		Chunks:    next.Len(),
-		Revision:  next.Revision(),
-		Changed:   changed,
+		Files:     len(rev.Sources()),
+		Chunks:    rev.Len(),
+		Revision:  rev.Num(),
+		Changed:   len(appliedPaths),
 		Removed:   len(removed),
 		BuiltAt:   time.Now(),
 		Signature: next.BuildSignature(),

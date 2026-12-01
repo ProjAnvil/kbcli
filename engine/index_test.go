@@ -221,12 +221,14 @@ func TestIndexSourceTagRoundTrip(t *testing.T) {
 		t.Errorf("the file records the source tag %q after Index, want %q", got, "v1")
 	}
 
+	// A tag is written with an applied change; on its own there is no write.
+	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nchanged before the tagged Update\n")
 	info, err := e.Update(ctx, kb, "", "v2", nil)
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if info.SourceTag != "v2" {
-		t.Errorf("Update returned SourceTag %q, want %q", info.SourceTag, "v2")
+	if info.SourceTag != "v2" || info.Changed != 1 {
+		t.Errorf("Update returned SourceTag %q and Changed %d, want %q and 1", info.SourceTag, info.Changed, "v2")
 	}
 	assertStatusTag(t, e, kb, "v2")
 	if got := peek(t, indexPath(root)).SourceTag; got != "v2" {
@@ -993,9 +995,9 @@ func TestUpdateAppliesChanges(t *testing.T) {
 		t.Errorf("Update reported\n %+v\n want\n %+v", got, want)
 	}
 
-	t.Run("a second call with nothing changed rewrites the file, as today's Update does", func(t *testing.T) {
-		// Task 3.3 owns "no change, no write". Until then an Update saves
-		// what it was given, as internal/app's Update does.
+	t.Run("a second call with nothing changed writes nothing", func(t *testing.T) {
+		// "No change, no write" (task 3.3): the cheap check stops before the
+		// embedder, the lock and the file.
 		settleFileTime()
 		before := stampFile(t, indexPath(root))
 		var log progressLog
@@ -1007,19 +1009,16 @@ func TestUpdateAppliesChanges(t *testing.T) {
 			t.Errorf("Update returned Changed %d and Removed %d, want 0 and 0", info.Changed, info.Removed)
 		}
 		after := stampFile(t, indexPath(root))
-		if !slices.Contains(log.phases(), PhaseSaving) || !after.mtime.After(before.mtime) {
-			t.Errorf("Update with nothing changed reported %v and left the file modified at %s (before %s), want a saving phase and a later modification time",
-				log.phases(), after.mtime.Format(time.RFC3339Nano), before.mtime.Format(time.RFC3339Nano))
-		}
-		if after.sum != before.sum {
-			t.Errorf("Update with nothing changed wrote other bytes, want the index as it was")
+		if len(log.phases()) != 0 || after != before {
+			t.Errorf("Update with nothing changed reported %v and rewrote the file: before %+v, after %+v",
+				log.phases(), before, after)
 		}
 	})
 }
 
 func TestUpdateStampsANewSourceTagWithNoFileChange(t *testing.T) {
-	// A new tag is something to apply (ruling P64): the host fingerprints the
-	// folder, and Status must be able to return the tag the host last passed.
+	// A tag on its own is not something to apply: "no change, no write" says
+	// the file stays as it was until a source actually changes (ruling P91).
 	stubLoader(t, nil)
 	e := mustOpen(t, Options{})
 	root := docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection})
@@ -1035,14 +1034,14 @@ func TestUpdateStampsANewSourceTagWithNoFileChange(t *testing.T) {
 	if info.Changed != 0 || info.Removed != 0 || info.SourceTag != "v2" {
 		t.Errorf("Update returned Changed %d, Removed %d and SourceTag %q, want 0, 0 and %q: Changed and Removed count files", info.Changed, info.Removed, info.SourceTag, "v2")
 	}
-	if got := peek(t, indexPath(root)).SourceTag; got != "v2" {
-		t.Errorf("the file records the source tag %q after Update, want %q", got, "v2")
+	if got := peek(t, indexPath(root)).SourceTag; got != "v1" {
+		t.Errorf("the file records the source tag %q after Update, want %q: nothing was applied, so nothing was written", got, "v1")
 	}
 	after := stampFile(t, indexPath(root))
-	if after.mtime.Equal(before.mtime) {
-		t.Errorf("Update with a new tag left the file as it was (modified %s), want it rewritten with the tag", before.mtime.Format(time.RFC3339Nano))
+	if after != before {
+		t.Errorf("Update with a new tag rewrote the file: before %+v, after %+v", before, after)
 	}
-	assertStatusTag(t, e, kb, "v2")
+	assertStatusTag(t, e, kb, "v1")
 }
 
 func TestUpdateTargetLimitsTheUpdate(t *testing.T) {
@@ -1507,16 +1506,16 @@ func TestUpdateWithTheIndexFileAsTarget(t *testing.T) {
 			if info.Files != len(before) {
 				t.Errorf("Update(%q) returned Files %d, want %d: the index file is no file of the index", tt.target, info.Files, len(before))
 			}
-			// The index file is left alone before it is chunked, so no file is
-			// indexed: the phases are the load, the scan and the save alone.
-			if got, want := log.phases(), []string{PhaseLoadingModel, PhaseScanning, PhaseSaving}; !slices.Equal(got, want) {
-				t.Errorf("Update(%q) reported the phases %v, want %v: the index file is never a file to index", tt.target, got, want)
+			// Naming the index file applies nothing, so the cheap check stops
+			// the call before the embedder, the lock and the file.
+			if got := log.phases(); len(got) != 0 {
+				t.Errorf("Update(%q) reported the phases %v, want none", tt.target, got)
 			}
 
-			// The tag is all the call writes. The sources and the chunks are
-			// what they were, and none of them has an empty path.
-			if got := peek(t, path).SourceTag; got != tag {
-				t.Errorf("the file records the source tag %q after Update(%q), want %q", got, tt.target, tag)
+			// The sources and the chunks are what they were, and none of them
+			// has an empty path. The tag is only returned, not written.
+			if got := peek(t, path).SourceTag; got != "v1" {
+				t.Errorf("the file records the source tag %q after Update(%q), want %q: nothing was applied", got, tt.target, "v1")
 			}
 			after, afterChunks := readIndex(t, path)
 			var names []string
@@ -1648,8 +1647,11 @@ func TestUpdateSkipsAFileThatVanishesDuringTheUpdate(t *testing.T) {
 	indexed(t, e, root, "v1")
 	// Something to apply beside the files that vanish.
 	writeFile(t, filepath.Join(root, "a.md"), "# Title\n\nEdited.\n")
-	// A new file, which the index does not hold: it is neither indexed nor
-	// counted as removed once it is gone.
+	// b.md is touched so the cheap check hashes it and the seam can make it
+	// vanish. The untouched files are only stat'ed. A new file, which the
+	// index does not hold, is neither indexed nor counted as removed once it
+	// is gone.
+	touchFile(t, filepath.Join(root, "b.md"))
 	writeFile(t, filepath.Join(root, "d.md"), oneSection)
 	vanish := map[string]bool{filepath.Join(root, "b.md"): true, filepath.Join(root, "d.md"): true}
 	stubFileState(t, func(root, p string) (index.FileState, error) {
@@ -1709,6 +1711,9 @@ func TestUpdateWithAFileItCannotReadFails(t *testing.T) {
 	writeFile(t, filepath.Join(root, "a.md"), "# Title\n\nEdited.\n")
 	before := stampFile(t, indexPath(root))
 	unreadable := filepath.Join(root, "c.md")
+	// The cheap check only reads a file whose size or time moved. Touch c.md
+	// so the seam is reached for it.
+	touchFile(t, unreadable)
 	restore := stubFileState(t, func(root, p string) (index.FileState, error) {
 		if p == unreadable {
 			return index.FileState{}, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}

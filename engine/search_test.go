@@ -483,6 +483,13 @@ func TestSearchNamesTheRevision(t *testing.T) {
 	e := mustOpen(t, Options{})
 	kb := KB{ID: kbID, Root: searchDocs(t)}
 	built := indexed(t, e, kb.Root, "v1")
+	// A published revision advances once per build, not once per file, so a
+	// second build makes this revision distinguishable from a loaded index's.
+	var err error
+	built, err = e.Index(context.Background(), kb, IndexOptions{SourceTag: "v2"}, nil)
+	if err != nil {
+		t.Fatalf("second Index: %v", err)
+	}
 	if built.Revision == loadedRevision {
 		t.Fatalf("the live index is at revision %d, as a loaded one is, so this test cannot tell them apart", built.Revision)
 	}
@@ -497,7 +504,7 @@ func TestSearchNamesTheRevision(t *testing.T) {
 			t.Errorf("Search named the knowledge base %q at revision %d, want %q at %d: the live index, not a copy read from the file",
 				info.KB, info.Revision, kbID, built.Revision)
 		}
-		if info.Files != 3 || info.Chunks != 3 || info.SourceTag != "v1" || info.Signature != liteSignature {
+		if info.Files != 3 || info.Chunks != 3 || info.SourceTag != "v2" || info.Signature != liteSignature {
 			t.Errorf("Search reported %+v, want 3 files, 3 chunks and what the file records", info)
 		}
 		if info.BuiltAt.IsZero() || info.StaleFields != nil {

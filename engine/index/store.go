@@ -43,7 +43,7 @@ type store struct {
 	revision        uint64
 }
 
-func newStore(emb embed.Embedder, root string) Source {
+func newStore(emb embed.Embedder, root string) Updater {
 	s := &store{
 		emb:             emb,
 		byID:            make(map[string]int),
@@ -64,7 +64,7 @@ func newStore(emb embed.Embedder, root string) Source {
 	return s
 }
 
-func loadStore(path string, emb embed.Embedder) (Source, error) {
+func loadStore(path string, emb embed.Embedder) (Updater, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("index: open %s: %w", path, err)
@@ -166,16 +166,31 @@ func (s *store) publish(st *Staged) {
 	s.mirror(st.freeze())
 }
 
-// Commit writes the staged revision to path and only then swaps it in. A
-// failed write leaves the published revision and the file untouched.
-func (s *store) Commit(st *Staged, path string) error {
+// Write writes the staged revision to path without swapping it in. The
+// returned revision is what a writer publishes after the disk is committed.
+func (s *store) Write(st *Staged, path string) (*Revision, error) {
 	rev := st.freeze()
 	if err := writeRevision(path, rev, s.emb); err != nil {
-		return err
+		return nil, err
 	}
+	return rev, nil
+}
+
+// Publish swaps a revision written by Write into the published pointer.
+func (s *store) Publish(rev *Revision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.mirror(rev)
+}
+
+// Commit writes the staged revision to path and only then swaps it in. A
+// failed write leaves the published revision and the file untouched.
+func (s *store) Commit(st *Staged, path string) error {
+	rev, err := s.Write(st, path)
+	if err != nil {
+		return err
+	}
+	s.Publish(rev)
 	return nil
 }
 
