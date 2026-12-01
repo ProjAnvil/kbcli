@@ -23,6 +23,9 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race ./...
+      - name: Test engine module
+        working-directory: engine
+        run: go test ./...
       - name: Cross-compile
         run: |
           for spec in "windows amd64" "linux amd64"; do
