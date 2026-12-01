@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-27
+
+### Added
+
+- The public `engine` package and `engine/enginetest`, so a host can run the same retrieval pipeline and strict matrix in its own repository.
+- `kbcli status` and `kbcli model download` for inspecting and provisioning models explicitly.
+- Several `--dir` flags for `kbcli search`, `kbcli ask` and `kbcli reindex`, so one command searches or rebuilds more than one knowledge base.
+- Line ranges and PDF pages on hits, and the `deep_rag` intent mode for hosts.
+
+### Changed
+
+- kbcli is one engine with the TUI and the CLI as hosts; both READMEs now describe that positioning.
+- `langchain-golang` is upgraded to `v0.14.4`.
+- Index files are written as version 3; version 1 and version 2 files still load.
+- `kbcli search --json` prints one JSON object instead of one object per line.
+- Models live under `~/.kbcli/model/`, and commands no longer download them on demand.
+
+### Fixed
+
+- A symlinked root indexes its files instead of producing zero chunks.
+- A build that produces zero chunks writes no index file.
+
 ## [Unreleased]
 
 No unreleased changes yet.

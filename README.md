@@ -13,7 +13,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 ## Lightweight by design
 
 - **One static binary, 26–30 MB.** Built with `CGO_ENABLED=0` and `-s -w`. The v0.3.0 normal tier is 26.3 MB (linux/arm64) to 30.3 MB (darwin/amd64). No runtime, no Python, no cgo, no container, no installer.
-- **The TUI is the whole product.** `kbcli` opens a two-pane chat with ranked evidence, `:settings` for all 52 settings, `:reindex`, multi-window tabs and a first-run setup wizard. Nothing else needs to be running. No browser, no localhost port, no separate front end.
+- **One engine, a TUI and a CLI on top of it.** Everything kbcli knows about retrieval and grounded answering is the public `github.com/ProjAnvil/kbcli/engine` package. `kbcli` opens a two-pane chat with ranked evidence, `:settings` for all 52 settings, `:reindex`, multi-window tabs and a first-run setup wizard, and the commands manage the index. A host imports the engine and gets the same pipeline. Nothing else needs to be running. No browser, no localhost port, no separate front end.
 - **Two commands to a working answer.** `kbcli index ./docs` then `kbcli`. Indexing is always explicit; startup never scans, never walks parent directories and never builds anything behind your back.
 - **One `.kbvec` file per directory.** Copy the folder and the index travels with it. No database to provision, migrate, back up or keep alive.
 - **No downloads to get started.** kbcli starts in `lite` mode: a zero-dependency in-process hashing embedder with no weights and no reranker. Switching to `pro` needs the multilingual embedding model (~450 MB); run `kbcli model download` to fetch it into `~/.kbcli/model/`. The `full` offline archive bundles both the `pro` weights and the legacy cross-encoder for air-gapped machines.
@@ -26,7 +26,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 
 | Project | Role in `kbcli` |
 | --- | --- |
-| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.14.3`. `internal/agent` uses its model adapters, message types, tools, `deepagents`, and `langgraph/prebuilt` to build and run the chat agent. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
+| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.14.4`. `internal/agent` uses its model adapters, message types, tools, `deepagents`, and `langgraph/prebuilt` to build and run the chat agent. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto is a Python project, not a Go dependency. `kbcli` ports its RAG algorithms into Go. `internal/retrieval` covers BM25, weighted RRF, query transforms, reranking and citations. `internal/intent` holds the intent router. `internal/session` holds per-workspace facts and summary memory. |
 
 No other ProjAnvil repository is imported at build time or at run time. See `go.mod` for external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.
