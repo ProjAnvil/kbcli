@@ -126,7 +126,9 @@ func (htmlStrategy) Extensions() []string { return []string{".html", ".htm"} }
 func (htmlStrategy) Chunk(src Source) ([]index.Chunk, error) {
 	text := htmlHeadingsToMarkdown(src.Text)
 	text = stripHTML(text)
-	return buildChunks(splitFallback(text, sectionSize(src.Opts)), src.Meta, 0)
+	meta := src.Meta
+	meta.Text = text
+	return buildChunks(splitFallback(text, sectionSize(src.Opts)), meta, 0)
 }
 
 // htmlHeadingPattern matches h1..h4 elements. RE2 has no backreferences, so the
@@ -168,5 +170,7 @@ func (docxStrategy) Chunk(src Source) ([]index.Chunk, error) {
 	if strings.TrimSpace(md) == "" {
 		return []index.Chunk{}, nil
 	}
-	return chunkMarkdownWithSize(md, src.Meta, sectionSize(src.Opts), src.Opts.ChunkOverlap)
+	meta := src.Meta
+	meta.Text = md
+	return chunkMarkdownWithSize(md, meta, sectionSize(src.Opts), src.Opts.ChunkOverlap)
 }

@@ -39,14 +39,19 @@ func chunkMarkdownWithSize(text string, meta chunkMeta, size, overlap int) ([]in
 		return nil, fmt.Errorf("create markdown splitter: %w", err)
 	}
 
-	passages := markdownPassages(headerSplitter.SplitText(text), recursive, size)
+	passages := markdownPassages(headerSplitter.SplitText(text), recursive, size, text)
 	return buildChunks(passages, meta, 0)
 }
 
 // markdownPassages turns header-split documents into passages. Overlong
 // sections are recursively split; short sections stay intact. Every passage
-// keeps the joined active-heading metadata of its section.
-func markdownPassages(docs []documents.Document, recursive *textsplitters.RecursiveCharacterTextSplitter, size int) []passage {
+// keeps the joined active-heading metadata of its section. The heading is
+// stripped from the body, so its line is found in text separately and every
+// piece of a section starts at that line.
+func markdownPassages(docs []documents.Document, recursive *textsplitters.RecursiveCharacterTextSplitter, size int, text string) []passage {
+	lines := strings.Split(text, "\n")
+	loc := newLineLocator(text)
+	headingFrom := 1
 	var passages []passage
 	for _, doc := range docs {
 		heading := joinHeadings(doc.Metadata)
@@ -54,17 +59,55 @@ func markdownPassages(docs []documents.Document, recursive *textsplitters.Recurs
 		if strings.TrimSpace(body) == "" {
 			continue
 		}
+		sectionLine := 0
+		if heading != "" {
+			if line := headingStartLine(lines, headingFrom, heading); line > 0 {
+				sectionLine = line
+				headingFrom = line + 1
+			} else if line := headingStartLine(lines, 1, heading); line > 0 {
+				sectionLine = line
+			}
+		}
+		pieces := []string{body}
 		if runeLen(body) > size {
-			for _, piece := range recursive.SplitText(body) {
-				if piece != "" {
-					passages = append(passages, passage{heading: heading, body: piece})
+			pieces = recursive.SplitText(body)
+		}
+		for _, piece := range pieces {
+			if piece == "" {
+				continue
+			}
+			lineStart, lineEnd := loc.span(piece)
+			if sectionLine > 0 {
+				lineStart = sectionLine
+				if lineEnd < lineStart {
+					lineEnd = lineStart
 				}
 			}
-		} else {
-			passages = append(passages, passage{heading: heading, body: body})
+			passages = append(passages, passage{heading: heading, body: piece, lineStart: lineStart, lineEnd: lineEnd})
 		}
 	}
 	return passages
+}
+
+// headingStartLine finds the 1-based line of the deepest heading of a joined
+// heading path, starting at from (1-based). Metadata names the heading text
+// but not its line, so the line is recovered from the source.
+func headingStartLine(lines []string, from int, headingPath string) int {
+	parts := strings.Split(headingPath, " > ")
+	want := strings.TrimSpace(parts[len(parts)-1])
+	if want == "" {
+		return 0
+	}
+	for i := max(from-1, 0); i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if _, ok := headingLine(line); !ok {
+			continue
+		}
+		if strings.TrimSpace(cleanHeading(line)) == want {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // joinHeadings builds the "H1 > H2" style heading from active h1..h4 values.

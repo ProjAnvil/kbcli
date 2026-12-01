@@ -23,6 +23,7 @@ func chunkDOCX(data []byte, meta chunkMeta, opts Options) ([]index.Chunk, error)
 	if strings.TrimSpace(md) == "" {
 		return []index.Chunk{}, nil
 	}
+	meta.Text = md
 	return splitFallbackChunks(md, chunkSize(opts), meta)
 }
 

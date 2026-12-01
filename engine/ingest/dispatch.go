@@ -17,6 +17,7 @@ import (
 type chunkMeta struct {
 	Source       string // path relative to root, slash-separated
 	Title        string // base filename without its extension
+	Text         string // the text passages were split from, empty for PDF
 	Page         int    // 1-based page for PDFs, 0 otherwise
 	TokenCounter embed.TokenCounter
 	MaxTokens    int
@@ -25,30 +26,39 @@ type chunkMeta struct {
 // makeChunk builds one index.Chunk. Text is the exact string handed to the
 // embedder: Title + "\n" + Heading + "\n" + Body. Keeping this construction in
 // one place guarantees every format produces a uniform embedding input.
-func makeChunk(meta chunkMeta, ordinal int, heading, body string) index.Chunk {
+func makeChunk(meta chunkMeta, ordinal int, heading, body string, lineStart, lineEnd int) index.Chunk {
 	return index.Chunk{
-		ID:      chunkID(meta.Source, ordinal),
-		Text:    meta.Title + "\n" + heading + "\n" + body,
-		Body:    body,
-		Source:  meta.Source,
-		Title:   meta.Title,
-		Heading: heading,
-		Page:    meta.Page,
-		Ordinal: ordinal,
+		ID:        chunkID(meta.Source, ordinal),
+		Text:      meta.Title + "\n" + heading + "\n" + body,
+		Body:      body,
+		Source:    meta.Source,
+		Title:     meta.Title,
+		Heading:   heading,
+		LineStart: lineStart,
+		LineEnd:   lineEnd,
+		Page:      meta.Page,
+		Ordinal:   ordinal,
 	}
 }
 
 // buildChunks turns passages into Chunks with continuous, zero-based ordinals.
 // Token capping happens first so ordinals and IDs are assigned only after the
-// final passage boundaries are known.
+// final passage boundaries are known. A passage that does not already know its
+// heading line is located by offset in meta.Text; a PDF keeps the zero range
+// because it cites a page instead.
 func buildChunks(passages []passage, meta chunkMeta, startOrdinal int) ([]index.Chunk, error) {
 	passages, err := capPassagesByTokens(passages, meta, meta.TokenCounter)
 	if err != nil {
 		return nil, err
 	}
+	loc := newLineLocator(meta.Text)
 	chunks := make([]index.Chunk, 0, len(passages))
 	for i, p := range passages {
-		chunks = append(chunks, makeChunk(meta, startOrdinal+i, p.heading, p.body))
+		lineStart, lineEnd := p.lineStart, p.lineEnd
+		if meta.Page == 0 && lineStart == 0 {
+			lineStart, lineEnd = loc.span(p.body)
+		}
+		chunks = append(chunks, makeChunk(meta, startOrdinal+i, p.heading, p.body, lineStart, lineEnd))
 	}
 	return chunks, nil
 }
@@ -119,6 +129,7 @@ func chunkFile(root, path string, opts Options) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("decode %q: %w", path, err)
 		}
+		meta.Text = text
 	}
 
 	src := Source{Root: root, Path: path, Ext: ext, Text: text, Data: data, Meta: meta, Opts: opts}

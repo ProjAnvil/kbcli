@@ -21,18 +21,23 @@ const (
 )
 
 // Chunk is one indexed passage. Text is the exact string passed to the
-// embedder; Body is what the TUI shows as evidence.
+// embedder; Body is what the TUI shows as evidence. LineStart and LineEnd are
+// the 1-based lines of the passage in its source; both are zero when the
+// format has no lines (PDF locates a passage by Page instead). Older index
+// files decode them as zero without a rebuild.
 type Chunk struct {
-	ID       string            `json:"id"`
-	Text     string            `json:"text"`
-	Body     string            `json:"body"`
-	Source   string            `json:"source"`
-	Title    string            `json:"title"`
-	Heading  string            `json:"heading"`
-	Page     int               `json:"page"`
-	Ordinal  int               `json:"ordinal"`
-	Metadata map[string]string `json:"metadata,omitempty"`
-	Vector   []float32         `json:"vector"`
+	ID        string            `json:"id"`
+	Text      string            `json:"text"`
+	Body      string            `json:"body"`
+	Source    string            `json:"source"`
+	Title     string            `json:"title"`
+	Heading   string            `json:"heading"`
+	LineStart int               `json:"line_start"`
+	LineEnd   int               `json:"line_end"`
+	Page      int               `json:"page"`
+	Ordinal   int               `json:"ordinal"`
+	Metadata  map[string]string `json:"metadata,omitempty"`
+	Vector    []float32         `json:"vector"`
 }
 
 // FileState records one source file so update can skip unchanged files.
