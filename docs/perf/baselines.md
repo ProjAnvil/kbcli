@@ -81,6 +81,15 @@ against the 1.37 ms recorded right after the `pro` runs.
 | `pro` `local_maxsim` rerank, 50 candidates | 3 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
 | Model load | 3 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 1.895 ns per load, median over five runs (1.883 to 1.904), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent. The engine now shares one embedder per model across knowledge bases. | `go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
 
+| `lite` retrieval, no model calls | 3b | 2026-12-01 | apple-m5-pro | 1.46 ms per hybrid search: median 1,456,032 ns/op over five runs (1,444,241 to 1,465,619). 608,521 B/op, 226 allocs/op; 6% above phase 0 and within the 20% gate. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 3b | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; the files are present in `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/` from phase 0 and were not downloaded again. | `go test ./engine/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 3b | 2026-12-01 | apple-m5-pro | local index of 2,124 chunks is 5,759,101 bytes: 2,711 bytes per chunk, unchanged from phase 0. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 3b | 2026-12-01 | apple-m5-pro | not measured: capability arrives in phase 4 | none until phase 4 |
+| `Status` check, nothing changed | 3b | 2026-12-01 | apple-m5-pro | one `stat` per supported file, no file opened; pinned by `TestStatusNothingChangedOpensNoSourceFile` and `TestCheckNothingChangedReadsNoFile`. No wall-clock number recorded yet. | `go test ./engine/ -run '^TestStatusNothingChangedOpensNoSourceFile$' -v` |
+| Search latency during a full `pro` rebuild | 3b | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule; the rebuild-beside-search path stays pinned by `TestAcceptanceSearchesDuringIndexAndUpdate`. | `go test -race ./engine/ -run '^TestAcceptanceSearchesDuringIndexAndUpdate$'` |
+| `pro` `local_maxsim` rerank, 50 candidates | 3b | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 3b | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.195 ns per load, median over five runs (2.190 to 2.227), 0 B/op. `BenchmarkProModelLoad` from `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/`, files already present and explicitly pinned for this one measurement (no download): cold, first load in a fresh process with the files still in the OS page cache, 195.95 ms median over five processes (194.84 to 198.05 ms); warm, repeated loads in one process, 147.87 ms median over five runs (146.07 to 158.47 ms), about 1.06 GB allocated per load. Cold is 33% above warm, which is the in-process setup the gate's other `pro` rows skip. | warm: `KBCLI_BENCH_MODEL_ROOT="$HOME/.kbcli/model/rembed" go test ./engine/embed/ -run '^$' -bench '^BenchmarkProModelLoad$' -benchmem -count 5`; cold: the same command with `-benchtime=1x -count=1` in five fresh processes |
+
 ## Cross-compile record
 
 The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
@@ -105,6 +114,7 @@ EOF
 | 1 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 2 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 3 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
+| 3b | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 
 ## Phase gate record
 
@@ -154,3 +164,28 @@ table above; each entry records the commit the gate ran on.
 - §13 checked off in the plan README: swap, concurrency, hygiene, no partial
   state, no change/no write, cheap check, catch-up, disk before memory and
   `StatusRequest.Deep`.
+
+### Phase 3b, 2026-12-01, commit `615bf7a`
+
+- The rows dated 2026-12-01 in phase 3b's section above are this gate's
+  numbers. `lite` retrieval and `lite` model load came from commands run with
+  `KBCLI_BENCH_MODEL_ROOT` unset, so no model was involved; lite retrieval is
+  6% above phase 0 and within the 20% gate. The `pro` full build, rerank and
+  rebuild-latency rows are `not measured: model absent to the benchmark`
+  because the gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule and the
+  helper skips; the files are present in
+  `~/.kbcli/model/rembed/intfloat--multilingual-e5-small/` from phase 0 and
+  nothing downloaded them again. The `Model load` row is the exception: the
+  phase plan asks for cold and warm neural loads from that exact directory,
+  so those two numbers were measured in a separate command that pointed the
+  helper at the already-present directory; they carry no download.
+- `make fmt vet race test` green with `KBCLI_BENCH_MODEL_ROOT` unset, so the
+  no-model path is what the gate exercised; `cd engine && GOWORK=off go test
+  ./...` green; API golden `TestAPIGoldenMatches` green and the race subset
+  `-run 'Concurrent|Race|During|Swap|CatchUp'` green; the protected CLI and
+  TUI diff against `v0.4.1` has nine added files and no modification or
+  deletion; all five `CGO_ENABLED=0` cross-compile targets green.
+- §13 checked off in the plan README: the model downloader's pinned checksums
+  and resume, no download on a question, the `kbcli status` / `kbcli model
+  download` contract, the README documentation, the unchanged CLI/TUI suites
+  and the cross-compile matrix.
