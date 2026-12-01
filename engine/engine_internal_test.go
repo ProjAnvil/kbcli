@@ -619,6 +619,92 @@ func TestCloseClosesLoadedEmbeddersOnce(t *testing.T) {
 	}
 }
 
+// TestCloseReportsAFailedRelease pins ruling 15: Close releases every loaded
+// embedder as before, and when one fails to release it answers CLOSE_FAILED
+// with that failure as its cause, once the rest are released. Nothing else
+// changes: the engine is closed afterwards, and a second Close answers nil.
+func TestCloseReportsAFailedRelease(t *testing.T) {
+	stuck := errors.New("the model is still mapped")
+	// The neural embedder cannot be released; the hash embedder can.
+	var failing *failingCloseEmbedder
+	loader := stubLoader(t, func(call loadCall) (embed.Embedder, error) {
+		if call.provider == embed.ProviderRembed {
+			failing = &failingCloseEmbedder{trackedEmbedder: newTrackedEmbedder(), err: stuck}
+			return failing, nil
+		}
+		return newTrackedEmbedder(), nil
+	})
+	e := mustOpen(t, Options{})
+	local, _, err := e.embedder(embed.ProviderLocal, "")
+	if err != nil {
+		t.Fatalf("embedder(local): %v", err)
+	}
+	if _, _, err := e.embedder(embed.ProviderRembed, "org/name"); err != nil {
+		t.Fatalf("embedder(rembed, org/name): %v", err)
+	}
+	loads := loader.count()
+
+	err = e.Close()
+	got := assertError(t, err, CodeCloseFailed, "")
+	if got.Stage != "" {
+		t.Errorf("Close returned %v, want no stage on it: a release belongs to no stage", err)
+	}
+	if got.Cause == nil || !errors.Is(err, stuck) {
+		t.Errorf("Close returned the cause %v, want one that wraps the embedder's own error %q", got.Cause, stuck)
+	}
+	// The one that failed was asked, and the rest were released after it.
+	if failing.closes != 1 || local.(*trackedEmbedder).closes != 1 {
+		t.Errorf("Close asked for the neural embedder %d times and the hash embedder %d times, want once each: every loaded embedder is released", failing.closes, local.(*trackedEmbedder).closes)
+	}
+	// The engine is closed, as after any Close.
+	assertError(t, e.checkOpen(), CodeEngineClosed, "")
+	if models := e.Models(); models != nil {
+		t.Errorf("Models() after a Close that failed = %+v, want nil", models)
+	}
+	_, _, err = e.embedder(embed.ProviderLocal, "")
+	assertError(t, err, CodeEngineClosed, "")
+
+	// A second Close has nothing left to release, and answers nil.
+	if err := e.Close(); err != nil {
+		t.Errorf("a second Close returned %v, want nil: nothing is left to fail", err)
+	}
+	if failing.closes != 1 || local.(*trackedEmbedder).closes != 1 {
+		t.Errorf("after two Close calls the neural embedder was asked %d times and the hash embedder closed %d times, want once each", failing.closes, local.(*trackedEmbedder).closes)
+	}
+	if n := loader.count() - loads; n != 0 {
+		t.Errorf("the loader was called %d more times, want none", n)
+	}
+
+	t.Run("the first failure, in the order Models lists them", func(t *testing.T) {
+		// Two that cannot be released. They are released in the order Models
+		// lists them, by load time and then by provider and model, so the
+		// hash embedder, loaded first and sorted first, is the one whose
+		// failure is reported, whichever the map's order is.
+		hashStuck, neuralStuck := errors.New("the hash embedder is stuck"), errors.New("the neural embedder is stuck")
+		loader := stubLoader(t, func(call loadCall) (embed.Embedder, error) {
+			err := neuralStuck
+			if call.provider == embed.ProviderLocal {
+				err = hashStuck
+			}
+			return &failingCloseEmbedder{trackedEmbedder: newTrackedEmbedder(), err: err}, nil
+		})
+		e := mustOpen(t, Options{})
+		for _, key := range [][2]string{{embed.ProviderLocal, ""}, {embed.ProviderRembed, "org/name"}} {
+			if _, _, err := e.embedder(key[0], key[1]); err != nil {
+				t.Fatalf("embedder(%s, %s): %v", key[0], key[1], err)
+			}
+		}
+		err := e.Close()
+		assertError(t, err, CodeCloseFailed, "")
+		if !errors.Is(err, hashStuck) || errors.Is(err, neuralStuck) {
+			t.Errorf("Close returned %v, want the first failure %q as the cause, and not the second %q", err, hashStuck, neuralStuck)
+		}
+		if got := loader.count(); got != 2 {
+			t.Errorf("the loader was called %d times, want 2", got)
+		}
+	})
+}
+
 func TestCloseDuringSearchDoesNotRace(t *testing.T) {
 	// Tasks 1.8 and 1.9 added Search and Ask and extended this test with each
 	// (ruling P53). Callers load in a loop while Close runs, one caller builds
@@ -982,6 +1068,18 @@ func newTrackedEmbedder() *trackedEmbedder {
 func (e *trackedEmbedder) Close() error {
 	e.closes++
 	return e.Embedder.Close()
+}
+
+// failingCloseEmbedder is a tracked embedder whose Close counts the call, as
+// the tracked one does, and then fails with err.
+type failingCloseEmbedder struct {
+	*trackedEmbedder
+	err error
+}
+
+func (e *failingCloseEmbedder) Close() error {
+	_ = e.trackedEmbedder.Close()
+	return e.err
 }
 
 // tokenLimitEmbedder is a trackedEmbedder that, like a neural embedder, counts

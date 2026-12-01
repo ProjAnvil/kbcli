@@ -34,6 +34,9 @@ func TestOpenRejectsNegativeOptions(t *testing.T) {
 	}
 }
 
+// TestCloseIsIdempotent pins that Close may be called again, in a row and from
+// several goroutines at once. An engine that loaded no model has none whose
+// release could fail (spec §19 ruling 15), so every call answers nil.
 func TestCloseIsIdempotent(t *testing.T) {
 	t.Run("one after the other", func(t *testing.T) {
 		e, err := engine.Open(engine.Options{})
@@ -42,7 +45,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 		}
 		for call := 1; call <= 3; call++ {
 			if err := e.Close(); err != nil {
-				t.Errorf("Close() call %d = %v, want nil", call, err)
+				t.Errorf("Close() call %d = %v, want nil: no model was loaded, so none failed to release", call, err)
 			}
 		}
 	})
@@ -65,7 +68,7 @@ func TestCloseIsIdempotent(t *testing.T) {
 		close(errs)
 		for err := range errs {
 			if err != nil {
-				t.Errorf("Close() = %v, want nil", err)
+				t.Errorf("Close() = %v, want nil: no model was loaded, so none failed to release", err)
 			}
 		}
 	})

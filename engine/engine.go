@@ -102,18 +102,37 @@ func Open(opts Options) (*Engine, error) {
 // closed engine answers every call that follows with ENGINE_CLOSED, except
 // Close itself. Close may be called again, and at the same time as any other
 // call: it lets a call that is inside the engine finish, then refuses the
-// next. Close returns nil: an embedder's own close error is dropped, because
-// no Code describes it and nothing a host does next depends on it.
+// next.
+//
+// Close returns nil when every embedder was released, and nothing is left to
+// fail on a second call. A model that fails to release is reported (spec §19
+// ruling 15): the rest are released all the same, and the call then returns
+// *Error{Code: CodeCloseFailed, Cause: err} for the first failure. The
+// embedders are released in the order Models lists them, so that which failure
+// is the first is the same on every call.
 func (e *Engine) Close() error {
 	e.closed.Store(true)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for key, entry := range e.embedders {
-		delete(e.embedders, key)
-		// An embedder's own close error is dropped by design; Close says why.
-		_ = entry.emb.Close()
+	// Taken out of the engine before any is released, so that Models reports
+	// none of them from here on and a second call finds nothing to do.
+	entries := make([]*embedEntry, 0, len(e.embedders))
+	for _, entry := range e.embedders {
+		entries = append(entries, entry)
 	}
-	return nil
+	e.embedders = make(map[embedKey]*embedEntry)
+	slices.SortFunc(entries, func(a, b *embedEntry) int { return compareModelInfo(a.info, b.info) })
+	// Held as an error, never as a nil *Error: a nil *Error returned as an
+	// error is not nil to the caller.
+	var failure error
+	for _, entry := range entries {
+		// A release that fails does not stop the rest: every model gets its
+		// chance to be released, and the first failure is what the call reports.
+		if err := entry.emb.Close(); err != nil && failure == nil {
+			failure = &Error{Code: CodeCloseFailed, Cause: err}
+		}
+	}
+	return failure
 }
 
 // Models reports the embedders the engine has loaded, one entry each, ordered

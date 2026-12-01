@@ -57,8 +57,8 @@ var stageRows = map[engine.StageName]stageRow{
 
 func TestCodesAreUnique(t *testing.T) {
 	codes := engine.Codes()
-	if len(codes) != 16 {
-		t.Fatalf("Codes() lists %d codes, want 16: %q", len(codes), codes)
+	if len(codes) != 17 {
+		t.Fatalf("Codes() lists %d codes, want 17: %q", len(codes), codes)
 	}
 	seen := make(map[engine.Code]bool, len(codes))
 	for _, code := range codes {
@@ -113,6 +113,7 @@ func TestVocabulariesAreStable(t *testing.T) {
 			"RETRIEVAL_FAILED",
 			"LIMIT_REACHED",
 			"CANCELED",
+			"CLOSE_FAILED",
 		})
 	})
 	t.Run("intent modes", func(t *testing.T) {

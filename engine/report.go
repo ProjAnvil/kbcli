@@ -69,6 +69,7 @@ const (
 	CodeRetrievalFailed    Code = "RETRIEVAL_FAILED"
 	CodeLimitReached       Code = "LIMIT_REACHED"
 	CodeCanceled           Code = "CANCELED"
+	CodeCloseFailed        Code = "CLOSE_FAILED" // Engine.Close, when a loaded model fails to release (spec §19 ruling 15)
 )
 
 // ErrCanceled is matched by every Error whose Code is CodeCanceled.
@@ -163,6 +164,7 @@ var (
 		CodeRetrievalFailed,
 		CodeLimitReached,
 		CodeCanceled,
+		CodeCloseFailed,
 	}
 
 	intentModes = []IntentMode{
