@@ -11,10 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/ProjAnvil/kbcli/internal/session"
 )
 
@@ -27,117 +26,76 @@ var (
 	_ agent.MetaAnswerer         = (*answerer)(nil)
 )
 
-// appRetriever is a retrieval.TracedRetriever that finds nothing: the
-// answerer hands it to the runner and never calls it itself.
-type appRetriever struct{}
-
-func (*appRetriever) Search(context.Context, string, int) ([]index.Hit, error) {
-	return nil, nil
-}
-
-func (*appRetriever) SearchQuick(context.Context, string, int) ([]index.Hit, error) {
-	return nil, nil
-}
-
-func (*appRetriever) SearchWithHistory(context.Context, string, int, []retrieval.Turn) ([]index.Hit, error) {
-	return nil, nil
-}
-
-func (*appRetriever) Run(context.Context, retrieval.Settings, retrieval.Input) (retrieval.Result, error) {
-	return retrieval.Result{}, nil
-}
-
-// sessionSnapshot is what the session held when a runner was asked.
+// sessionSnapshot is what the session held when an engine ask was made.
 type sessionSnapshot struct {
 	turns []session.Turn
 	block string
 }
 
-// runnerAsk is one Run the answerer made on a runner.
-type runnerAsk struct {
-	history  []agent.Turn
-	question string
-	hooks    agent.StreamHooks
-	atStart  sessionSnapshot
+// askRecord is one engine.Ask the answerer made.
+type askRecord struct {
+	req     engine.AskRequest
+	hooks   engine.Hooks
+	atStart sessionSnapshot
 }
 
-// runnerStub stands in for agent.NewAnswer: it records what each runner was
-// built with and what it was asked, and answers as the test says.
-type runnerStub struct {
-	mu     sync.Mutex
-	sess   *session.Store // snapshotted when a Run begins
-	built  []agent.AnswerOptions
-	asks   []runnerAsk
-	result agent.AnswerResult // what Run returns
-	err    error              // the error Run returns
-	block  bool               // Run waits until ctx is done and returns ctx.Err()
+// engineStub stands in for engine.Ask: it records what each answer asked and
+// answers as the test says, without a real index, model or download.
+type engineStub struct {
+	mu      sync.Mutex
+	sess    *session.Store
+	asks    []askRecord
+	outcome engine.Outcome
+	err     error
+	block   bool
 }
 
-func (s *runnerStub) build(opts agent.AnswerOptions) (agent.AnswerRunner, error) {
+func (s *engineStub) ask(ctx context.Context, _ *engine.Engine, req engine.AskRequest, hooks engine.Hooks) (engine.Outcome, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.built = append(s.built, opts)
-	return stubRunner{s}, nil
-}
-
-func (s *runnerStub) run(ctx context.Context, history []agent.Turn, question string, hooks agent.StreamHooks) (agent.AnswerResult, error) {
-	s.mu.Lock()
-	ask := runnerAsk{history: history, question: question, hooks: hooks}
+	record := askRecord{req: req, hooks: hooks}
 	if s.sess != nil {
-		ask.atStart = sessionSnapshot{turns: s.sess.Turns(), block: s.sess.ContextBlock()}
+		record.atStart = sessionSnapshot{turns: s.sess.Turns(), block: s.sess.ContextBlock()}
 	}
-	s.asks = append(s.asks, ask)
-	result, err, block := s.result, s.err, s.block
+	s.asks = append(s.asks, record)
+	outcome, err, block := s.outcome, s.err, s.block
 	s.mu.Unlock()
 	if block {
 		<-ctx.Done()
-		return agent.AnswerResult{}, ctx.Err()
+		return engine.Outcome{}, ctx.Err()
 	}
-	return result, err
+	return outcome, err
 }
 
-// optionsBuilt returns what the runner of the i-th answer was built with.
-func (s *runnerStub) optionsBuilt(t *testing.T, i int) agent.AnswerOptions {
-	t.Helper()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if i >= len(s.built) {
-		t.Fatalf("the answerer built %d runners, so there is none for answer %d", len(s.built), i+1)
-	}
-	return s.built[i]
-}
-
-// ask returns the i-th Run.
-func (s *runnerStub) ask(t *testing.T, i int) runnerAsk {
+func (s *engineStub) record(t *testing.T, i int) askRecord {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if i >= len(s.asks) {
-		t.Fatalf("the answerer made %d runs, so there is no run %d", len(s.asks), i+1)
+		t.Fatalf("the answerer made %d asks, so there is none for answer %d", len(s.asks), i+1)
 	}
 	return s.asks[i]
 }
 
-// counts returns how many runners were built and how many runs were made.
-func (s *runnerStub) counts() (built, asks int) {
+func (s *engineStub) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.built), len(s.asks)
+	return len(s.asks)
 }
 
-// stubRunner is one runner the runnerStub built.
-type stubRunner struct{ stub *runnerStub }
-
-func (r stubRunner) Run(ctx context.Context, history []agent.Turn, question string, hooks agent.StreamHooks) (agent.AnswerResult, error) {
-	return r.stub.run(ctx, history, question, hooks)
-}
-
-// stubAnswerRunner makes every answerer of the test build its runners from
-// stub. The real builder is put back when the test ends.
-func stubAnswerRunner(t *testing.T, stub *runnerStub) {
+// stubEngine makes every answerer of the test ask this stub. The real engine
+// call is put back when the test ends.
+func stubEngine(t *testing.T, stub *engineStub) {
 	t.Helper()
-	newAnswerRunner = stub.build
-	t.Cleanup(func() { newAnswerRunner = agent.NewAnswer })
+	old := engineAsk
+	engineAsk = stub.ask
+	t.Cleanup(func() { engineAsk = old })
+}
+
+// testAnswerer builds an answerer over a stubbed engine call. No engine is
+// needed: the stub stands in for it.
+func testAnswerer(t *testing.T, cfg *config.Config, sink agent.Sink, sess *session.Store) agent.Answerer {
+	t.Helper()
+	return newAnswerer(cfg, nil, engine.KB{ID: "test", Root: t.TempDir()}, sink, sess)
 }
 
 // testSession opens an enabled session store in a temporary directory, with
@@ -216,9 +174,9 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 func TestAnswererSatisfiesTheTUIInterfaces(t *testing.T) {
-	stub := &runnerStub{}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(testConfig(t), &appRetriever{}, t.TempDir(), agent.NewSink(), nil)
+	stub := &engineStub{}
+	stubEngine(t, stub)
+	a := testAnswerer(t, testConfig(t), agent.NewSink(), nil)
 	if _, ok := a.(agent.StreamAnswerer); !ok {
 		t.Errorf("a %T is no agent.StreamAnswerer", a)
 	}
@@ -228,10 +186,9 @@ func TestAnswererSatisfiesTheTUIInterfaces(t *testing.T) {
 	if _, ok := a.(agent.MetaAnswerer); !ok {
 		t.Errorf("a %T is no agent.MetaAnswerer", a)
 	}
-	// Nothing is built until a question is asked: the runner of an answer
-	// carries that answer's context and language.
-	if built, asks := stub.counts(); built != 0 || asks != 0 {
-		t.Errorf("the answerer built %d runners and made %d runs before any question, want none", built, asks)
+	// Nothing is asked until a question is asked.
+	if n := stub.count(); n != 0 {
+		t.Errorf("the answerer made %d asks before any question, want none", n)
 	}
 }
 
@@ -241,60 +198,56 @@ func TestAnswererRecordsTheSessionAroundTheAnswer(t *testing.T) {
 	// turn and the save once it answered.
 	cfg := testConfig(t)
 	sess := testSession(t, nil, session.Options{})
-	stub := &runnerStub{sess: sess}
-	stubAnswerRunner(t, stub)
-	stub.result = agent.AnswerResult{
+	stub := &engineStub{sess: sess}
+	stubEngine(t, stub)
+	stub.outcome = engine.Outcome{
+		Status:     engine.StatusAnswered,
 		Answer:     "the answer",
-		Hits:       []index.Hit{{Rank: 1, Chunk: index.Chunk{ID: "id-1", Source: "doc1.md"}}},
+		Hits:       []engine.Hit{{Rank: 1, ChunkID: "id-1", Text: "evidence"}},
 		ActiveLang: "en",
 	}
 	sink := agent.NewSink()
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), sink, sess)
+	a := testAnswerer(t, cfg, sink, sess)
 	history := []agent.Turn{{Role: "user", Content: "earlier"}}
 	answer, hits, err := a.Ask(context.Background(), history, "the question")
 	if err != nil || answer != "the answer" || len(hits) != 1 {
-		t.Fatalf("Ask returned %q, %d hits and %v, want the runner's answer and hits", answer, len(hits), err)
+		t.Fatalf("Ask returned %q, %d hits and %v, want the engine's answer and hits", answer, len(hits), err)
 	}
 
-	if built, asks := stub.counts(); built != 1 || asks != 1 {
-		t.Fatalf("the answerer built %d runners and made %d runs, want 1 and 1", built, asks)
+	if n := stub.count(); n != 1 {
+		t.Fatalf("the answerer made %d asks, want 1", n)
 	}
-	run := stub.ask(t, 0)
-	if run.question != "the question" || !reflect.DeepEqual(run.history, history) {
-		t.Errorf("the runner was asked %q with the history %v, want the question and the history as given", run.question, run.history)
+	got := stub.record(t, 0)
+	if got.req.Question != "the question" || !reflect.DeepEqual(got.req.History, []engine.Turn{{Role: "user", Content: "earlier"}}) {
+		t.Errorf("the engine was asked %q with the history %v, want the question and the history as given", got.req.Question, got.req.History)
 	}
-	if run.hooks.OnDelta != nil || run.hooks.OnReset != nil {
-		t.Errorf("Ask passed the hooks %v and %v, want none: it is the Invoke path", run.hooks.OnDelta != nil, run.hooks.OnReset != nil)
+	if got.hooks.OnDelta != nil || got.hooks.OnReset != nil {
+		t.Errorf("Ask passed hooks %v and %v, want none: it is the Invoke path", got.hooks.OnDelta != nil, got.hooks.OnReset != nil)
 	}
-	// When the call began the session held the user turn alone.
-	if want := [][2]string{{"user", "the question"}}; !reflect.DeepEqual(turnTexts(run.atStart.turns), want) {
-		t.Errorf("the session held %v when the call began, want %v", turnTexts(run.atStart.turns), want)
+	if want := [][2]string{{"user", "the question"}}; !reflect.DeepEqual(turnTexts(got.atStart.turns), want) {
+		t.Errorf("the session held %v when the call began, want %v", turnTexts(got.atStart.turns), want)
 	}
-	opts := stub.optionsBuilt(t, 0)
-	if opts.Context == "" || !strings.Contains(opts.Context, "the question") {
-		t.Errorf("the runner was built with the context %q, want the session's context block once the user turn is in", opts.Context)
+	if got.req.Context == "" || !strings.Contains(got.req.Context, "the question") {
+		t.Errorf("the engine was given the context %q, want the session's context block once the user turn is in", got.req.Context)
 	}
-	if opts.Context != run.atStart.block {
-		t.Errorf("the runner was built with the context %q, want the session's block as it stood at the call: %q", opts.Context, run.atStart.block)
+	if got.req.Context != got.atStart.block {
+		t.Errorf("the engine was given the context %q, want the session's block as it stood at the call: %q", got.req.Context, got.atStart.block)
 	}
-	if opts.ActiveLang != "en" || opts.Lang != cfg.Language || opts.Sink != sink {
-		t.Errorf("the runner was built with ActiveLang %q, Lang %q and the sink of the window %t, want the configured language at first and the window's sink", opts.ActiveLang, opts.Lang, opts.Sink == sink)
+	if got.req.ActiveLang != "en" || got.req.Options.Language != engine.Lang(cfg.Language) || got.req.Model == nil {
+		t.Errorf("the request carried ActiveLang %q, Language %q and a model %t, want the configured language at first and a chat model", got.req.ActiveLang, got.req.Options.Language, got.req.Model != nil)
 	}
-	// After the answer the session holds both turns, in memory and on disk.
 	want := [][2]string{{"user", "the question"}, {"assistant", "the answer"}}
-	if got := turnTexts(sess.Turns()); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the answer the session holds %v, want %v", got, want)
+	if g := turnTexts(sess.Turns()); !reflect.DeepEqual(g, want) {
+		t.Errorf("after the answer the session holds %v, want %v", g, want)
 	}
-	if got := savedTurns(t, sess); !reflect.DeepEqual(got, want) {
-		t.Errorf("after the answer the file holds %v, want %v: the answer is saved at once", got, want)
+	if g := savedTurns(t, sess); !reflect.DeepEqual(g, want) {
+		t.Errorf("after the answer the file holds %v, want %v: the answer is saved at once", g, want)
 	}
 }
 
 func TestAnswererCarriesTheLanguageAndPublishesTheMeta(t *testing.T) {
 	cfg := testConfig(t)
 	sess := testSession(t, nil, session.Options{CompactAfterTurns: 1, RecentContextTurns: 1})
-	// One fact and a summary are in the session before any answer: the meta
-	// of the answer reports both, as the runner's did.
 	if n := sess.ExtractFacts(context.Background(), "we decided to use gRPC for the API"); n != 1 {
 		t.Fatalf("the session extracted %d facts, want 1", n)
 	}
@@ -304,38 +257,42 @@ func TestAnswererCarriesTheLanguageAndPublishesTheMeta(t *testing.T) {
 		t.Fatal("the session did not compact two turns with a threshold of one")
 	}
 
-	stub := &runnerStub{sess: sess}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), sess)
+	stub := &engineStub{sess: sess}
+	stubEngine(t, stub)
+	stub.outcome = engine.Outcome{
+		Status:     engine.StatusAnswered,
+		Answer:     "第一",
+		ActiveLang: "zh",
+		Stages:     []engine.StageReport{{Name: engine.StageCondense, Ran: "llm"}},
+	}
+	a := testAnswerer(t, cfg, agent.NewSink(), sess)
 	asMeta := a.(agent.MetaAnswerer)
 
-	stub.result = agent.AnswerResult{Answer: "第一", ActiveLang: "zh", Meta: agent.AnswerMeta{Intent: "rag", IntentEngine: "llm"}}
 	if _, _, err := a.Ask(context.Background(), nil, "重试策略是什么？"); err != nil {
 		t.Fatalf("first Ask: %v", err)
 	}
-	if meta := asMeta.LastMeta(); meta.Intent != "rag" || meta.IntentEngine != "llm" || meta.FactsCount != 1 || !meta.HasSummary {
-		t.Errorf("LastMeta() = %+v, want the runner's diagnostics with one fact and a summary from the session", meta)
+	if meta := asMeta.LastMeta(); !meta.Condensed || meta.Method != "llm" || meta.FactsCount != 1 || !meta.HasSummary {
+		t.Errorf("LastMeta() = %+v, want the condense stage with one fact and a summary from the session", meta)
 	}
 
-	// The language of the first answer is carried into the second.
 	if _, _, err := a.Ask(context.Background(), nil, "and 123?"); err != nil {
 		t.Fatalf("second Ask: %v", err)
 	}
-	if got := stub.optionsBuilt(t, 1).ActiveLang; got != "zh" {
-		t.Errorf("the second runner was built with ActiveLang %q, want zh: the language of the answer before", got)
+	if got := stub.record(t, 1).req.ActiveLang; got != "zh" {
+		t.Errorf("the second request carried ActiveLang %q, want zh: the language of the answer before", got)
 	}
 }
 
 func TestAnswererCancelledRunWritesNoAssistantTurn(t *testing.T) {
 	cfg := testConfig(t)
 	sess := testSession(t, nil, session.Options{})
-	stub := &runnerStub{sess: sess}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), sess)
+	stub := &engineStub{sess: sess}
+	stubEngine(t, stub)
+	a := testAnswerer(t, cfg, agent.NewSink(), sess)
 	asMeta := a.(agent.MetaAnswerer)
 
-	// An answer before the cancelled one, so that a meta is published.
-	stub.result = agent.AnswerResult{Answer: "answered", Meta: agent.AnswerMeta{Intent: "rag"}}
+	stub.outcome = engine.Outcome{Status: engine.StatusAnswered, Answer: "answered", ActiveLang: "en",
+		Stages: []engine.StageReport{{Name: engine.StageCondense, Ran: "llm"}}}
 	if _, _, err := a.Ask(context.Background(), nil, "first question"); err != nil {
 		t.Fatalf("first Ask: %v", err)
 	}
@@ -348,10 +305,7 @@ func TestAnswererCancelledRunWritesNoAssistantTurn(t *testing.T) {
 		_, _, err := a.(agent.StreamAnswerer).AskStream(ctx, nil, "second question", func(string) {})
 		done <- err
 	}()
-	waitFor(t, "the second run to begin", func() bool {
-		_, asks := stub.counts()
-		return asks == 2
-	})
+	waitFor(t, "the second ask to begin", func() bool { return stub.count() == 2 })
 	cancel()
 	select {
 	case err := <-done:
@@ -362,32 +316,29 @@ func TestAnswererCancelledRunWritesNoAssistantTurn(t *testing.T) {
 		t.Fatal("the cancelled Ask did not return within 10 seconds")
 	}
 
-	// The user turn is in; there is no assistant turn for a cancelled run.
 	want := [][2]string{{"user", "first question"}, {"assistant", "answered"}, {"user", "second question"}}
 	if got := turnTexts(sess.Turns()); !reflect.DeepEqual(got, want) {
 		t.Errorf("after the cancelled run the session holds %v, want %v", got, want)
 	}
-	if meta := asMeta.LastMeta(); meta.Intent != "rag" || meta.FactsCount != 0 {
+	if meta := asMeta.LastMeta(); !meta.Condensed || meta.FactsCount != 0 {
 		t.Errorf("after the cancelled run LastMeta() = %+v, want the meta of the answer before: a run cancelled before it answered publishes none", meta)
 	}
 }
 
 func TestAnswererAlreadyCancelledAsksNothing(t *testing.T) {
-	// A context cancelled before the call records no turn, as the runner's
-	// own check before it tracked the turn did.
 	cfg := testConfig(t)
 	sess := testSession(t, nil, session.Options{})
-	stub := &runnerStub{sess: sess}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), sess)
+	stub := &engineStub{sess: sess}
+	stubEngine(t, stub)
+	a := testAnswerer(t, cfg, agent.NewSink(), sess)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	answer, hits, err := a.Ask(ctx, nil, "a question")
 	if !errors.Is(err, context.Canceled) || answer != "" || hits != nil {
 		t.Errorf("a cancelled Ask returned %q, %v and %v, want nothing and context.Canceled", answer, hits, err)
 	}
-	if built, asks := stub.counts(); built != 0 || asks != 0 {
-		t.Errorf("the answerer built %d runners and made %d runs for a cancelled Ask, want none", built, asks)
+	if n := stub.count(); n != 0 {
+		t.Errorf("the answerer made %d asks for a cancelled Ask, want none", n)
 	}
 	if turns := sess.Turns(); len(turns) != 0 {
 		t.Errorf("a cancelled Ask recorded the turns %v, want none", turnTexts(turns))
@@ -395,41 +346,34 @@ func TestAnswererAlreadyCancelledAsksNothing(t *testing.T) {
 }
 
 func TestAnswererPassesTheHooksThrough(t *testing.T) {
-	cfg := testConfig(t)
-	stub := &runnerStub{}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), nil)
-	streamed, ok := a.(agent.HookedStreamAnswerer)
-	if !ok {
-		t.Fatalf("a %T cannot be asked to stream with hooks", a)
-	}
+	stub := &engineStub{}
+	stubEngine(t, stub)
+	a := testAnswerer(t, testConfig(t), agent.NewSink(), nil)
 
 	if _, _, err := a.Ask(context.Background(), nil, "one"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	if hooks := stub.ask(t, 0).hooks; hooks.OnDelta != nil || hooks.OnReset != nil {
+	if hooks := stub.record(t, 0).hooks; hooks.OnDelta != nil || hooks.OnReset != nil {
 		t.Errorf("Ask passed an OnDelta %t and an OnReset %t, want none: it is the Invoke path", hooks.OnDelta != nil, hooks.OnReset != nil)
 	}
 
 	if _, _, err := a.(agent.StreamAnswerer).AskStream(context.Background(), nil, "two", func(string) {}); err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
-	if hooks := stub.ask(t, 1).hooks; hooks.OnDelta == nil || hooks.OnReset != nil {
+	if hooks := stub.record(t, 1).hooks; hooks.OnDelta == nil || hooks.OnReset != nil {
 		t.Errorf("AskStream passed an OnDelta %t and an OnReset %t, want OnDelta alone", hooks.OnDelta != nil, hooks.OnReset != nil)
 	}
 
-	// The hooks the caller passes are the ones the runner is given: what it
-	// pushes through them reaches the caller.
 	var got []string
 	resets := 0
 	hooks := agent.StreamHooks{
 		OnDelta: func(d string) { got = append(got, d) },
 		OnReset: func() { resets++ },
 	}
-	if _, _, err := streamed.AskStreamHooked(context.Background(), nil, "three", hooks); err != nil {
+	if _, _, err := a.(agent.HookedStreamAnswerer).AskStreamHooked(context.Background(), nil, "three", hooks); err != nil {
 		t.Fatalf("AskStreamHooked: %v", err)
 	}
-	given := stub.ask(t, 2).hooks
+	given := stub.record(t, 2).hooks
 	given.OnDelta("a delta")
 	given.OnReset()
 	if !reflect.DeepEqual(got, []string{"a delta"}) || resets != 1 {
@@ -437,29 +381,67 @@ func TestAnswererPassesTheHooksThrough(t *testing.T) {
 	}
 }
 
+func TestAnswererAskStreamHookedDeliversDeltasAndReset(t *testing.T) {
+	stub := &engineStub{}
+	stubEngine(t, stub)
+	stub.outcome = engine.Outcome{Status: engine.StatusAnswered, Answer: "streamed"}
+	a := testAnswerer(t, testConfig(t), agent.NewSink(), nil)
+	var deltas []string
+	resets := 0
+	answer, _, err := a.(agent.HookedStreamAnswerer).AskStreamHooked(context.Background(), nil, "question", agent.StreamHooks{
+		OnDelta: func(d string) { deltas = append(deltas, d) },
+		OnReset: func() { resets++ },
+	})
+	if err != nil || answer != "streamed" {
+		t.Fatalf("AskStreamHooked = %q, %v, want the engine's answer", answer, err)
+	}
+	given := stub.record(t, 0).hooks
+	given.OnDelta("first ")
+	given.OnDelta("second")
+	given.OnReset()
+	if !reflect.DeepEqual(deltas, []string{"first ", "second"}) || resets != 1 {
+		t.Errorf("the caller got deltas %q and %d resets, want [first  second] and 1", deltas, resets)
+	}
+}
+
+func TestAnswererFeedsTheSink(t *testing.T) {
+	stub := &engineStub{}
+	stubEngine(t, stub)
+	first := engine.Hit{Rank: 1, ChunkID: "a", Text: "evidence a"}
+	second := engine.Hit{Rank: 2, ChunkID: "b", Text: "evidence b"}
+	stub.outcome = engine.Outcome{Status: engine.StatusAnswered, Answer: "answer", Hits: []engine.Hit{first, second}}
+	sink := agent.NewSink()
+	a := testAnswerer(t, testConfig(t), sink, nil)
+	_, hits, err := a.Ask(context.Background(), nil, "question")
+	if err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+	want := hostHits([]engine.Hit{first, second})
+	if !reflect.DeepEqual(hits, want) || !reflect.DeepEqual(sink.Get(), want) {
+		t.Errorf("the answer and the sink hold %v and %v, want the ledger order %v", hits, sink.Get(), want)
+	}
+}
+
 func TestAnswererPassesTheIntentModel(t *testing.T) {
-	// Ruling P83. The intent provider's model is passed when the
-	// configuration gives it one of its own, and nothing when it inherits the
-	// chat model's; the classifier is built either way.
-	stub := &runnerStub{}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(testConfig(t), &appRetriever{}, t.TempDir(), agent.NewSink(), nil)
+	stub := &engineStub{}
+	stubEngine(t, stub)
+	a := testAnswerer(t, testConfig(t), agent.NewSink(), nil)
 	if _, _, err := a.Ask(context.Background(), nil, "one"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	if opts := stub.optionsBuilt(t, 0); opts.Model == nil || opts.IntentModel != nil || opts.Classifier == nil {
-		t.Errorf("with the intent provider inherited the runner got a model %t, an intent model %t and a classifier %t, want true, false and true", opts.Model != nil, opts.IntentModel != nil, opts.Classifier != nil)
+	if got := stub.record(t, 0).req; got.Model == nil || got.IntentModel != nil {
+		t.Errorf("with the intent provider inherited the request got a model %t and an intent model %t, want true and false", got.Model != nil, got.IntentModel != nil)
 	}
 
 	cfg := testConfig(t)
 	cfg.IntentProvider = config.ChatProviderAnthropic
 	cfg.IntentModel = "intent-model"
-	a = newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), nil)
+	a = testAnswerer(t, cfg, agent.NewSink(), nil)
 	if _, _, err := a.Ask(context.Background(), nil, "two"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	if opts := stub.optionsBuilt(t, 1); opts.Model == nil || opts.IntentModel == nil || opts.Classifier == nil {
-		t.Errorf("with an intent provider of its own the runner got a model %t, an intent model %t and a classifier %t, want all three", opts.Model != nil, opts.IntentModel != nil, opts.Classifier != nil)
+	if got := stub.record(t, 1).req; got.Model == nil || got.IntentModel == nil {
+		t.Errorf("with an intent provider of its own the request got a model %t and an intent model %t, want both", got.Model != nil, got.IntentModel != nil)
 	}
 }
 
@@ -472,37 +454,29 @@ func TestAnswererTakesItsOptionsFromTheConfig(t *testing.T) {
 	cfg.ContextMaxChunkChars = 700
 	cfg.TimeoutSeconds = 20
 	cfg.Language = config.LangZh
-	stub := &runnerStub{}
-	stubAnswerRunner(t, stub)
+	stub := &engineStub{}
+	stubEngine(t, stub)
 	root := t.TempDir()
-	ret := &appRetriever{}
-	sink := agent.NewSink()
-	a := newAnswererWith(cfg, ret, root, sink, nil)
+	a := newAnswerer(cfg, nil, engine.KB{ID: "test", Root: root}, agent.NewSink(), nil)
 	if _, _, err := a.Ask(context.Background(), nil, "q"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	opts := stub.optionsBuilt(t, 0)
-	if opts.Agent != "deep" || opts.MaxIterations != 7 || opts.TopK != 3 || opts.ContextCharBudget != 9000 || opts.ContextMaxChunkChars != 700 {
-		t.Errorf("the runner was built with Agent %q, MaxIterations %d, TopK %d and budgets %d/%d, want deep, 7, 3 and 9000/700", opts.Agent, opts.MaxIterations, opts.TopK, opts.ContextCharBudget, opts.ContextMaxChunkChars)
+	req := stub.record(t, 0).req
+	if req.Options.Agent != "deep" || req.Options.MaxToolRounds != 7 || req.Options.TopK != 3 || req.Options.ContextCharBudget != 9000 || req.Options.ContextMaxChunkChars != 700 {
+		t.Errorf("the request carried Agent %q, MaxToolRounds %d, TopK %d and budgets %d/%d, want deep, 7, 3 and 9000/700", req.Options.Agent, req.Options.MaxToolRounds, req.Options.TopK, req.Options.ContextCharBudget, req.Options.ContextMaxChunkChars)
 	}
-	if opts.Timeout != 20*time.Second {
-		t.Errorf("the runner was built with Timeout %s, want 20s", opts.Timeout)
+	if req.Options.Timeout != 20*time.Second {
+		t.Errorf("the request carried Timeout %s, want 20s", req.Options.Timeout)
 	}
-	// With the language zh, the first answer carries it as the active one.
-	if opts.Lang != "zh" || opts.ActiveLang != "zh" || opts.Root != root {
-		t.Errorf("the runner was built with Lang %q, ActiveLang %q and Root %q, want zh, zh and %s", opts.Lang, opts.ActiveLang, opts.Root, root)
+	if req.Options.Language != "zh" || req.ActiveLang != "zh" || len(req.KBs) != 1 || req.KBs[0].Root != root {
+		t.Errorf("the request carried Language %q, ActiveLang %q and Root %q, want zh, zh and %s", req.Options.Language, req.ActiveLang, req.KBs, root)
 	}
-	if opts.Retriever != ret || opts.Sink != sink {
-		t.Errorf("the runner was built with the retriever %v and the sink %v, want the ones the answerer was given", opts.Retriever == ret, opts.Sink == sink)
-	}
-	if opts.FSDeny != nil || opts.OnEvidence != nil || opts.OnTool != nil || opts.Context != "" {
-		t.Errorf("the runner was built with a deny list %v or hooks the host has not: OnEvidence %t, OnTool %t, Context %q", opts.FSDeny, opts.OnEvidence != nil, opts.OnTool != nil, opts.Context)
+	if req.Model == nil || req.Context != "" {
+		t.Errorf("the request carried a model %t and the context %q, want a model and no context", req.Model != nil, req.Context)
 	}
 }
 
 func TestAnswererStartsTheBackgroundExtraction(t *testing.T) {
-	// The fact extraction of the question runs in the background through the
-	// session's own model, and what it finds is saved.
 	cfg := testConfig(t)
 	extracted := make(chan string, 4)
 	complete := func(ctx context.Context, system, user string) (string, error) {
@@ -513,13 +487,12 @@ func TestAnswererStartsTheBackgroundExtraction(t *testing.T) {
 		return "", errors.New("nothing to say")
 	}
 	sess := testSession(t, complete, session.Options{})
-	stub := &runnerStub{sess: sess}
-	stubAnswerRunner(t, stub)
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), sess)
+	stub := &engineStub{sess: sess}
+	stubEngine(t, stub)
+	a := testAnswerer(t, cfg, agent.NewSink(), sess)
 	if _, _, err := a.Ask(context.Background(), nil, "our project ships on Fridays"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	// The meta reports the facts of before the extraction.
 	if meta := a.(agent.MetaAnswerer).LastMeta(); meta.FactsCount != 0 {
 		t.Errorf("the meta reports %d facts, want the 0 of before the extraction", meta.FactsCount)
 	}
@@ -528,7 +501,6 @@ func TestAnswererStartsTheBackgroundExtraction(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the question was not handed to the session's model within 10 seconds")
 	}
-	// The fact the model extracted is in the session, and then in its file.
 	waitFor(t, "the extracted fact to be saved", func() bool {
 		if facts := sess.ActiveFacts(); len(facts) != 1 || facts[0].Content != "ships on Fridays" {
 			return false
@@ -539,52 +511,47 @@ func TestAnswererStartsTheBackgroundExtraction(t *testing.T) {
 }
 
 func TestAnswererWithoutSessionMemoryPassesNoContext(t *testing.T) {
-	stub := &runnerStub{}
-	stubAnswerRunner(t, stub)
+	stub := &engineStub{}
+	stubEngine(t, stub)
 	cfg := testConfig(t)
 	cfg.SessionEnabled = false
-	// A store is there, but memory is off in the configuration: nothing is
-	// recorded and no context is passed.
 	sess := testSession(t, nil, session.Options{})
 	stub.sess = sess
-	a := newAnswererWith(cfg, &appRetriever{}, t.TempDir(), agent.NewSink(), sess)
+	a := testAnswerer(t, cfg, agent.NewSink(), sess)
 	if _, _, err := a.Ask(context.Background(), nil, "a question"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
-	if opts := stub.optionsBuilt(t, 0); opts.Context != "" {
-		t.Errorf("with memory off the runner was built with the context %q, want none", opts.Context)
+	if got := stub.record(t, 0).req; got.Context != "" {
+		t.Errorf("with memory off the request carried the context %q, want none", got.Context)
 	}
 	if turns := sess.Turns(); len(turns) != 0 {
 		t.Errorf("with memory off the session recorded %v, want nothing", turnTexts(turns))
 	}
 
-	// No store at all is the same.
 	stub.sess = nil
-	a = newAnswererWith(testConfig(t), &appRetriever{}, t.TempDir(), agent.NewSink(), nil)
+	a = testAnswerer(t, testConfig(t), agent.NewSink(), nil)
 	if _, _, err := a.Ask(context.Background(), nil, "another"); err != nil {
 		t.Fatalf("Ask without a session: %v", err)
 	}
-	if opts := stub.optionsBuilt(t, 1); opts.Context != "" || opts.ActiveLang != "en" {
-		t.Errorf("without a session the runner was built with the context %q and ActiveLang %q, want none and the configured language", opts.Context, opts.ActiveLang)
+	if got := stub.record(t, 1).req; got.Context != "" || got.ActiveLang != "en" {
+		t.Errorf("without a session the request carried the context %q and ActiveLang %q, want none and the configured language", got.Context, got.ActiveLang)
 	}
 }
 
 func TestAnswererReportsABuilderFailure(t *testing.T) {
-	// The runner of an answer is built for that answer. When it cannot be,
-	// the Ask says so instead of answering.
-	stub := &runnerStub{}
-	stubAnswerRunner(t, stub)
-	boom := errors.New("agent: create react agent: nope")
-	newAnswerRunner = func(agent.AnswerOptions) (agent.AnswerRunner, error) { return nil, boom }
+	// A failed engine ask says so instead of answering, and writes no
+	// assistant turn: the user turn was recorded before the call.
+	stub := &engineStub{}
+	stubEngine(t, stub)
+	boom := errors.New("engine: STAGE_FAILED in generation")
+	stub.err = boom
 	sess := testSession(t, nil, session.Options{})
-	a := newAnswererWith(testConfig(t), &appRetriever{}, t.TempDir(), agent.NewSink(), sess)
+	a := testAnswerer(t, testConfig(t), agent.NewSink(), sess)
 	answer, hits, err := a.Ask(context.Background(), nil, "a question")
 	if !errors.Is(err, boom) || answer != "" || hits != nil {
-		t.Errorf("Ask returned %q, %v and %v, want the builder's error and nothing else", answer, hits, err)
+		t.Errorf("Ask returned %q, %v and %v, want the engine's error and nothing else", answer, hits, err)
 	}
-	// The user turn was recorded before the build was attempted; a run that
-	// never began writes no assistant turn.
 	if turns := turnTexts(sess.Turns()); turns[len(turns)-1][0] == "assistant" {
-		t.Errorf("an Ask whose runner could not be built left %v in the session, want no assistant turn", turns)
+		t.Errorf("a failed Ask left %v in the session, want no assistant turn", turns)
 	}
 }

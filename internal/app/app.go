@@ -16,14 +16,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/i18n"
 	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/ingest"
 	"github.com/ProjAnvil/kbcli/internal/rerankmodel"
-	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/ProjAnvil/kbcli/internal/scan"
 	"github.com/ProjAnvil/kbcli/internal/session"
 	"github.com/ProjAnvil/kbcli/internal/settings"
@@ -47,13 +45,12 @@ type App struct {
 	indexPath string
 	version   string
 
-	mu       sync.RWMutex
-	emb      embed.Embedder
-	store    index.Store
-	runner   agent.Answerer
-	searcher retrieval.Retriever
-	sess     *session.Store
-	sink     agent.Sink
+	mu     sync.RWMutex
+	eng    *engine.Engine
+	store  index.Store // the host's read-only view of the engine's index
+	runner agent.Answerer
+	sess   *session.Store
+	sink   agent.Sink
 }
 
 // Open prepares a session. A missing index is not an error: the TUI can still
@@ -78,7 +75,17 @@ func Open(cfg *config.Config, root, indexPath string) (*App, error) {
 		}
 		return nil, fmt.Errorf("app: stat index %s: %w", indexPath, err)
 	}
-	if err := a.load(); err != nil {
+	// The header names the root the index was built from and proves the file
+	// is one this host can read; Status then checks what the engine sees.
+	h, err := index.PeekHeader(indexPath)
+	if err != nil {
+		return nil, fmt.Errorf("app: read index header %s: %w", indexPath, err)
+	}
+	root = h.Root
+	if resolved, err := ResolveRoot(root); err == nil {
+		root = resolved
+	}
+	if err := a.install(root, indexPath); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -104,7 +111,7 @@ func OpenFresh(cfg *config.Config, root string) (*App, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: resolve workspace settings: %w", err)
 	}
-	return &App{
+	a := &App{
 		global:   cfg,
 		cfg:      effective,
 		settings: st,
@@ -112,7 +119,25 @@ func OpenFresh(cfg *config.Config, root string) (*App, error) {
 		root:     absRoot,
 		version:  buildVersion(),
 		sink:     agent.NewSink(),
-	}, nil
+	}
+	eng, err := engine.Open(a.engineOptions())
+	if err != nil {
+		return nil, fmt.Errorf("app: open engine: %w", err)
+	}
+	a.eng = eng
+	return a, nil
+}
+
+// Close releases the engine of this app. It is safe to call more than once.
+func (a *App) Close() error {
+	a.mu.Lock()
+	eng := a.eng
+	a.eng = nil
+	a.mu.Unlock()
+	if eng == nil {
+		return nil
+	}
+	return eng.Close()
 }
 
 // NewWindow builds a fresh runner and sink for TUI window id. The session
@@ -120,23 +145,16 @@ func OpenFresh(cfg *config.Config, root string) (*App, error) {
 // own turns and facts. Failures fall back to a runner without session memory.
 func (a *App) NewWindow(id int) (agent.Answerer, agent.Sink) {
 	a.mu.RLock()
-	store, cfg, root, base, emb := a.store, a.cfg, a.root, a.runner, a.emb
+	cfg, root, eng, base, indexPath := a.cfg, a.root, a.eng, a.runner, a.indexPath
 	a.mu.RUnlock()
 	// No index means there is no runner to clone. Stay silent: writing to
 	// stderr here leaks into the alt-screen TUI and corrupts a rendered row.
-	if store == nil || base == nil {
+	if eng == nil || base == nil || indexPath == "" {
 		return base, nil
 	}
 	sink := agent.NewSink()
 	sess := openSessionKeyed(cfg, root, fmt.Sprintf("window-%d", id))
-	runner, err := newAnswerer(cfg, store, sink, sess, emb)
-	if err != nil {
-		runner, err = newAnswerer(cfg, store, sink, nil, emb)
-		if err != nil {
-			return base, nil
-		}
-	}
-	return runner, sink
+	return newAnswerer(cfg, eng, hostKB(root, indexPath), sink, sess), sink
 }
 
 // openSession attaches Porto-style per-workspace session memory. A broken
@@ -408,63 +426,40 @@ func (a *App) build(ctx context.Context, root, out string, on func(Progress)) (i
 		return 0, err
 	}
 	outPath := ResolveIndexPath(absRoot, out, a.cfg)
-	// Loading may block on a model download (rembed). Report the phase before
-	// it starts so the CLI/TUI can show a message; local hashing does not
-	// download anything and behaves exactly as before.
-	report(Progress{Phase: ProgressLoadingModel})
-	emb, err := a.ensureEmbedder()
+	a.mu.RLock()
+	eng := a.eng
+	a.mu.RUnlock()
+	if eng == nil {
+		return 0, errors.New("app: the engine is closed")
+	}
+	// A model with an input limit caps chunks at split time. The engine owns
+	// the loader, so the note is taken from the models it has loaded at the
+	// first progress callback that names one.
+	noted := false
+	noteTokens := func() {
+		if noted {
+			return
+		}
+		for _, m := range eng.Models() {
+			if m.MaxTokens > 0 {
+				fmt.Fprintf(os.Stderr, "kbcli: %s caps chunks at %d tokens; chunk_size=%d is bounded at split time\n", a.cfg.Embedder, m.MaxTokens, a.cfg.ChunkSize)
+				noted = true
+				return
+			}
+		}
+	}
+	info, err := eng.Index(ctx, hostKB(absRoot, outPath), indexOptions(a.cfg), func(p engine.Progress) {
+		noteTokens()
+		report(Progress{
+			Phase:      p.Phase,
+			FilesDone:  p.FilesDone,
+			FilesTotal: p.FilesTotal,
+			Chunks:     p.Chunks,
+			Current:    p.Current,
+		})
+	})
 	if err != nil {
 		return 0, err
-	}
-	opts := ingest.DefaultOptions()
-	opts.ChunkSize = a.cfg.ChunkSize
-	opts.ChunkOverlap = a.cfg.ChunkOverlap
-	opts.SectionSize = a.cfg.SectionSize
-	opts.ChunkStrategy = a.cfg.ChunkStrategy
-	if tc, ok := embed.TokenCounterOf(emb); ok {
-		opts.TokenCounter = tc
-		fmt.Fprintf(os.Stderr, "kbcli: %s caps chunks at %d tokens; chunk_size=%d is bounded at split time\n", a.cfg.Embedder, tc.MaxTokens(), a.cfg.ChunkSize)
-	}
-	// Never index our own output file.
-	opts.ExcludeDir = append(opts.ExcludeDir, filepath.Base(outPath))
-
-	paths, err := ingest.Walk(absRoot, opts)
-	if err != nil {
-		return 0, fmt.Errorf("app: walk %s: %w", absRoot, err)
-	}
-	report(Progress{Phase: ProgressScanning, FilesTotal: len(paths)})
-	store := index.New(emb, absRoot)
-	for i, p := range paths {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		res, err := ingest.ChunkFile(absRoot, p, opts)
-		if err != nil {
-			return 0, fmt.Errorf("app: index %s: %w", p, err)
-		}
-		if err := store.Add(res.Chunks); err != nil {
-			return 0, fmt.Errorf("app: embed %s: %w", p, err)
-		}
-		store.SetSource(res.State)
-		report(Progress{
-			Phase:      ProgressIndexing,
-			FilesDone:  i + 1,
-			FilesTotal: len(paths),
-			Chunks:     store.Len(),
-			Current:    filepath.Base(p),
-		})
-	}
-	// Record the effective index-affecting settings in the file header so a
-	// later session can detect a stale index.
-	store.SetBuildSignature(a.cfg.IndexSignature())
-	// A build that produced no chunks has nothing to save. Saving the empty
-	// store would leave an empty vector file behind, or replace an existing
-	// index with one, so the file is left alone entirely.
-	if store.Len() > 0 {
-		report(Progress{Phase: ProgressSaving, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
-		if err := store.Save(outPath); err != nil {
-			return 0, fmt.Errorf("app: save index: %w", err)
-		}
 	}
 	// Remember which vector file belongs to this workspace. This is metadata
 	// only: the build has already succeeded, so a settings write failure must
@@ -477,17 +472,17 @@ func (a *App) build(ctx context.Context, root, out string, on func(Progress)) (i
 	if err := a.settings.Set(absRoot, ws); err != nil {
 		fmt.Fprintf(os.Stderr, "kbcli: could not record workspace settings: %v\n", err)
 	}
-	if store.Len() == 0 {
-		// Nothing was saved, so there is nothing to install either: the session
-		// keeps whatever index it had already loaded.
-		report(Progress{Phase: ProgressDone, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
+	// A zero-chunk build writes nothing, so there is nothing to install: the
+	// session keeps whatever index it had already loaded.
+	if info.Chunks == 0 {
+		report(Progress{Phase: ProgressDone, FilesTotal: info.Files, Chunks: info.Chunks})
 		return 0, nil
 	}
-	if err := a.install(absRoot, outPath, emb, store); err != nil {
+	if err := a.install(absRoot, outPath); err != nil {
 		return 0, err
 	}
-	report(Progress{Phase: ProgressDone, FilesDone: len(paths), FilesTotal: len(paths), Chunks: store.Len()})
-	return store.Len(), nil
+	report(Progress{Phase: ProgressDone, FilesTotal: info.Files, Chunks: info.Chunks})
+	return info.Chunks, nil
 }
 
 // Reindex rebuilds the whole index from its recorded root.
@@ -510,103 +505,25 @@ func (a *App) ReindexWithProgress(ctx context.Context, on func(Progress)) (int, 
 // file. Unchanged files are skipped by SHA-256; deleted files are dropped.
 func (a *App) Update(ctx context.Context, target string) (int, error) {
 	a.mu.RLock()
-	store := a.store
+	store, eng, root, indexPath := a.store, a.eng, a.root, a.indexPath
 	a.mu.RUnlock()
-	if store == nil {
+	if store == nil || eng == nil || indexPath == "" {
 		return 0, errors.New("no kbcli index found; run 'kbcli index <dir>' first")
 	}
-	root := store.Root()
-	if dir, err := ResolveRoot(root); err == nil {
-		root = dir
-	}
-	if strings.TrimSpace(target) == "" {
-		target = root
-	} else if !filepath.IsAbs(target) {
-		// Source paths in the index are relative to the index root, so a
-		// relative update target must be resolved against that same root,
-		// not against whatever directory the process happens to run in.
-		target = filepath.Join(root, target)
-	}
-	abs, err := filepath.Abs(target)
-	if err != nil {
-		return 0, fmt.Errorf("app: resolve %q: %w", target, err)
-	}
-	st, err := os.Stat(abs)
-	if err != nil {
-		return 0, fmt.Errorf("app: stat %s: %w", abs, err)
-	}
-
-	emb, err := a.ensureEmbedder()
+	info, err := eng.Update(ctx, hostKB(root, indexPath), target, "", nil)
 	if err != nil {
 		return 0, err
 	}
-	opts := ingest.DefaultOptions()
-	opts.ChunkSize = a.cfg.ChunkSize
-	opts.ChunkOverlap = a.cfg.ChunkOverlap
-	opts.SectionSize = a.cfg.SectionSize
-	opts.ChunkStrategy = a.cfg.ChunkStrategy
-	if tc, ok := embed.TokenCounterOf(emb); ok {
-		opts.TokenCounter = tc
+	// The engine has written the new file; the host's view of it follows. The
+	// done checkpoint is the host's, as it was when it owned the writer.
+	if err := a.refreshStore(root, indexPath); err != nil {
+		return info.Changed, err
 	}
-
-	var paths []string
-	if st.IsDir() {
-		paths, err = ingest.Walk(abs, opts)
-		if err != nil {
-			return 0, fmt.Errorf("app: walk %s: %w", abs, err)
-		}
-	} else {
-		paths = []string{abs}
-	}
-
-	known := store.Sources()
-	changed := 0
-	for _, p := range paths {
-		if err := ctx.Err(); err != nil {
-			return changed, err
-		}
-		state, err := ingest.FileStateFor(root, p)
-		if err != nil {
-			return changed, fmt.Errorf("app: stat source %s: %w", p, err)
-		}
-		if prev, ok := known[state.Path]; ok && prev.SHA256 == state.SHA256 && prev.Size == state.Size {
-			delete(known, state.Path)
-			continue
-		}
-		delete(known, state.Path)
-		res, err := ingest.ChunkFile(root, p, opts)
-		if err != nil {
-			return changed, fmt.Errorf("app: index %s: %w", p, err)
-		}
-		store.DropSource(state.Path)
-		if err := store.Add(res.Chunks); err != nil {
-			return changed, fmt.Errorf("app: embed %s: %w", p, err)
-		}
-		store.SetSource(res.State)
-		changed++
-	}
-	// Remaining known entries no longer exist on disk.
-	for rel := range known {
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		if _, err := os.Stat(full); err == nil {
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return changed, fmt.Errorf("app: stat %s: %w", full, err)
-		}
-		store.DropSource(rel)
-		changed++
-	}
-	out := a.IndexPath()
-	if out == "" {
-		out = ResolveIndexPath(root, "", a.cfg)
-	}
-	if err := store.Save(out); err != nil {
-		return changed, fmt.Errorf("app: save index: %w", err)
-	}
-	return changed, nil
+	return info.Changed, nil
 }
 
-// Ask answers one question through the agent.
+// Ask answers one question through the engine. The host's session memory and
+// the engine's per-answer state meet in the answerer.
 func (a *App) Ask(ctx context.Context, history []agent.Turn, question string) (string, []index.Hit, error) {
 	a.mu.RLock()
 	runner := a.runner
@@ -617,34 +534,49 @@ func (a *App) Ask(ctx context.Context, history []agent.Turn, question string) (s
 	return runner.Ask(ctx, history, question)
 }
 
-// Search returns ranked evidence without invoking the LLM. It runs the same
-// optimized retrieval pipeline as the chat TUI, so every query-time knob
+// Search returns ranked evidence without invoking the agent. The engine runs
+// the same retrieval pipeline the chat TUI uses, so every query-time knob
 // applies to `kbcli search` as well.
 func (a *App) Search(ctx context.Context, query string, k int) ([]index.Hit, error) {
 	a.mu.RLock()
-	store := a.store
-	searcher := a.searcher
+	store, eng, root, indexPath, cfg := a.store, a.eng, a.root, a.indexPath, a.cfg
 	a.mu.RUnlock()
-	if store == nil {
+	if store == nil || eng == nil {
 		return nil, errors.New("no kbcli index found; run 'kbcli index <dir>' first")
 	}
-	if searcher != nil {
-		return searcher.Search(ctx, query, k)
+	opts := queryOptions(cfg)
+	if k > 0 {
+		opts.TopK = k
 	}
-	return store.Search(query, k)
+	out, err := eng.Search(ctx, engine.SearchRequest{
+		KBs:     []engine.KB{hostKB(root, indexPath)},
+		Query:   query,
+		Model:   buildModel(cfg),
+		Profile: engine.Profile(cfg.Profile),
+		Options: opts,
+		Policy:  engine.PolicyLenient,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return hostHits(out.Hits), nil
 }
 
-// IndexStale reports whether the loaded index was built with different
-// index-affecting settings than the effective configuration. A legacy
-// version-1 vector file (empty build signature) is never reported stale.
+// IndexStale reports whether the index was built with different index-affecting
+// settings than the effective configuration. A legacy version-1 vector file
+// (empty build signature) is never reported stale.
 func (a *App) IndexStale() (bool, []string) {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if a.store == nil {
+	store, eng, root, indexPath, cfg := a.store, a.eng, a.root, a.indexPath, a.cfg
+	a.mu.RUnlock()
+	if store == nil || eng == nil {
 		return false, nil
 	}
-	changed := config.IndexSignatureChanges(a.store.BuildSignature(), a.cfg)
-	return len(changed) > 0, changed
+	status, err := eng.Status(context.Background(), []engine.KB{hostKB(root, indexPath)}, statusRequest(cfg))
+	if err != nil || len(status) == 0 {
+		return false, nil
+	}
+	return status[0].State == engine.KBStale, status[0].Index.StaleFields
 }
 
 // LoadSettings returns an editable draft of the effective configuration plus
@@ -725,32 +657,22 @@ func (a *App) SaveSettings(draft *config.Config, mode string, overrides map[stri
 		return result, fmt.Errorf("app: resolve settings: %w", err)
 	}
 
-	// Install the effective config under the lock. ensureEmbedder and install
-	// both take a.mu, so they must only run after the lock is released.
+	// Install the effective config under the lock; the engine needs no rebuild
+	// when only query-time settings change.
 	a.mu.Lock()
-	embedChanged := a.cfg.Embedder != effective.Embedder || a.cfg.EmbedModel != effective.EmbedModel
 	sessionChanged := a.cfg.SessionEnabled != effective.SessionEnabled
 	a.cfg = effective
-	if embedChanged {
-		a.emb = nil
-	}
 	lang := i18n.Parse(effective.Language)
 	if sessionChanged {
 		a.sess = openSession(effective, root)
 	} else if a.sess != nil {
 		a.sess.SetLang(lang)
 	}
-	store := a.store
-	indexPath := a.indexPath
+	store, indexPath := a.store, a.indexPath
 	a.mu.Unlock()
 
-	// Never call ensureEmbedder or install while holding a.mu.
 	if store != nil {
-		emb, err := a.ensureEmbedder()
-		if err != nil {
-			return result, fmt.Errorf("app: rebuild embedder: %w", err)
-		}
-		if err := a.install(root, indexPath, emb, store); err != nil {
+		if err := a.install(root, indexPath); err != nil {
 			return result, err
 		}
 	}
@@ -840,7 +762,7 @@ func (a *App) SetupApply(draft *config.Config, skipCheck bool) (string, error) {
 	return status, nil
 }
 
-// rebuildAfterSetup swaps in a new agent, retriever and session built from the
+// rebuildAfterSetup swaps in a new answerer and session built from the
 // updated config. With no index there is nothing to rebuild; the next :index
 // builds those objects from the new cfg anyway.
 func (a *App) rebuildAfterSetup() error {
@@ -853,11 +775,7 @@ func (a *App) rebuildAfterSetup() error {
 	a.mu.Lock()
 	a.sess = openSessionQuiet(a.cfg, root)
 	a.mu.Unlock()
-	emb, err := a.ensureEmbedder()
-	if err != nil {
-		return fmt.Errorf("app: rebuild embedder: %w", err)
-	}
-	return a.install(root, indexPath, emb, store)
+	return a.install(root, indexPath)
 }
 
 // NeedsSetup reports whether the first-run API key wizard should open.
@@ -990,61 +908,48 @@ func (a *App) storeLen() int {
 	return a.store.Len()
 }
 
-func (a *App) load() error {
-	emb, err := a.ensureEmbedder()
-	if err != nil {
-		return err
-	}
-	store, err := index.Load(a.indexPath, emb)
-	if err != nil {
-		return fmt.Errorf("app: load index %s: %w", a.indexPath, err)
-	}
-	return a.install(store.Root(), a.indexPath, emb, store)
+// hostKB is the knowledge base of one index file as the engine names it. The
+// host's stable ID is the workspace's base name, which is also what the
+// headless search envelope reports as "kb".
+func hostKB(root, indexPath string) engine.KB {
+	return engine.KB{ID: filepath.Base(root), Root: root, IndexPath: indexPath}
 }
 
-func (a *App) ensureEmbedder() (embed.Embedder, error) {
+// install binds the host's read-only view of an index file and a fresh
+// answerer to the current configuration. The engine owns all writes and
+// opens the same file on demand.
+func (a *App) install(root, indexPath string) error {
 	a.mu.RLock()
-	emb := a.emb
+	eng, cfg, sess, sink := a.eng, a.cfg, a.sess, a.sink
 	a.mu.RUnlock()
-	if emb != nil {
-		return emb, nil
+	if eng == nil {
+		return errors.New("app: the engine is closed")
 	}
-	built, err := embed.New(a.cfg.Embedder, a.cfg.EmbedModel)
+	if _, err := eng.Status(context.Background(), []engine.KB{hostKB(root, indexPath)}, statusRequest(cfg)); err != nil {
+		return fmt.Errorf("app: status index %s: %w", indexPath, err)
+	}
+	store, err := openRootStore(indexPath, root)
 	if err != nil {
-		return nil, fmt.Errorf("app: create embedder: %w", err)
-	}
-	a.mu.Lock()
-	if a.emb == nil {
-		a.emb = built
-	} else {
-		_ = built.Close()
-	}
-	emb = a.emb
-	a.mu.Unlock()
-	return emb, nil
-}
-
-func (a *App) install(root, indexPath string, emb embed.Embedder, store index.Store) error {
-	runner, err := newAnswerer(a.cfg, store, a.sink, a.sess, emb)
-	if err != nil {
-		return fmt.Errorf("app: create agent: %w", err)
-	}
-	searcher, err := retrieval.New(retrieval.Options{
-		Settings: a.cfg.RetrievalSettings(),
-		Store:    store,
-		Complete: agent.CompleteWith(buildModel(a.cfg)),
-		Embedder: emb,
-	})
-	if err != nil {
-		return fmt.Errorf("app: create retriever: %w", err)
+		return fmt.Errorf("app: load index %s: %w", indexPath, err)
 	}
 	a.mu.Lock()
 	a.root = root
 	a.indexPath = indexPath
-	a.emb = emb
 	a.store = store
-	a.runner = runner
-	a.searcher = searcher
+	a.runner = newAnswerer(cfg, eng, hostKB(root, indexPath), sink, sess)
+	a.mu.Unlock()
+	return nil
+}
+
+// refreshStore re-reads the file after an engine write, keeping the host's
+// view and its answerer in step with the engine's live index.
+func (a *App) refreshStore(root, indexPath string) error {
+	store, err := openRootStore(indexPath, root)
+	if err != nil {
+		return fmt.Errorf("app: reload index %s: %w", indexPath, err)
+	}
+	a.mu.Lock()
+	a.store = store
 	a.mu.Unlock()
 	return nil
 }

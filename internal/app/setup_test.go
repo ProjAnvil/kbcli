@@ -94,10 +94,10 @@ func TestSetupApplyPersistsDraftAndRebuilds(t *testing.T) {
 		t.Fatalf("effective config was not updated: %+v", a.Config())
 	}
 	a.mu.RLock()
-	runner, searcher := a.runner, a.searcher
+	runner, eng := a.runner, a.eng
 	a.mu.RUnlock()
-	if runner == nil || searcher == nil {
-		t.Fatal("agent and retriever must be rebuilt with the new API key")
+	if runner == nil || eng == nil {
+		t.Fatal("the answerer and the engine must be live with the new API key")
 	}
 }
 

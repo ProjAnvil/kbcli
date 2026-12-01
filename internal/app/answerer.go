@@ -2,87 +2,51 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"sync"
-	"time"
 
+	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/embed"
-	"github.com/ProjAnvil/kbcli/internal/i18n"
 	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/intent"
-	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/ProjAnvil/kbcli/internal/session"
 )
 
-// newAnswerRunner builds the runner of one answer from its options. It is a
-// package variable so tests can stand in for the real one.
-var newAnswerRunner = agent.NewAnswer
+// engineAsk is the call behind every answer. It is a package variable so the
+// host's tests can stand in for the engine without a real index or model.
+var engineAsk = func(ctx context.Context, e *engine.Engine, req engine.AskRequest, hooks engine.Hooks) (engine.Outcome, error) {
+	return e.Ask(ctx, req, hooks)
+}
 
-// answerer is what the TUI asks. It adapts the per-answer object onto the
-// interfaces the TUI consumes and runs the session memory around each answer:
-// the answer itself keeps none (spec §19 ruling 9).
+// answerer is what the TUI asks. It implements the four interfaces the TUI
+// consumes over engine.Ask, and runs the host's session memory around every
+// answer: the engine keeps no conversation state (spec §19 ruling 9).
 //
-// The runner of an answer carries that answer's context and its language, so
-// one is built for each question. What a conversation keeps between answers,
-// the diagnostics of the latest one and the language to answer in next, is
-// kept here.
+// The request of one answer carries its context and language, so it is built
+// afresh for each question. What a conversation keeps between answers, the
+// diagnostics of the latest one and the language to answer in next, is kept
+// here.
 type answerer struct {
-	base   agent.AnswerOptions // what every answer of this window shares
+	cfg    *config.Config
+	eng    *engine.Engine
+	kb     engine.KB
+	sink   agent.Sink
 	memory sessionMemory
 
 	mu         sync.RWMutex
 	meta       agent.AnswerMeta // of the latest answer that published any
-	activeLang string           // the language the latest answer used, whatever came of it
+	activeLang engine.Lang      // the language the latest answer used
 }
 
-// newAnswerer builds the retriever over store and the answerer over it, with
-// its session memory in sess, which may be nil.
-func newAnswerer(cfg *config.Config, store index.Store, sink agent.Sink, sess *session.Store, emb embed.Embedder) (agent.Answerer, error) {
-	ret, err := retrieval.New(retrieval.Options{
-		Settings: cfg.RetrievalSettings(),
-		Store:    store,
-		Complete: agent.CompleteWith(buildModel(cfg)),
-		Embedder: emb,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("agent: build retriever: %w", err)
-	}
-	return newAnswererWith(cfg, ret, store.Root(), sink, sess), nil
-}
-
-// newAnswererWith is the answerer over a retriever the caller already has. It
-// is what newAnswerer builds once its retriever is there.
-func newAnswererWith(cfg *config.Config, ret retrieval.TracedRetriever, root string, sink agent.Sink, sess *session.Store) agent.Answerer {
-	chat := buildModel(cfg)
-	intentModel := intentModel(cfg)
-	// The classifier is served by the intent provider's model, as it always
-	// was: its own when it has one, and the chat model's otherwise.
-	classifierModel := intentModel
-	if classifierModel == nil {
-		classifierModel = chat
-	}
+// newAnswerer builds the answerer of one window over the host's engine. The
+// session store may be nil; memory is then off for this window.
+func newAnswerer(cfg *config.Config, eng *engine.Engine, kb engine.KB, sink agent.Sink, sess *session.Store) agent.Answerer {
 	return &answerer{
-		base: agent.AnswerOptions{
-			Model:                chat,
-			IntentModel:          intentModel,
-			Retriever:            ret,
-			Classifier:           intent.New(cfg.IntentMode, cfg.Language, intent.CompleteFunc(agent.CompleteWith(classifierModel))),
-			Root:                 root,
-			Agent:                cfg.Agent,
-			MaxIterations:        cfg.MaxIterations,
-			TopK:                 cfg.TopK,
-			ContextCharBudget:    cfg.ContextCharBudget,
-			ContextMaxChunkChars: cfg.ContextMaxChunkChars,
-			Timeout:              time.Duration(cfg.TimeoutSeconds) * time.Second,
-			Lang:                 cfg.Language,
-			Sink:                 sink,
-		},
-		memory: newSessionMemory(cfg, sess),
-		// The first answer of a conversation answers in the configured
-		// language when the question does not say.
-		activeLang: string(i18n.Parse(cfg.Language)),
+		cfg:        cfg,
+		eng:        eng,
+		kb:         kb,
+		sink:       sink,
+		memory:     newSessionMemory(cfg, sess),
+		activeLang: engine.Lang(cfg.Language),
 	}
 }
 
@@ -112,43 +76,114 @@ func (a *answerer) LastMeta() agent.AnswerMeta {
 // ask runs one answer with the session memory around it, in the order the
 // answer path always kept: the user turn and the background extraction
 // before the call, with the session's context handed to it; the diagnostics
-// and the assistant turn after it. A cancelled call records no turn at all, and a run
-// cancelled before it answered no assistant turn.
+// and the assistant turn after it. A cancelled call records no turn at all.
 func (a *answerer) ask(ctx context.Context, history []agent.Turn, question string, hooks agent.StreamHooks) (string, []index.Hit, error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
 	factsCount, hasSummary := a.memory.begin(question)
-	opts := a.base
-	opts.Context = a.memory.context()
-	opts.ActiveLang = a.activeLanguage()
-
-	run, err := newAnswerRunner(opts)
-	if err != nil {
-		return "", nil, fmt.Errorf("agent: build the answer: %w", err)
+	req := engine.AskRequest{
+		KBs:         []engine.KB{a.kb},
+		Question:    question,
+		History:     engineHistory(history),
+		Context:     a.memory.context(),
+		ActiveLang:  a.activeLanguage(),
+		Model:       buildModel(a.cfg),
+		IntentModel: intentModel(a.cfg),
+		Profile:     engine.Profile(a.cfg.Profile),
+		Options:     queryOptions(a.cfg),
+		Policy:      engine.PolicyLenient,
 	}
-	res, err := run.Run(ctx, history, question, hooks)
+	out, err := engineAsk(ctx, a.eng, req, engine.Hooks{
+		OnDelta: hooks.OnDelta,
+		OnReset: hooks.OnReset,
+	})
+	if err != nil {
+		return "", nil, err
+	}
+
+	_, all := engine.NewLedger().Register(out.Hits)
+	hits := hostHits(all)
+	if a.sink != nil {
+		a.sink.Set(hits)
+	}
+	meta := metaFromOutcome(out)
+	meta.FactsCount, meta.HasSummary = factsCount, hasSummary
 
 	a.mu.Lock()
-	a.activeLang = res.ActiveLang
-	// A run cancelled before it answered publishes no diagnostics: the ones
-	// of the answer before stay. The session's own counts are the host's to
-	// fill, as the runner filled them.
-	if res.Meta != (agent.AnswerMeta{}) {
-		meta := res.Meta
-		meta.FactsCount, meta.HasSummary = factsCount, hasSummary
+	a.activeLang = out.ActiveLang
+	if meta != (agent.AnswerMeta{}) {
 		a.meta = meta
 	}
 	a.mu.Unlock()
-	if err == nil {
-		a.memory.record(res.Answer)
-	}
-	return res.Answer, res.Hits, err
+	a.memory.record(out.Answer)
+	return out.Answer, hits, nil
 }
 
 // activeLanguage is the language the answer before used.
-func (a *answerer) activeLanguage() string {
+func (a *answerer) activeLanguage() engine.Lang {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.activeLang
+}
+
+// engineHistory converts the host's turns to the engine's identical type.
+func engineHistory(history []agent.Turn) []engine.Turn {
+	out := make([]engine.Turn, len(history))
+	for i, t := range history {
+		out[i] = engine.Turn{Role: t.Role, Content: t.Content}
+	}
+	return out
+}
+
+// hostHits converts the engine's citation-ordered hits to the shape the host
+// and the TUI have always consumed.
+func hostHits(hits []engine.Hit) []index.Hit {
+	out := make([]index.Hit, len(hits))
+	for i, h := range hits {
+		out[i] = index.Hit{
+			Rank:  h.Rank,
+			Score: h.Score,
+			Chunk: index.Chunk{
+				ID:      h.ChunkID,
+				Text:    h.Text,
+				Body:    h.Text,
+				Source:  h.Source,
+				Title:   h.Title,
+				Heading: h.Heading,
+				Page:    h.Page,
+			},
+		}
+	}
+	return out
+}
+
+// metaFromOutcome derives the host's diagnostics from what an engine ask
+// reports: its stages say how retrieval ran, and its status says whether the
+// answer was grounded. The detailed text of the condense and translation
+// stages stays in the stage reports (ruling A10).
+func metaFromOutcome(out engine.Outcome) agent.AnswerMeta {
+	var meta agent.AnswerMeta
+	for _, stage := range out.Stages {
+		switch stage.Name {
+		case engine.StageCondense:
+			if stage.Ran == "llm" || stage.Ran == "rule" {
+				meta.Condensed = true
+				meta.Method = string(stage.Ran)
+			}
+		case engine.StageTranslation:
+			if stage.Ran == "applied" {
+				meta.Translated = true
+			}
+		case engine.StageRetrieval:
+			meta.Method = string(stage.Ran)
+		}
+	}
+	switch out.Status {
+	case engine.StatusRefused:
+		meta.Degraded, meta.Reason = true, "no_evidence"
+	case engine.StatusExtractive:
+		meta.Degraded, meta.Reason = true, "llm_failed"
+	}
+	return meta
 }

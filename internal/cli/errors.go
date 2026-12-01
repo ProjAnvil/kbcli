@@ -1,6 +1,10 @@
 package cli
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/ProjAnvil/kbcli/engine"
+)
 
 // ExitError carries a stable process exit code for headless callers.
 type ExitError struct {
@@ -26,6 +30,10 @@ func ExitCode(err error) int {
 		return ee.Code
 	}
 	if errors.Is(err, errNoIndex) {
+		return 3
+	}
+	var engineErr *engine.Error
+	if errors.As(err, &engineErr) && engineErr != nil && engineErr.Code == engine.CodeIndexNotFound {
 		return 3
 	}
 	return 1
