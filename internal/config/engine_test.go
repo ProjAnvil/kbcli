@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ProjAnvil/kbcli/engine"
@@ -186,8 +187,7 @@ func TestFieldCatalogAgreesWithEngineCatalog(t *testing.T) {
 	}
 }
 
-// ruledFields are the seven settings a profile's rules cover: the ones
-// ApplyProfile stores.
+// ruledFields are the seven settings a profile's rules cover.
 type ruledFields struct {
 	embedder      string
 	rerankEnabled bool
@@ -207,23 +207,132 @@ func (r ruledFields) String() string {
 		r.embedder, r.rerankEnabled, r.rerankType, r.translation, r.method, r.candidateK, r.bm25TopK)
 }
 
-// leftByProfile is what each profile leaves in the seven fields when they were
-// all empty or zero: what it forces, and the setting's default where it forces
-// nothing, which is every field under custom.
-var leftByProfile = map[string]ruledFields{
-	ProfileLite:   {ProviderLocal, false, RerankAikit, QueryTranslationAuto, RetrievalHybrid, 40, 20},
+// forcedByProfile is what each profile leaves in the seven fields when they
+// were all empty or zero (ruling P88, refined): what its rules force, stored,
+// and every other field as it was.
+var forcedByProfile = map[string]ruledFields{
+	ProfileLite:   {ProviderLocal, false, "", QueryTranslationAuto, "", 0, 0},
 	ProfilePro:    {ProviderRembed, true, RerankLocalMaxSim, QueryTranslationAuto, RetrievalHybrid, 50, 50},
-	ProfileCustom: {ProviderLocal, false, RerankAikit, QueryTranslationAuto, RetrievalHybrid, 40, 20},
+	ProfileCustom: {},
 }
 
-// TestLoadStoresWhatTheProfileMakesOfAnEmptyField is the file that stopped
-// loading when the rules moved to the engine (ruling P88): a profile with an
-// empty retrieval_method. v0.4.1 loaded profile pro this way, because pro's
-// rule stored hybrid before Validate ran. The engine reads the empty value as
-// the default, so ApplyProfile must store what the profile made of it. Under
-// lite and custom no rule reaches the method, and the default is stored all
-// the same: a zero value is replaced by its default on load.
-func TestLoadStoresWhatTheProfileMakesOfAnEmptyField(t *testing.T) {
+// forceProbes asks the engine whether a profile's rules force a field: they do
+// when they change at least one value the host could give it. Each probe names
+// a value no default and no profile forces, so a change is the profile's.
+var forceProbes = map[string]func(profile string) bool{
+	"embedder": func(p string) bool {
+		for _, named := range []string{ProviderLocal, ProviderRembed} {
+			index, _, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p), Embedder: named}, engine.QueryOptions{})
+			if index.Embedder != named {
+				return true
+			}
+		}
+		return false
+	},
+	"rerank_enabled": func(p string) bool {
+		for _, on := range []bool{false, true} {
+			_, query, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p)}, engine.QueryOptions{RerankEnabled: on})
+			if query.RerankEnabled != on {
+				return true
+			}
+		}
+		return false
+	},
+	"rerank_type": func(p string) bool {
+		for _, named := range []string{RerankAikit, RerankLLM, RerankCrossEncoder} {
+			_, query, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p)}, engine.QueryOptions{RerankType: named})
+			if query.RerankType != named {
+				return true
+			}
+		}
+		return false
+	},
+	"query_translation": func(p string) bool {
+		for _, named := range []string{QueryTranslationOn, QueryTranslationOff} {
+			_, query, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p)}, engine.QueryOptions{QueryTranslation: named})
+			if query.QueryTranslation != named {
+				return true
+			}
+		}
+		return false
+	},
+	"retrieval_method": func(p string) bool {
+		for _, named := range []string{RetrievalVector, RetrievalBM25} {
+			_, query, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p)}, engine.QueryOptions{RetrievalMethod: named})
+			if query.RetrievalMethod != named {
+				return true
+			}
+		}
+		return false
+	},
+	"candidate_k": func(p string) bool {
+		for _, size := range []int{10, 100} {
+			_, query, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p)}, engine.QueryOptions{CandidateK: size})
+			if query.CandidateK != size {
+				return true
+			}
+		}
+		return false
+	},
+	"bm25_top_k": func(p string) bool {
+		for _, size := range []int{10, 80} {
+			_, query, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p)}, engine.QueryOptions{BM25TopK: size})
+			if query.BM25TopK != size {
+				return true
+			}
+		}
+		return false
+	},
+}
+
+// fieldsForcedByEngine names the fields the engine's rules force under
+// profile, each asked of the engine itself.
+func fieldsForcedByEngine(profile string) []string {
+	var forced []string
+	for _, field := range []string{"embedder", "rerank_enabled", "query_translation", "rerank_type", "retrieval_method", "candidate_k", "bm25_top_k"} {
+		if forceProbes[field](profile) {
+			forced = append(forced, field)
+		}
+	}
+	return forced
+}
+
+// TestForcedFieldsMatchTheEngine pins the table ApplyProfile writes back from:
+// it names exactly the fields each profile's rules force, as the engine
+// applies them, and nothing more. The lists are today's, as the owner gave
+// them with the refinement of ruling P88.
+func TestForcedFieldsMatchTheEngine(t *testing.T) {
+	want := map[string][]string{
+		ProfileLite:   {"embedder", "rerank_enabled", "query_translation"},
+		ProfilePro:    {"embedder", "rerank_type", "rerank_enabled", "query_translation", "retrieval_method", "candidate_k", "bm25_top_k"},
+		ProfileCustom: nil,
+	}
+	for _, profile := range []string{ProfileLite, ProfilePro, ProfileCustom} {
+		t.Run(profile, func(t *testing.T) {
+			if got := forcedFields[profile]; !slices.Equal(got, want[profile]) {
+				t.Errorf("the table lists %v as forced, want %v", got, want[profile])
+			}
+			// The probes answer a set; the order is the table's business alone.
+			got, inRuleOrder := fieldsForcedByEngine(profile), slices.Clone(want[profile])
+			slices.Sort(got)
+			slices.Sort(inRuleOrder)
+			if !slices.Equal(got, inRuleOrder) {
+				t.Errorf("the engine's rules force %v, want %v: the probes must see what the table says", got, want[profile])
+			}
+		})
+	}
+	if _, ok := forcedFields["turbo"]; ok {
+		t.Errorf("the table lists a profile that is none of the three")
+	}
+}
+
+// TestLoadOfAnEmptyRetrievalMethodFollowsTheProfile is the file of ruling P88,
+// a profile with an empty retrieval_method, as today's behaviour loads it.
+// v0.4.1 loaded profile pro this way, because pro's rule stores hybrid before
+// Validate runs: pro's rules force the method, so ApplyProfile stores what they
+// made of the empty value. Lite and custom force nothing on the method, so it
+// stays empty, and Validate refuses the file as it always did.
+func TestLoadOfAnEmptyRetrievalMethodFollowsTheProfile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, DirName)
@@ -235,24 +344,35 @@ func TestLoadStoresWhatTheProfileMakesOfAnEmptyField(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, FileName), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cfg, err := Load()
-		if err != nil {
-			t.Errorf("Load of a file holding\n%s returned %v, want no error", data, err)
-			continue
-		}
-		if cfg.Profile != profile || cfg.RetrievalMethod != RetrievalHybrid {
-			t.Errorf("Load of a file holding\n%s stored profile %q and retrieval_method %q, want %q and %q", data, cfg.Profile, cfg.RetrievalMethod, profile, RetrievalHybrid)
-		}
+		t.Run(profile, func(t *testing.T) {
+			cfg, err := Load()
+			if profile != ProfilePro {
+				if err == nil {
+					t.Fatalf("Load of a file holding\n%s returned a configuration with retrieval_method %q, want the validation error: %s forces nothing on the method", data, cfg.RetrievalMethod, profile)
+				}
+				if !strings.Contains(err.Error(), "retrieval_method") {
+					t.Errorf("Load returned %v, want the error that names the empty retrieval_method", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load of a file holding\n%s returned %v, want no error: pro's rules force the method", data, err)
+			}
+			if cfg.Profile != ProfilePro || cfg.RetrievalMethod != RetrievalHybrid {
+				t.Errorf("Load stored profile %q and retrieval_method %q, want pro and hybrid", cfg.Profile, cfg.RetrievalMethod)
+			}
+		})
 	}
 }
 
-// TestApplyProfileStoresEveryRuledFieldOnAHandBuiltConfig pins ruling P88 on
-// a configuration nothing defaulted in: ApplyProfile stores what the profile
-// made of each of the seven fields its rules cover, whether or not a change
-// was noted. The notes are the engine's for the same empty input, as ruling
-// P72 made them: the default an empty value reads as is what a note names as
-// Old. No other setting moves, and a second call reports nothing more.
-func TestApplyProfileStoresEveryRuledFieldOnAHandBuiltConfig(t *testing.T) {
+// TestApplyProfileStoresWhatAProfileForcesOnAHandBuiltConfig pins the
+// refinement of ruling P88 on a configuration nothing defaulted in: ApplyProfile
+// stores what the profile made of each field its rules force, whether or not a
+// change was noted, and leaves every other field as it was, an empty embedder
+// under custom included. The notes are the engine's for the same empty input,
+// as ruling P72 made them. No other setting moves, and a second call reports
+// nothing more.
+func TestApplyProfileStoresWhatAProfileForcesOnAHandBuiltConfig(t *testing.T) {
 	notesByProfile := map[string][]PolicyNote{
 		ProfileLite: nil,
 		ProfilePro: {
@@ -264,7 +384,7 @@ func TestApplyProfileStoresEveryRuledFieldOnAHandBuiltConfig(t *testing.T) {
 		ProfileCustom: nil,
 	}
 	for _, profile := range []string{ProfileLite, ProfilePro, ProfileCustom} {
-		want, wantNotes := leftByProfile[profile], notesByProfile[profile]
+		want, wantNotes := forcedByProfile[profile], notesByProfile[profile]
 		t.Run(profile, func(t *testing.T) {
 			cfg := &Config{Profile: profile, BM25K1: 0, BM25B: 0, HybridVectorWeight: 0}
 			if got := cfg.ApplyProfile(); !slices.Equal(got, wantNotes) {
@@ -278,7 +398,7 @@ func TestApplyProfileStoresEveryRuledFieldOnAHandBuiltConfig(t *testing.T) {
 					cfg.TopK, cfg.BM25K1, cfg.BM25B, cfg.HybridVectorWeight)
 			}
 			if again := cfg.ApplyProfile(); len(again) != 0 {
-				t.Errorf("a second ApplyProfile reports %+v, want nothing: the first stored everything", again)
+				t.Errorf("a second ApplyProfile reports %+v, want nothing: the first stored everything the profile forces", again)
 			}
 			if got := ruledOf(cfg); got != want {
 				t.Errorf("after a second ApplyProfile the config holds %s, want %s", got, want)
@@ -287,37 +407,79 @@ func TestApplyProfileStoresEveryRuledFieldOnAHandBuiltConfig(t *testing.T) {
 	}
 }
 
-// TestApplyProfileLeavesAConfigWithAnEmptyRuledFieldValid is the same ruling
-// one field at a time, in an otherwise defaulted configuration: whichever of
-// the six fields that can be empty or zero was left so, ApplyProfile stores
-// what the profile made of it, and Validate accepts the config. Before, the
-// field stayed empty where no rule reached it, and Validate refused the
-// configuration.
-func TestApplyProfileLeavesAConfigWithAnEmptyRuledFieldValid(t *testing.T) {
+// TestApplyProfileStoresAForcedFieldLeftEmptyAndLeavesTheOthers is the same
+// rule one field at a time, in an otherwise defaulted configuration. A field
+// the profile's rules force is stored, with what they made of the empty value,
+// and Validate accepts the configuration. A field they do not force stays
+// empty, and Validate refuses it, as it always did before P88 went further
+// than today's behaviour.
+func TestApplyProfileStoresAForcedFieldLeftEmptyAndLeavesTheOthers(t *testing.T) {
 	empties := []struct {
 		name string
 		set  func(*Config)
+		key  string // as Validate names it
 	}{
-		{"an empty embedder", func(c *Config) { c.Embedder = "" }},
-		{"an empty rerank type", func(c *Config) { c.RerankType = "" }},
-		{"an empty query translation", func(c *Config) { c.QueryTranslation = "" }},
-		{"an empty retrieval method", func(c *Config) { c.RetrievalMethod = "" }},
-		{"a zero candidate pool", func(c *Config) { c.CandidateK = 0 }},
-		{"a zero lexical pool", func(c *Config) { c.BM25TopK = 0 }},
+		{"an empty embedder", func(c *Config) { c.Embedder = "" }, "embedder"},
+		{"an empty rerank type", func(c *Config) { c.RerankType = "" }, "rerank_type"},
+		{"an empty query translation", func(c *Config) { c.QueryTranslation = "" }, "query_translation"},
+		{"an empty retrieval method", func(c *Config) { c.RetrievalMethod = "" }, "retrieval_method"},
+		{"a zero candidate pool", func(c *Config) { c.CandidateK = 0 }, "candidate_k"},
+		{"a zero lexical pool", func(c *Config) { c.BM25TopK = 0 }, "bm25_top_k"},
 	}
 	for _, profile := range []string{ProfileLite, ProfilePro, ProfileCustom} {
-		want := leftByProfile[profile]
+		forced := fieldsForcedByEngine(profile)
 		for _, empty := range empties {
 			t.Run(profile+" with "+empty.name, func(t *testing.T) {
 				cfg := Default()
 				cfg.Profile = profile
 				empty.set(cfg)
 				cfg.ApplyProfile()
+				err := cfg.Validate()
+				if !slices.Contains(forced, empty.key) {
+					// Left as it was: the engine was told of an empty field and
+					// nothing came back for it.
+					if got, want := ruledOf(cfg), ruledOf(func() *Config {
+						base := Default()
+						base.Profile = profile
+						empty.set(base)
+						return base
+					}()); got != want {
+						t.Errorf("after ApplyProfile the config holds %s, want %s: %s forces nothing on %s", got, want, profile, empty.key)
+					}
+					if err == nil {
+						t.Fatalf("Validate accepted a configuration whose %s is empty, want the refusal it always gave: %s forces nothing on it", empty.key, profile)
+					}
+					if !strings.Contains(err.Error(), empty.key) {
+						t.Errorf("Validate returned %v, want an error that names %s", err, empty.key)
+					}
+					return
+				}
+				// Stored: every field the profile forces holds what it made of the
+				// empty or defaulted input, and the rest their defaults.
+				want, made := ruledOf(Default()), forcedByProfile[profile]
+				for _, field := range forced {
+					switch field {
+					case "embedder":
+						want.embedder = made.embedder
+					case "rerank_enabled":
+						want.rerankEnabled = made.rerankEnabled
+					case "rerank_type":
+						want.rerankType = made.rerankType
+					case "query_translation":
+						want.translation = made.translation
+					case "retrieval_method":
+						want.method = made.method
+					case "candidate_k":
+						want.candidateK = made.candidateK
+					case "bm25_top_k":
+						want.bm25TopK = made.bm25TopK
+					}
+				}
 				if got := ruledOf(cfg); got != want {
 					t.Errorf("after ApplyProfile the config holds %s, want %s", got, want)
 				}
-				if err := cfg.Validate(); err != nil {
-					t.Errorf("Validate after ApplyProfile returned %v, want no error: the config a profile leaves is one it accepts", err)
+				if err != nil {
+					t.Errorf("Validate after ApplyProfile returned %v, want no error: %s forces %s", err, profile, empty.key)
 				}
 			})
 		}

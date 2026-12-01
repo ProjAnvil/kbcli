@@ -316,17 +316,30 @@ var policyReasons = map[engine.ForcedReason]string{
 	engine.ForcedCustomEnglishReranker: "custom profile keeps this combination; the bundled reranker is English-only",
 }
 
+// forcedFields are the settings each profile's rules force, named as a note's
+// Field is: what ApplyProfile stores for that profile, whether or not a change
+// was noted for it (ruling P88, refined). Lite forces three, pro seven and
+// custom none; a profile that is none of the three is absent, and forces
+// nothing. TestForcedFieldsMatchTheEngine keeps the lists the engine's.
+var forcedFields = map[string][]string{
+	ProfileLite: {"embedder", "rerank_enabled", "query_translation"},
+	ProfilePro:  {"embedder", "rerank_type", "rerank_enabled", "query_translation", "retrieval_method", "candidate_k", "bm25_top_k"},
+}
+
 // ApplyProfile enforces the selected retrieval profile. It records every
 // forced change so the TUI can show why a switch was disabled. It is
 // idempotent: a second call forces nothing more.
 //
 // The rules are the engine's (engine.ApplyProfileOptions). This package adds
 // the sentence the TUI shows for each forced change, and stores what the
-// profile made of every field its rules cover, whether or not a change was
-// noted for it (ruling P88). A field left empty or zero, which the engine
-// reads as its default, therefore holds that default afterwards, or what the
-// profile forces: the configuration a profile leaves is one Validate accepts.
-// No other setting moves.
+// profile made of the fields its rules force, whether or not a change was
+// noted for them (ruling P88): under lite embedder, rerank_enabled and
+// query_translation; under pro those and rerank_type, retrieval_method,
+// candidate_k and bm25_top_k; under custom nothing. One of them left empty or
+// zero, which the engine reads as its default, therefore holds that default
+// afterwards, or what the profile forces. A field no rule of the active
+// profile forces is left exactly as it is, empty or not, as ApplyProfile always
+// left it; no other setting moves.
 func (c *Config) ApplyProfile() []PolicyNote {
 	c.PolicyNotes = nil
 	c.Profile = canonicalProfile(c.Profile)
@@ -339,15 +352,16 @@ func (c *Config) ApplyProfile() []PolicyNote {
 			Reason: policyReasons[note.Reason],
 		})
 	}
-	c.writeRuled(index, query)
+	c.writeRuled(index.Profile, index, query)
 	return c.PolicyNotes
 }
 
 // profileIndexOptions and profileQueryOptions are the config in the engine's
 // form, as far as the profile's rules read it: the profile and the embedder,
 // and the six query-time settings a profile can force. They are all that goes
-// to the engine, so they are all that can be written back: no other setting of
-// the config moves when a profile is applied.
+// to the engine, and of them only what the active profile forces is written
+// back (writeRuled): no other setting of the config moves when a profile is
+// applied.
 func (c *Config) profileIndexOptions() engine.IndexOptions {
 	return engine.IndexOptions{
 		Profile:  engine.Profile(c.Profile),
@@ -366,17 +380,29 @@ func (c *Config) profileQueryOptions() engine.QueryOptions {
 	}
 }
 
-// writeRuled stores what the profile made of the seven fields its rules cover,
-// whether or not a change was noted for one of them (ruling P88). They are all
-// that went to the engine, and all that is written: no other setting moves.
-func (c *Config) writeRuled(index engine.IndexOptions, query engine.QueryOptions) {
-	c.Embedder = profileEmbedder(index)
-	c.RerankEnabled = query.RerankEnabled
-	c.QueryTranslation = query.QueryTranslation
-	c.RerankType = query.RerankType
-	c.RetrievalMethod = query.RetrievalMethod
-	c.CandidateK = query.CandidateK
-	c.BM25TopK = query.BM25TopK
+// writeRuled stores what the profile made of the fields its own rules force
+// (forcedFields), whether or not a change was noted for one of them (ruling
+// P88), and of no other: under lite three, under pro seven, under custom none.
+// A field the active profile does not force is left as it is.
+func (c *Config) writeRuled(profile engine.Profile, index engine.IndexOptions, query engine.QueryOptions) {
+	for _, field := range forcedFields[string(profile)] {
+		switch field {
+		case "embedder":
+			c.Embedder = profileEmbedder(index)
+		case "rerank_enabled":
+			c.RerankEnabled = query.RerankEnabled
+		case "rerank_type":
+			c.RerankType = query.RerankType
+		case "query_translation":
+			c.QueryTranslation = query.QueryTranslation
+		case "retrieval_method":
+			c.RetrievalMethod = query.RetrievalMethod
+		case "candidate_k":
+			c.CandidateK = query.CandidateK
+		case "bm25_top_k":
+			c.BM25TopK = query.BM25TopK
+		}
+	}
 }
 
 // profileEmbedder is the embedder the profile builds with: what
