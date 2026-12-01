@@ -98,6 +98,14 @@ against the 1.37 ms recorded right after the `pro` runs.
 | Search latency during a full `pro` rebuild | 4 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule; the rebuild-beside-search path stays pinned by `TestAcceptanceSearchesDuringIndexAndUpdate`. | `go test -race ./engine/ -run '^TestAcceptanceSearchesDuringIndexAndUpdate$'` |
 | `pro` `local_maxsim` rerank, 50 candidates | 4 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
 | Model load | 4 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.081 ns per load, median over five runs (2.068 to 2.092), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent to the benchmark. Four embedders of two knowledge bases are shared one per model, as before. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
+| `lite` retrieval, no model calls | 5 | 2026-12-01 | apple-m5-pro | 1.499 ms per hybrid search: median 1,498,868 ns/op over five runs (1,455,130 to 1,529,869), 653,752 B/op, 317 allocs/op; 10% above phase 0 and within the 20% gate. Adding line fields to the chunk and copying them into a hit is on the path of each hit, not of the search. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 5 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 5 | 2026-12-01 | apple-m5-pro | local index of 2,124 chunks is 5,759,128 bytes: 2,711 bytes per chunk, unchanged from phase 0. The two line fields are zero in that corpus, so gob omits them; a rebuilt corpus with line ranges adds only their encoded values. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 5 | 2026-12-01 | apple-m5-pro | 1.025 ms per search: median 1,025,479 ns/op over five runs (977,925 to 1,183,608), 1,414,284 B/op, 1,193 allocs/op. One op searches two knowledge bases of 1,062 chunks each as one fused list; indexing is setup. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/ -run '^$' -bench '^BenchmarkEngineMultiKBSearch$' -benchmem -benchtime=10x -count=5` |
+| `Status` check, nothing changed | 5 | 2026-12-01 | apple-m5-pro | one `stat` per supported file, no file opened; pinned by `TestStatusNothingChangedOpensNoSourceFile` and `TestCheckNothingChangedReadsNoFile`. No wall-clock number recorded yet. | `go test ./engine/ -run '^TestStatusNothingChangedOpensNoSourceFile$' -v` |
+| Search latency during a full `pro` rebuild | 5 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule; the rebuild-beside-search path stays pinned by `TestAcceptanceSearchesDuringIndexAndUpdate`. | `go test -race ./engine/ -run '^TestAcceptanceSearchesDuringIndexAndUpdate$'` |
+| `pro` `local_maxsim` rerank, 50 candidates | 5 | 2026-12-01 | apple-m5-pro | not measured: model absent to the benchmark. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule, so the helper skips; no download was performed. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 5 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.176 ns per load, median over five runs (2.111 to 2.184), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent to the benchmark. | `env -u KBCLI_BENCH_MODEL_ROOT go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
 
 ## Cross-compile record
 
@@ -125,6 +133,7 @@ EOF
 | 3 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 3b | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 4 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
+| 5 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 
 ## Phase gate record
 
@@ -220,3 +229,22 @@ table above; each entry records the commit the gate ran on.
 - §13 checked off in the plan README: several knowledge bases and the index
   half of no partial state; CLI/TUI suites and the cross-compile matrix stay
   green.
+
+### Phase 5, 2026-12-01, commit `e7015f3`
+
+- The rows dated 2026-12-01 in phase 5's section above are this gate's
+  numbers. `lite` retrieval is 10 percent above phase 0 and the two-knowledge-base
+  search is 8 percent above its phase 4 row, both within the 20 percent gate;
+  `lite` model load and index bytes per chunk are unchanged. The `pro` rows and
+  the full-rebuild search-latency row are `not measured: model absent to the
+  benchmark` because the gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule.
+- `make fmt vet race test` green with `KBCLI_BENCH_MODEL_ROOT` unset, so the
+  no-model path is what the gate exercised; `cd engine && GOWORK=off go test
+  ./...` green; API golden `TestAPIGoldenMatches` green and unchanged; the race
+  subset `-run 'Concurrent|Race|During|Swap|CatchUp'` green; the protected CLI
+  and TUI diff against `v0.4.1` has ten added files and no modification or
+  deletion; all five `CGO_ENABLED=0` cross-compile targets green.
+- §13 checked off in the plan README: hits report line ranges and PDF pages,
+  the index format is pinned by a version-3 round trip and by the version-1,
+  version-2 and v0.4.1 files loading; the CLI/TUI suites and cross-compile
+  matrix stay green.
