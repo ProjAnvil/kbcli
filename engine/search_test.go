@@ -152,8 +152,8 @@ func TestSearchReturnsRankedHits(t *testing.T) {
 		if h.Text == "" {
 			t.Errorf("hit %d (%s) has no text", i, h.Source)
 		}
-		if h.Lines != (LineRange{}) {
-			t.Errorf("hit %d has the lines %+v, want none until phase 5", i, h.Lines)
+		if h.Lines.Start < 1 || h.Lines.End < h.Lines.Start {
+			t.Errorf("hit %d has the lines %+v, want a 1-based range from the Markdown source", i, h.Lines)
 		}
 		if i > 0 && h.Score > out.Hits[i-1].Score {
 			t.Errorf("hit %d scores %g after hit %d scores %g: scores must not increase", i+1, h.Score, i, out.Hits[i-1].Score)

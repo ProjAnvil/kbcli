@@ -45,10 +45,11 @@ type LineRange struct {
 //
 // Path is the source file, absolute, and Source the same file relative to
 // KB.Root, slash-separated. Text is the passage. Lines and Page say where in
-// the file the passage is: Lines is the zero range until phase 5, and Page is
-// 1-based for a PDF passage and 0 otherwise. Rank is the position in the
-// ranked list, from 1, and Score the score of the last ranking step, so that
-// it is comparable across knowledge bases.
+// the file the passage is: Lines is the 1-based range recorded by ingest, or
+// the zero range for a PDF or an index built before line ranges existed, and
+// Page is 1-based for a PDF passage and 0 otherwise. Rank is the position in
+// the ranked list, from 1, and Score the score of the last ranking step, so
+// that it is comparable across knowledge bases.
 type Hit struct {
 	KB      string
 	ChunkID string
@@ -429,6 +430,7 @@ func hitFrom(kb string, h index.Hit, root string) Hit {
 		Source:  h.Chunk.Source,
 		Title:   h.Chunk.Title,
 		Heading: h.Chunk.Heading,
+		Lines:   LineRange{Start: h.Chunk.LineStart, End: h.Chunk.LineEnd},
 		Page:    h.Chunk.Page,
 		Text:    text,
 		Rank:    h.Rank,
