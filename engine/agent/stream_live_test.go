@@ -359,7 +359,7 @@ func newLiveAnswer(t *testing.T, fake *streamFake) AnswerRunner {
 	// intent classification, query condensing and query translation.
 	ret, err := retrieval.New(retrieval.Options{
 		Settings: retrieval.Settings{QueryTranslation: retrieval.QueryTranslationOff, CondenseEnabled: false},
-		Store:    store,
+		Sources:  []retrieval.Source{retrieval.Single(store)},
 		Complete: CompleteWith(model),
 		Embedder: emb,
 	})

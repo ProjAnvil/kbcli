@@ -53,10 +53,13 @@ type Settings struct {
 	KBLanguage, QueryTranslation string
 	QueryTransform               string
 	MultiQueryCount              int
-	CondenseEnabled              bool
-	RerankEnabled                bool
-	RerankType                   string
-	RerankTopN                   int
+	// Workers caps how many knowledge bases are searched at once. Zero
+	// searches every source concurrently.
+	Workers         int
+	CondenseEnabled bool
+	RerankEnabled   bool
+	RerankType      string
+	RerankTopN      int
 	// RerankModelDir is the directory of the local cross-encoder. The caller
 	// resolves it, because only it knows where models are kept; the aikit
 	// reranker treats an empty one as an error.

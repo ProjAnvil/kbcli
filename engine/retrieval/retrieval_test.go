@@ -208,7 +208,7 @@ func TestRetrieverModes(t *testing.T) {
 			cfg.RetrievalMethod = tc.method
 			cfg.BM25TopK = 20
 			store := &fakeStore{chunks: chunks, hits: vectorHits, root: "/kb", rev: 1}
-			r, err := New(Options{Settings: cfg, Store: store})
+			r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -248,7 +248,7 @@ func TestMinScoreAndContextExpand(t *testing.T) {
 	// stable 0..1 scale and independent of the local model cache.
 	cfg.RerankEnabled = false
 	store := &fakeStore{chunks: chunks, hits: vectorHits, root: "/kb", rev: 1}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestCandidateKWidensVectorSearch(t *testing.T) {
 	cfg.CandidateK = 40
 	cfg.RetrievalMethod = RetrievalVector
 	store := &fakeStore{chunks: chunks, hits: hits, root: "/kb", rev: 1}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestMinScoreRunsAfterRerankNormalization(t *testing.T) {
 		{Rank: 2, Score: 0.6, Chunk: chunks[1]},
 		{Rank: 3, Score: 0.6, Chunk: chunks[2]},
 	}, root: "/kb", rev: 1}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestContextExpandSurvivesFinalTake(t *testing.T) {
 		{Rank: 1, Score: 0.9, Chunk: chunks[0]},
 		{Rank: 2, Score: 0.8, Chunk: chunks[2]},
 	}, root: "/kb", rev: 1}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestCondenseRewriteKeepsOriginalQueryRecall(t *testing.T) {
 	store := &fakeStore{chunks: chunks, hits: []index.Hit{
 		{Rank: 1, Score: 0.8, Chunk: chunks[0]},
 	}, root: "/kb", rev: 1}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -479,7 +479,7 @@ func TestQueryTransformFailOpen(t *testing.T) {
 			store := &fakeStore{chunks: chunks, hits: []index.Hit{
 				{Rank: 1, Score: 0.8, Chunk: chunks[0]},
 			}, root: "/kb", rev: 1}
-			r, err := New(Options{Settings: cfg, Store: store, Complete: nil})
+			r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}, Complete: nil})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -510,7 +510,7 @@ func TestMultiQueryFusionAndCondense(t *testing.T) {
 		}
 		return "retry policy\nexponential backoff\nrequest retries\n", nil
 	}
-	r, err := New(Options{Settings: cfg, Store: store, Complete: complete})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}, Complete: complete})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,7 @@ func TestRerankFailOpen(t *testing.T) {
 	cfg.RerankEnabled = true
 	cfg.RerankType = RerankCrossEncoder
 	cfg.RerankBaseURL = "http://127.0.0.1:1"
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestLLMRerank(t *testing.T) {
 func TestVectorErrorFailsOpenToFallback(t *testing.T) {
 	cfg := DefaultSettings()
 	store := &fakeStore{err: errors.New("store down"), root: "/kb", rev: 1}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}

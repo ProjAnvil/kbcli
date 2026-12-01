@@ -14,15 +14,56 @@ import (
 // LLM-backed optimization and the pipeline fails open to plain retrieval.
 type CompleteFunc func(ctx context.Context, system, user string) (string, error)
 
+// Source is one knowledge base's published state. ID is "" for a
+// single-source retriever; otherwise it tags every hit from that source.
+// Embedder is the one the source's vectors were built with: each source
+// embeds its queries with it (spec §19 ruling 3).
+type Source interface {
+	Published() *index.Revision
+	ID() string
+	Embedder() embed.Embedder
+}
+
+// Single wraps a Store as a source with no ID. A store that exposes a
+// published revision supplies it; any other store is sampled once per Run.
+func Single(store index.Store) Source {
+	return singleSource{store: store}
+}
+
+type singleSource struct{ store index.Store }
+
+func (s singleSource) Published() *index.Revision {
+	if src, ok := s.store.(index.Source); ok {
+		return src.Published()
+	}
+	return index.NewRevision(s.store.Chunks())
+}
+
+func (s singleSource) ID() string { return "" }
+
+func (s singleSource) Embedder() embed.Embedder {
+	if src, ok := s.store.(interface{ Embedder() embed.Embedder }); ok {
+		return src.Embedder()
+	}
+	return nil
+}
+
+// Search is the vector lane of a source that has one. A source without a
+// Search method is searched from its published revision alone.
+func (s singleSource) Search(query string, k int) ([]index.Hit, error) {
+	return s.store.Search(query, k)
+}
+
 // Options configures a Retriever.
 type Options struct {
 	// Settings drives the pipeline. New fills the fields that are left unset
 	// (see WithDefaults).
 	Settings Settings
-	Store    index.Source
+	Sources  []Source // one or more
 	Complete CompleteFunc
-	// Embedder is optional. When it supports token embeddings, the local
-	// MaxSim reranker can reuse it instead of loading a second model.
+	// Embedder is the request's embedder: when it supports token embeddings,
+	// the single local MaxSim reranker can reuse it instead of loading a
+	// second model. It never embeds a knowledge base's queries.
 	Embedder embed.Embedder
 }
 

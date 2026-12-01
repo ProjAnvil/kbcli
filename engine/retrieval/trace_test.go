@@ -433,7 +433,7 @@ func TestRunReportsEachStage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := DefaultSettings()
 			tt.settings(&cfg)
-			r, err := New(Options{Settings: cfg, Store: tt.store, Complete: tt.complete})
+			r, err := New(Options{Settings: cfg, Sources: []Source{Single(tt.store)}, Complete: tt.complete})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -496,7 +496,7 @@ func TestRunReturnsTheCondenseMeta(t *testing.T) {
 	// Result.Meta is this run's condense: what LastCondense reports after a
 	// search with history, and no rewrite at all for a quick one.
 	cfg := DefaultSettings()
-	r, err := New(Options{Settings: cfg, Store: englishStore(), Complete: func(context.Context, string, string) (string, error) {
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(englishStore())}, Complete: func(context.Context, string, string) (string, error) {
 		return "kbcli retry policy rebuild", nil
 	}})
 	if err != nil {
@@ -533,7 +533,7 @@ func TestSearchMethodsReturnRunHits(t *testing.T) {
 		root: "/kb",
 		rev:  1,
 	}
-	r, err := New(Options{Settings: cfg, Store: store, Complete: func(context.Context, string, string) (string, error) {
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}, Complete: func(context.Context, string, string) (string, error) {
 		return "2, 1", nil
 	}})
 	if err != nil {
@@ -582,7 +582,7 @@ func TestSearchMethodsReturnRunHits(t *testing.T) {
 // run uses, not the ones the retriever was built with.
 func TestRunHonoursTheSettingsOfTheCall(t *testing.T) {
 	cfg := DefaultSettings()
-	r, err := New(Options{Settings: cfg, Store: chineseStore(), Complete: func(context.Context, string, string) (string, error) {
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(chineseStore())}, Complete: func(context.Context, string, string) (string, error) {
 		return "", errors.New("llm down")
 	}})
 	if err != nil {
@@ -618,7 +618,7 @@ func TestRunHonoursTheSettingsOfTheCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run with tuned BM25: %v", err)
 	}
-	want := r.(*retriever).store.Published().Sparse(query, 40, 1.2, 0.5)
+	want := r.(*retriever).sources[0].Published().Sparse(query, 40, 1.2, 0.5)
 	if len(res.Hits) != len(want) {
 		t.Fatalf("tuned BM25 returned %d hits, want %d", len(res.Hits), len(want))
 	}

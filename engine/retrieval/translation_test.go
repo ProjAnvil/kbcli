@@ -33,7 +33,7 @@ func TestQuickSearchStillTranslates(t *testing.T) {
 	complete := func(_ context.Context, _, _ string) (string, error) {
 		return "system design interview", nil
 	}
-	r, err := newRetriever(Options{Settings: cfg, Store: store, Complete: complete})
+	r, err := newRetriever(Options{Settings: cfg, Sources: []Source{Single(store)}, Complete: complete})
 	if err != nil {
 		t.Fatal(err)
 	}

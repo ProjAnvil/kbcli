@@ -50,7 +50,7 @@ func TestRunReadsOneRevision(t *testing.T) {
 	cfg.RerankEnabled = false
 
 	base := newCountingSource(chunks, hits)
-	r, err := New(Options{Settings: cfg, Store: base})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(base)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestRunReadsOneRevision(t *testing.T) {
 	changed.onSearch = func() {
 		_ = changed.fakeStore.Add([]index.Chunk{mkChunk("c", "c.md", "policy changed", 2)})
 	}
-	r2, err := New(Options{Settings: cfg, Store: changed})
+	r2, err := New(Options{Settings: cfg, Sources: []Source{Single(changed)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestFirstSearchAfterAChangeDoesNoDeepCopy(t *testing.T) {
 	cfg := DefaultSettings()
 	cfg.RetrievalMethod = RetrievalBM25
 	cfg.RerankEnabled = false
-	r, err := New(Options{Settings: cfg, Store: src})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(src)}})
 	if err != nil {
 		t.Fatal(err)
 	}

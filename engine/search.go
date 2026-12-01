@@ -480,7 +480,26 @@ func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
 // function, through the context of the run (withComplete). A variable, as
 // loadEmbedder is, so a test can stand another retriever behind the engine.
 var newSearchRetriever = func(store index.Source, emb embed.Embedder) (retrieval.TracedRetriever, error) {
-	return retrieval.New(retrieval.Options{Store: store, Complete: completeFromContext, Embedder: emb})
+	return retrieval.New(retrieval.Options{
+		Sources:  []retrieval.Source{searchSource{store: store, emb: emb}},
+		Complete: completeFromContext,
+	})
+}
+
+// searchSource is one knowledge base as the retrieval pipeline sees it. ID is
+// the KB's name for a multi-source search and empty for the cached retriever
+// of a single knowledge base.
+type searchSource struct {
+	store index.Source
+	id    string
+	emb   embed.Embedder
+}
+
+func (s searchSource) Published() *index.Revision { return s.store.Published() }
+func (s searchSource) ID() string                 { return s.id }
+func (s searchSource) Embedder() embed.Embedder   { return s.emb }
+func (s searchSource) Search(q string, k int) ([]index.Hit, error) {
+	return s.store.Search(q, k)
 }
 
 // reportStage hands report to onStage, which may be nil.

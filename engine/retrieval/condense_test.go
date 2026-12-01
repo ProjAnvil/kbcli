@@ -123,7 +123,7 @@ func TestRetrieverReportsLastCondense(t *testing.T) {
 		root: "/kb",
 		rev:  1,
 	}
-	r, err := New(Options{Settings: cfg, Store: store})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(store)}})
 	if err != nil {
 		t.Fatal(err)
 	}

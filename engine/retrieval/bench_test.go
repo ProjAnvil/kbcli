@@ -58,7 +58,7 @@ func newBenchRetriever(b *testing.B, emb embed.Embedder, cfg Settings, wantHits 
 	if err := testcorpus.AddTo(st, testcorpus.Seed); err != nil {
 		b.Fatal(err)
 	}
-	r, err := New(Options{Settings: cfg, Store: st, Embedder: emb})
+	r, err := New(Options{Settings: cfg, Sources: []Source{Single(st)}, Embedder: emb})
 	if err != nil {
 		b.Fatal(err)
 	}
