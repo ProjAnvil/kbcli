@@ -156,8 +156,7 @@ type Outcome struct {
 // (ruling P78). So are a blank Question, an unknown Profile or Policy, and a
 // value of an Options field the contract does not list; a nil Model is
 // MODEL_REQUIRED, which an IntentModel does not stand in for. None of them
-// resolves or loads anything. PolicyStrict is refused the same way until the
-// phase 2 task that brings strict asking (ruling P80).
+// resolves or loads anything.
 //
 // The index is loaded as a Search loads it: with the embedder recorded in its
 // file, never downloaded, and with the same errors naming the knowledge base
@@ -167,13 +166,14 @@ type Outcome struct {
 // answer to a greeting run on IntentModel when the request names one, and on
 // Model otherwise (spec §19 ruling 13).
 //
-// Under PolicyLenient, which is the only policy served, a stage that cannot
-// run falls back and its StageReport says why, and so does the answer: when
-// retrieval finds nothing the outcome is refused and the model is not asked;
-// when the model gives no answer the outcome is the extractive fallback,
-// extractive; otherwise answered. The degraded status derived from the stage
-// reports arrives with tasks 2.3 and 2.4 (ruling P79). A failed outcome is
-// only ever an error: the call returns an *Error and no Outcome.
+// Under PolicyLenient a stage that cannot run falls back and its StageReport
+// says why, and so does the answer: when retrieval finds nothing the outcome
+// is refused and the model is not asked; when the model gives no answer the
+// outcome is the extractive fallback, extractive; otherwise answered. The
+// degraded status is derived from the stage reports (ruling P79). Under
+// PolicyStrict a fallback in the intent, retrieval or generation stages fails
+// the call instead, with the code and stage Search would report. A failed
+// outcome is only ever an error: the call returns an *Error and no Outcome.
 //
 // The engine keeps no conversation memory (spec §19 ruling 9): what a
 // conversation remembers between two asks is the host's, passed in Context
@@ -340,6 +340,12 @@ func (e *Engine) runAsk(ctx context.Context, req AskRequest, hooks Hooks, option
 	}
 	if policy == PolicyStrict {
 		if strictErr := strictIntentError(answer.Intent, false); strictErr != nil {
+			return Outcome{}, strictErr
+		}
+		// The retrieval stages run before the answer is written, so a stage
+		// that fell back fails the call before a generation fallback does,
+		// with the same code and stage Search would report for it.
+		if strictErr := strictSearchError(retriever.allRuns(), req.Model == nil); strictErr != nil {
 			return Outcome{}, strictErr
 		}
 		if strictErr := strictGenerationError(answer.Generation, answer.LimitReached); strictErr != nil {
