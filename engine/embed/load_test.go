@@ -108,19 +108,19 @@ func isolateHome(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", "")
 }
 
-// useExecutableDir makes the lookup of a bundled model search root.
+// useExecutableDir stands in for a host that passes the directory of a
+// bundled model beside its binary as LoadOptions.CacheDir. Load itself never
+// looks next to the executable any more.
 func useExecutableDir(t *testing.T, root string) {
 	t.Helper()
-	orig := executableDir
-	executableDir = func() string { return root }
-	t.Cleanup(func() { executableDir = orig })
+	t.Setenv("REMBED_CACHE", filepath.Join(root, "model", "rembed"))
 }
 
-// useEmptyExecutableDir makes the lookup of a bundled model search an empty
-// directory, so a test never sees a real archive beside the test binary.
+// useEmptyExecutableDir points the lookup at an empty directory, so a test
+// never sees a real archive beside the test binary.
 func useEmptyExecutableDir(t *testing.T) {
 	t.Helper()
-	useExecutableDir(t, t.TempDir())
+	t.Setenv("REMBED_CACHE", t.TempDir())
 }
 
 // plantFile creates path, and the directories above it, as a small regular
@@ -343,13 +343,12 @@ func TestLoadLocalDirDoesNotUseHub(t *testing.T) {
 			plantModel(t, dir)
 			return LoadOptions{}, dir
 		}},
-		{"a bundle beside the executable", "", func(t *testing.T) (LoadOptions, string) {
+		{"a bundle passed by the host", "", func(t *testing.T) (LoadOptions, string) {
 			t.Setenv("REMBED_CACHE", "")
 			root := t.TempDir()
-			useExecutableDir(t, root)
 			dir := filepath.Join(root, "model", "rembed", defaultLeaf)
 			plantModel(t, dir)
-			return LoadOptions{}, dir
+			return LoadOptions{CacheDir: filepath.Join(root, "model", "rembed")}, dir
 		}},
 	}
 	for _, tc := range cases {
@@ -427,7 +426,6 @@ func TestLoadDoesNotLookUpARefThatIsNotAModelID(t *testing.T) {
 		plantModel(t, filepath.Join(cacheDir, naiveLeaf(ref)))
 		plantModel(t, filepath.Join(bundle, "model", "rembed", naiveLeaf(ref)))
 	}
-	useExecutableDir(t, bundle)
 	t.Setenv("REMBED_CACHE", "")
 	rec := recordRembedLoads(t)
 

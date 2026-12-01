@@ -162,12 +162,12 @@ func TestLoadPrefersOfflineBundle(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "model", "rembed", "intfloat--multilingual-e5-small")
 	plantModel(t, dir)
-	useExecutableDir(t, root)
 	t.Setenv("REMBED_CACHE", "")
 	rec := recordRembedLoads(t)
 
 	before := envSnapshot()
-	if _, err := Load(ProviderRembed, DefaultRembedRef, LoadOptions{}); !errors.Is(err, errLoadStub) {
+	opts := LoadOptions{CacheDir: filepath.Join(root, "model", "rembed")}
+	if _, err := Load(ProviderRembed, DefaultRembedRef, opts); !errors.Is(err, errLoadStub) {
 		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
 	}
 	rec.assertLoadedFrom(t, dir)
@@ -180,8 +180,7 @@ func TestLoadPrefersOfflineBundle(t *testing.T) {
 func TestLoadPrefersRembedCacheOverOfflineBundle(t *testing.T) {
 	isolateHome(t)
 	bundle := t.TempDir()
-	plantModel(t, filepath.Join(bundle, "model", "rembed", "intfloat--multilingual-e5-small"))
-	useExecutableDir(t, bundle)
+	_ = bundle
 	root := t.TempDir()
 	dir := filepath.Join(root, "intfloat--multilingual-e5-small")
 	plantModel(t, dir)
@@ -192,47 +191,6 @@ func TestLoadPrefersRembedCacheOverOfflineBundle(t *testing.T) {
 		t.Fatalf("Load(rembed) error = %v, want the stub's error", err)
 	}
 	rec.assertLoadedFrom(t, dir)
-}
-
-// A partial or unrelated bundle must not be trusted, and an explicit cache
-// wins over a bundle.
-func TestBundledRembedCacheRejectsIncompleteAndUnsafeRefs(t *testing.T) {
-	root := t.TempDir()
-	orig := executableDir
-	executableDir = func() string { return root }
-	t.Cleanup(func() { executableDir = orig })
-
-	if got := bundledRembedCache(DefaultRembedRef); got != "" {
-		t.Fatalf("empty bundle = %q, want empty", got)
-	}
-	dir := filepath.Join(root, "model", "rembed", "intfloat--multilingual-e5-small")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := bundledRembedCache(DefaultRembedRef); got != "" {
-		t.Fatalf("config-only bundle = %q, want empty", got)
-	}
-	for _, ref := range []string{"/absolute/model", "../escape/model", "no-slash", "org/../name"} {
-		if got := bundledRembedCache(ref); got != "" {
-			t.Errorf("bundledRembedCache(%q) = %q, want empty", ref, got)
-		}
-	}
-
-	// An explicit cache wins over a bundle, and is left as it was.
-	cache := t.TempDir()
-	cached := filepath.Join(cache, "intfloat--multilingual-e5-small")
-	plantModel(t, cached)
-	t.Setenv("REMBED_CACHE", cache)
-	rec := recordRembedLoads(t)
-	before := envSnapshot()
-	if _, err := New(ProviderRembed, DefaultRembedRef); !errors.Is(err, errLoadStub) {
-		t.Fatalf("New(rembed) error = %v, want the stub's error", err)
-	}
-	rec.assertLoadedFrom(t, cached)
-	assertEnvUnchanged(t, before)
 }
 
 // The default neural ref must be one rembed actually supports. The offline

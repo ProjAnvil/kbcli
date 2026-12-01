@@ -21,7 +21,7 @@ func openRootStore(path, root string) (*rootStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	emb, err := embed.New(indexLocalProvider, "")
+	emb, err := embed.Load(indexLocalProvider, "", embed.LoadOptions{})
 	if err != nil {
 		return nil, err
 	}

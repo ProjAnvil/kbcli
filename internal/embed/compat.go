@@ -26,6 +26,5 @@ var EmbedQuery = engineEmbed.EmbedQuery
 var ErrModelMissing = engineEmbed.ErrModelMissing
 var ErrModelUnsupported = engineEmbed.ErrModelUnsupported
 var Load = engineEmbed.Load
-var New = engineEmbed.New
 var TokenCounterOf = engineEmbed.TokenCounterOf
 var TokenEmbedderOf = engineEmbed.TokenEmbedderOf

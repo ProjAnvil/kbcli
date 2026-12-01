@@ -51,7 +51,7 @@ func TestIndexBytesPerChunk(t *testing.T) {
 // the index, and asserts and logs its bytes per chunk.
 func checkIndexBytesPerChunk(t *testing.T, provider, buildSignature string) {
 	t.Helper()
-	emb, err := embed.New(provider, "")
+	emb, err := embed.Load(provider, "", embed.LoadOptions{AllowDownload: true})
 	if err != nil {
 		t.Fatal(err)
 	}

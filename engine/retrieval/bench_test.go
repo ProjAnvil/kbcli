@@ -75,7 +75,7 @@ func newBenchRetriever(b *testing.B, emb embed.Embedder, cfg Settings, wantHits 
 // BenchmarkLiteHybridSearch is one hybrid search over the corpus built with
 // the hash embedder: vector and BM25 lanes fused by RRF, no reranking.
 func BenchmarkLiteHybridSearch(b *testing.B) {
-	emb, err := embed.New(embed.ProviderLocal, "")
+	emb, err := embed.Load(embed.ProviderLocal, "", embed.LoadOptions{AllowDownload: true})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func BenchmarkLiteHybridSearch(b *testing.B) {
 // token vectors would remove.
 func BenchmarkProLocalMaxSimRerank(b *testing.B) {
 	testcorpus.RequireModelRoot(b)
-	emb, err := embed.New(embed.ProviderRembed, "")
+	emb, err := embed.Load(embed.ProviderRembed, "", embed.LoadOptions{AllowDownload: true})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func BenchmarkProLocalMaxSimRerank(b *testing.B) {
 // for a question.
 func BenchmarkProHybridSearch(b *testing.B) {
 	testcorpus.RequireModelRoot(b)
-	emb, err := embed.New(embed.ProviderRembed, "")
+	emb, err := embed.Load(embed.ProviderRembed, "", embed.LoadOptions{AllowDownload: true})
 	if err != nil {
 		b.Fatal(err)
 	}

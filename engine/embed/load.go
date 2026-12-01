@@ -108,15 +108,12 @@ func rembedLoadRef(ref string, opts LoadOptions) (string, error) {
 
 // rembedCacheRoot returns the root of the cache a model is looked up in when
 // LoadOptions.CacheDir is empty. An explicitly configured REMBED_CACHE comes
-// first, as it always has for New, then a bundled offline archive beside the
-// executable, then the user cache directory, which is where rembed itself
-// downloads.
+// first, then the user cache directory, which is where rembed itself
+// downloads. A host that ships a model beside its binary passes that
+// directory as LoadOptions.CacheDir; this package never looks for it.
 func rembedCacheRoot(ref string) (string, error) {
 	if env := os.Getenv("REMBED_CACHE"); env != "" {
 		return env, nil
-	}
-	if bundled := bundledRembedCache(ref); bundled != "" {
-		return bundled, nil
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {

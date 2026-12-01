@@ -1,18 +1,69 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/internal/config"
 )
 
-// engineOptions is the host's engine configuration. The bundled model lookup
-// still lives in embed, so no cache directory is set here yet; that changes
-// when kbcli owns model downloads (phase 3b/3.7).
+// executableDir is the directory holding the running binary. It is a package
+// variable so a test can point the bundled-model lookup at a synthetic
+// offline archive. The engine never makes this lookup: the host does.
+var executableDir = func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(exe)
+}
+
+// bundledCacheDir returns the rembed cache directory of a complete offline
+// archive shipped beside the binary, or "" when there is none. The engine is
+// given that directory explicitly; it never looks beside its own executable.
+func bundledCacheDir() string {
+	root := executableDir()
+	if root == "" {
+		return ""
+	}
+	leaf := bundledModelLeaf(embed.DefaultRembedRef)
+	if leaf == "" {
+		return ""
+	}
+	dir := filepath.Join(root, "model", "rembed", leaf)
+	for _, name := range []string{"config.json", "model.safetensors"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || !info.Mode().IsRegular() {
+			return ""
+		}
+	}
+	return filepath.Join(root, "model", "rembed")
+}
+
+// bundledModelLeaf is the cache directory name rembed gives a Hub model id:
+// the id with every "/" replaced by "--". An unsafe ref never names a
+// directory under the bundle.
+func bundledModelLeaf(ref string) string {
+	name := strings.TrimPrefix(ref, "hf:")
+	if filepath.IsAbs(name) || !strings.Contains(name, "/") || strings.Contains(name, "..") {
+		return ""
+	}
+	leaf := strings.ReplaceAll(name, "/", "--")
+	if leaf == "" || strings.ContainsAny(leaf, `\/:`) {
+		return ""
+	}
+	return leaf
+}
+
+// engineOptions is the host's engine configuration. A bundled model is passed
+// explicitly; without one the engine may still download a pro model lazily,
+// as kbcli has always done on first use.
 func (a *App) engineOptions() engine.Options {
-	return engine.Options{AllowDownload: true}
+	return engine.Options{CacheDir: bundledCacheDir(), AllowDownload: true}
 }
 
 // indexOptions maps the host's configuration onto what an engine build writes.

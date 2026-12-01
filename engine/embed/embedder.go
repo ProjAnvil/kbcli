@@ -72,9 +72,3 @@ func TokenCounterOf(e Embedder) (TokenCounter, bool) {
 	tc, ok := e.(TokenCounter)
 	return tc, ok
 }
-
-// New builds an embedder for the named provider. modelRef is ignored by the
-// local provider. Implemented in provider.go.
-func New(provider, modelRef string) (Embedder, error) {
-	return newForProvider(provider, modelRef)
-}

@@ -329,7 +329,7 @@ func newLiveAnswer(t *testing.T, fake *streamFake) AnswerRunner {
 	// model is built. Clear it so nothing ambient can cut the stream short.
 	t.Setenv("LANGCHAIN_OPENAI_STREAM_CHUNK_TIMEOUT_S", "")
 
-	emb, err := embed.New(embed.ProviderLocal, "")
+	emb, err := embed.Load(embed.ProviderLocal, "", embed.LoadOptions{AllowDownload: true})
 	if err != nil {
 		t.Fatalf("build the local hash embedder: %v", err)
 	}

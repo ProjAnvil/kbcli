@@ -43,16 +43,6 @@ type rembedEmbedder struct {
 	maxTokens int
 }
 
-// executableDir returns the directory holding the running binary. It is a
-// variable so tests can point at a synthetic offline archive.
-var executableDir = func() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	return filepath.Dir(exe)
-}
-
 // rembedCacheLeaf is the directory name rembed gives the model named by ref
 // below a cache root: the Hub model id with every "/" replaced by "--". It is
 // empty when ref cannot name a cached model, so that a path, or an id
@@ -81,31 +71,6 @@ func rembedModelPresent(dir string) bool {
 		}
 	}
 	return true
-}
-
-// bundledRembedCache locates a rembed cache shipped next to the executable.
-// Offline archives place weights at model/rembed/<org>--<name>/, the exact
-// layout hub.Ensure uses below $REMBED_CACHE. Loading the model from that
-// directory means pro indexing and querying need no network access. Only a
-// directory containing both config.json and model.safetensors is trusted; a
-// partial bundle falls through to the next cache.
-//
-// It is a package variable because the lookup is leaving this package: a host
-// that knows where its bundle is passes the directory as LoadOptions.CacheDir
-// instead.
-var bundledRembedCache = func(ref string) string {
-	root := executableDir()
-	if root == "" {
-		return ""
-	}
-	leaf := rembedCacheLeaf(ref)
-	if leaf == "" {
-		return ""
-	}
-	if !rembedModelPresent(filepath.Join(root, "model", "rembed", leaf)) {
-		return ""
-	}
-	return filepath.Join(root, "model", "rembed")
 }
 
 // loadRembedModel is the one call into rembed.Load. It is a variable so that
