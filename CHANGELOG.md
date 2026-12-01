@@ -36,6 +36,7 @@ No unreleased changes yet.
 - Strict `Ask` fails on a fallback in condense, translation, transform, retrieval or rerank instead of returning a degraded answer.
 - `FSDeny` denies exact and descendant paths in `ls`, `glob`, `grep` and `read_file`, and reports `ToolDenied`.
 - Streaming tool hooks no longer arrive before the preamble that requested them.
+- `App.Close` cancels and waits for session background writers before it releases the engine.
 
 ## [0.4.1] - 2026-11-24
 
