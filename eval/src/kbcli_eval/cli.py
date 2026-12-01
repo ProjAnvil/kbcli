@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from . import baseline as baseline_mod
-from .config import Settings, judge_env, load_env
+from .config import PROFILES, Settings, judge_env, resolve_settings_env
 from .dataset import Dataset, load as load_dataset
 from .metrics import HitRateAtK, MRRAtK, NDCGAtK, RecallAtK
 from .runner import RunResult, execute
@@ -90,34 +90,43 @@ def build_report(run: RunResult, dataset: Dataset, settings: Settings) -> dict:
     }
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def run_profile(args: argparse.Namespace, profile: str | None, out: Path | None) -> dict:
     root = repo_root()
-    env = load_env(root)
-    env.setdefault("KBCLI_PROFILE", args.profile)
-    env.setdefault("KBCLI_EMBEDDER", args.embedder)
-    if args.profile == "custom":
-        env.setdefault("KBCLI_QUERY_TRANSLATION", args.translation)
-        env.setdefault("KBCLI_INTENT_MODE", args.intent)
+    env, selected, chosen_embedder = resolve_settings_env(
+        root,
+        profile if profile is not None else getattr(args, "profile", None),
+        getattr(args, "embedder", None),
+        getattr(args, "translation", None),
+        getattr(args, "intent", None),
+    )
     settings = Settings(
         kbcli=args.kbcli,
         dataset=Path(args.dataset).resolve(),
-        out=Path(args.out).resolve() if args.out else root / "results" / "last.json",
+        out=out or (Path(args.out).resolve() if getattr(args, "out", None)
+                    else root / "results" / f"{selected}.json"),
         top_k=args.top_k,
-        profile=args.profile,
-        embedder=args.embedder,
+        profile=selected,
+        embedder=chosen_embedder,
         answers=args.answers,
-        translation=args.translation,
-        intent=args.intent,
-        workdir=Path(args.workdir).resolve() if args.workdir else None,
-        reuse_index=args.reuse_index,
+        translation=getattr(args, "translation", None) or "off",
+        intent=getattr(args, "intent", None) or "off",
+        workdir=(Path(args.workdir).resolve() if getattr(args, "workdir", None) else None),
+        reuse_index=getattr(args, "reuse_index", None),
         force_reindex=args.force_reindex,
         source_is_docid=args.source_is_docid,
         baseline=Path(args.baseline).resolve() if args.baseline else None,
         tolerance=args.tolerance,
         semantic=args.semantic,
+        lang=getattr(args, "lang", "all"),
         env=env,
     )
     dataset = load_dataset(settings.dataset)
+    if settings.lang != "all":
+        dataset = Dataset(
+            dataset.name, dataset.corpus,
+            [q for q in dataset.queries if q.lang == settings.lang],
+            dataset.qrels, dataset.root,
+        )
     run = execute(dataset, settings)
     report = build_report(run, dataset, settings)
     settings.out.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +165,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         ]
         evaluate(test_cases=test_cases, metrics=metrics)
 
+    gate = None
+    if settings.baseline:
+        gate = baseline_mod.compare(
+            report, baseline_mod.load_json(settings.baseline), settings.tolerance
+        )
+    return {"report": report, "gate": gate, "settings": settings}
+
+
+def print_summary(result: dict) -> None:
+    settings = result["settings"]
+    report = result["report"]
+    print(f"profile={settings.profile} embedder={settings.embedder}")
     for name, values in report["metrics"].items():
         print(
             f"{name:5s} n={values['queries']:4d} "
@@ -164,15 +185,36 @@ def cmd_run(args: argparse.Namespace) -> int:
             f"p95={values['latency_p95_ms']:.0f}ms"
         )
     print(f"report: {settings.out}")
-
-    if settings.baseline:
-        baseline = baseline_mod.load_json(settings.baseline)
-        gate = baseline_mod.compare(report, baseline, settings.tolerance)
+    gate = result["gate"]
+    if gate is not None:
         for row in gate.rows:
             mark = "PASS" if row["pass"] else "FAIL"
             print(f"{mark} {row['metric']}: {row['value']} >= {row['floor']}")
-        return 0 if gate.ok else 1
-    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    result = run_profile(args, getattr(args, "profile", None), None)
+    print_summary(result)
+    gate = result["gate"]
+    return 0 if gate is None or gate.ok else 1
+
+
+def cmd_matrix(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else repo_root() / "results"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for selected in PROFILES:
+        print(f"=== {selected} ===")
+        try:
+            result = run_profile(args, selected, out_dir / f"{selected}.json")
+        except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            print(f"error: {selected}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+        print_summary(result)
+        if result["gate"] is not None and not result["gate"].ok:
+            failed = True
+    return 1 if failed else 0
 
 
 def cmd_baseline(args: argparse.Namespace) -> int:
@@ -201,21 +243,36 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--dataset", required=True)
     run.add_argument("--kbcli", default="kbcli")
     run.add_argument("--out")
-    run.add_argument("--profile", default="custom")
-    run.add_argument("--embedder", default="local")
+    run.add_argument("--profile", default=None, choices=PROFILES)
+    run.add_argument("--embedder", default=None)
     run.add_argument("--top-k", type=int, default=10)
-    run.add_argument("--translation", default="off")
-    run.add_argument("--intent", default="off")
+    run.add_argument("--translation", default=None)
+    run.add_argument("--intent", default=None)
     run.add_argument("--answers", action="store_true")
     run.add_argument("--semantic", action="store_true", help="run DeepEval semantic metrics")
     run.add_argument("--workdir")
     run.add_argument("--reuse-index")
     run.add_argument("--force-reindex", action="store_true",
                      help="rebuild the cached index even if the fingerprint matches")
+    run.add_argument("--lang", default="all", choices=("all", "zh", "en", "mixed"))
     run.add_argument("--source-is-docid", action="store_true")
     run.add_argument("--baseline")
     run.add_argument("--tolerance", type=float, default=0.0)
     run.set_defaults(func=cmd_run)
+
+    matrix = sub.add_parser("matrix", help="run all three profiles in sequence")
+    matrix.add_argument("--dataset", required=True)
+    matrix.add_argument("--kbcli", default="kbcli")
+    matrix.add_argument("--out-dir")
+    matrix.add_argument("--top-k", type=int, default=10)
+    matrix.add_argument("--answers", action="store_true")
+    matrix.add_argument("--semantic", action="store_true")
+    matrix.add_argument("--force-reindex", action="store_true")
+    matrix.add_argument("--lang", default="all", choices=("all", "zh", "en", "mixed"))
+    matrix.add_argument("--source-is-docid", action="store_true")
+    matrix.add_argument("--baseline")
+    matrix.add_argument("--tolerance", type=float, default=0.0)
+    matrix.set_defaults(func=cmd_matrix)
 
     base = sub.add_parser("baseline", help="create a baseline from a report")
     base.add_argument("--report", required=True)

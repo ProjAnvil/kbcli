@@ -24,6 +24,8 @@ cd .. && go build -o /tmp/kbcli-eval-bin ./cmd/kbcli
 ```bash
 uv run eval run --dataset <dir> --kbcli <bin> [--top-k N] [--answers] [--semantic]
 uv run eval run --dataset <dir> --kbcli <bin> --force-reindex
+uv run eval run --dataset <dir> --kbcli <bin> --profile pro
+uv run eval matrix --dataset <dir> --kbcli <bin> --out-dir results
 uv run eval baseline --report <report.json> --out <baseline.json>
 uv run eval gate --report <report.json> --baseline <baseline.json> [--tolerance F]
 ```
@@ -52,6 +54,43 @@ KBCLI_MODEL=qwen-plus
 `KBCLI_CONFIG_FILE` 指向隔离配置，位于临时工作目录。不写用户 `~/.kbcli/config.yaml`。
 
 可用键见 `kbcli config keys`。env 名为 `KBCLI_` + 大写键名。`api_key` → `KBCLI_API_KEY`。
+
+## 档位测试
+
+三档由引擎 `ApplyProfile()` 强制，`lite` / `pro` 会覆盖部分查询字段。
+
+```
+lite   hash 向量，rerank 关，translation 由引擎强制为 auto
+pro    rembed + hybrid + local_maxsim，引擎强制 7 个字段
+custom 不强制；使用 .env 里的手动设置
+```
+
+用单个 `.env` 放共享设置（provider、key、judge）。档位用 CLI 选：
+
+```bash
+uv run eval run --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --profile lite
+uv run eval run --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --profile pro
+uv run eval run --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --profile custom
+```
+
+一次跑三档：
+
+```bash
+uv run eval matrix --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --out-dir results
+```
+
+输出 `results/lite.json`、`results/pro.json`、`results/custom.json`。`pro` 需要 rembed 权重。
+
+`lite` 和 `pro` 强制 `query_translation=auto`。无 LLM key 时中文查询会等超时。
+用 `--lang en` 只跑英文子集：
+
+```bash
+uv run eval matrix --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --lang en
+```
+
+实测英文子集三档 p95：lite 13ms、pro 434ms、custom 13ms。
+
+不要为每个档位建独立 env 文件。档位差异由引擎定义，复制 env 会造成漂移。CLI 显式参数优先于 `.env`。
 
 ## 索引缓存
 

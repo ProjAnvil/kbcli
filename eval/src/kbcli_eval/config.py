@@ -29,6 +29,7 @@ class Settings:
     baseline: Path | None
     tolerance: float
     semantic: bool
+    lang: str
     env: dict[str, str]
 
     def child_env(self, config_file: Path, index_file: Path | None = None) -> dict[str, str]:
@@ -60,6 +61,51 @@ def load_env(root: Path) -> dict[str, str]:
                 if value not in (None, ""):
                     merged[key] = value
     return merged
+
+
+PROFILES = ("lite", "pro", "custom")
+PROFILE_EMBEDDER = {"lite": "local", "pro": "rembed", "custom": "local"}
+
+
+def resolve_settings_env(
+    root: Path,
+    profile: str | None,
+    embedder: str | None,
+    translation: str | None,
+    intent: str | None,
+) -> tuple[dict[str, str], str, str]:
+    """Merge .env with explicit CLI values. CLI wins over file values.
+
+    Return the merged environment, the resolved profile and embedder.
+    """
+    env = load_env(root)
+    selected = profile or env.get("KBCLI_PROFILE") or "custom"
+    if selected not in PROFILES:
+        raise ValueError(f"unknown profile {selected!r}; want one of {', '.join(PROFILES)}")
+    env["KBCLI_PROFILE"] = selected
+
+    # An explicit --profile selects its tier embedder. Only keep an env
+    # embedder when the profile came from the env itself or in custom mode.
+    if selected == "custom":
+        chosen_embedder = embedder or env.get("KBCLI_EMBEDDER") or PROFILE_EMBEDDER[selected]
+    elif embedder is not None:
+        chosen_embedder = embedder
+    elif profile is not None:
+        chosen_embedder = PROFILE_EMBEDDER[selected]
+    else:
+        chosen_embedder = env.get("KBCLI_EMBEDDER") or PROFILE_EMBEDDER[selected]
+    env["KBCLI_EMBEDDER"] = chosen_embedder
+
+    # A managed tier forces translation and rerank itself. Do not fight it;
+    # only seed the custom tier, where the engine keeps manual choices.
+    if selected == "custom":
+        env.setdefault("KBCLI_QUERY_TRANSLATION", translation or "off")
+        env.setdefault("KBCLI_INTENT_MODE", intent or "off")
+    elif translation is not None:
+        env["KBCLI_QUERY_TRANSLATION"] = translation
+    elif intent is not None:
+        env["KBCLI_INTENT_MODE"] = intent
+    return env, selected, chosen_embedder
 
 
 def judge_env(settings: Settings) -> dict[str, str]:
