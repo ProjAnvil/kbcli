@@ -6,10 +6,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/engine/enginetest"
+	"github.com/ProjAnvil/kbcli/engine/retrieval"
+	"github.com/ProjAnvil/kbcli/internal/agent"
+	"github.com/projanvil/langchain-golang/core/language"
 )
 
 func TestAppCloseIsSafeTwice(t *testing.T) {
@@ -34,6 +39,74 @@ func TestAppCloseIsSafeTwice(t *testing.T) {
 	var engineErr *engine.Error
 	if !errors.As(err, &engineErr) || engineErr.Code != engine.CodeEngineClosed {
 		t.Fatalf("Ask after Close = %v, want ENGINE_CLOSED", err)
+	}
+}
+
+// Close must not return while a fire-and-forget session writer is still
+// saving to HOME. Otherwise the caller tears down the temporary HOME while
+// the writer is creating files in it, and cleanup fails with ENOTEMPTY.
+func TestCloseWaitsForSessionBackgroundWriter(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("KBCLI_INDEX", "")
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nSome evidence to index.\n")
+
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	var startOnce, cancelOnce sync.Once
+	oldComplete := agent.CompleteWith
+	agent.CompleteWith = func(language.ChatModel) retrieval.CompleteFunc {
+		return func(ctx context.Context, _, _ string) (string, error) {
+			startOnce.Do(func() { close(started) })
+			<-ctx.Done()
+			cancelOnce.Do(func() { close(cancelled) })
+			return "", ctx.Err()
+		}
+	}
+	t.Cleanup(func() { agent.CompleteWith = oldComplete })
+
+	oldAsk := engineAsk
+	engineAsk = func(context.Context, *engine.Engine, engine.AskRequest, engine.Hooks) (engine.Outcome, error) {
+		return engine.Outcome{}, errors.New("stubbed answer")
+	}
+	t.Cleanup(func() { engineAsk = oldAsk })
+
+	cfg := testConfig(t)
+	cfg.TimeoutSeconds = 30
+	a, err := Open(cfg, root, "")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := a.Build(context.Background(), root, ""); err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	// The answer is stubbed, but Ask still starts the session writer before
+	// it reaches the engine. Wait until that writer is inside the LLM call.
+	if _, _, err := a.Ask(context.Background(), nil, "a question"); err == nil {
+		t.Fatal("stubbed Ask succeeded")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session background writer did not start")
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- a.Close() }()
+	select {
+	case err := <-closed:
+		t.Fatalf("Close returned before the session writer finished: %v", err)
+	case <-cancelled:
+	}
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return after cancelling the session writer")
 	}
 }
 

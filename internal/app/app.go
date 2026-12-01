@@ -54,6 +54,7 @@ type App struct {
 	runner agent.Answerer
 	sess   *session.Store
 	sink   agent.Sink
+	bg     *backgroundWriters // fire-and-forget session writes of every window
 }
 
 // Open prepares a session. A missing index is not an error: the TUI can still
@@ -122,6 +123,7 @@ func OpenFresh(cfg *config.Config, root string) (*App, error) {
 		root:     absRoot,
 		version:  buildVersion(),
 		sink:     agent.NewSink(),
+		bg:       newBackgroundWriters(),
 	}
 	eng, err := engine.Open(a.engineOptions())
 	if err != nil {
@@ -132,11 +134,17 @@ func OpenFresh(cfg *config.Config, root string) (*App, error) {
 }
 
 // Close releases the engine of this app. It is safe to call more than once.
+// It also cancels and waits for every fire-and-forget session writer, so no
+// background work can write to HOME after Close returns.
 func (a *App) Close() error {
 	a.mu.Lock()
 	eng := a.eng
 	a.eng = nil
+	bg := a.bg
 	a.mu.Unlock()
+	if bg != nil {
+		bg.close()
+	}
 	if eng == nil {
 		return nil
 	}
@@ -148,7 +156,7 @@ func (a *App) Close() error {
 // own turns and facts. Failures fall back to a runner without session memory.
 func (a *App) NewWindow(id int) (agent.Answerer, agent.Sink) {
 	a.mu.RLock()
-	cfg, root, eng, base, indexPath := a.cfg, a.root, a.eng, a.runner, a.indexPath
+	cfg, root, eng, base, indexPath, bg := a.cfg, a.root, a.eng, a.runner, a.indexPath, a.bg
 	a.mu.RUnlock()
 	// No index means there is no runner to clone. Stay silent: writing to
 	// stderr here leaks into the alt-screen TUI and corrupts a rendered row.
@@ -157,7 +165,7 @@ func (a *App) NewWindow(id int) (agent.Answerer, agent.Sink) {
 	}
 	sink := agent.NewSink()
 	sess := openSessionKeyed(cfg, root, fmt.Sprintf("window-%d", id))
-	return newAnswerer(cfg, eng, hostKB(root, indexPath), sink, sess), sink
+	return newAnswerer(cfg, eng, hostKB(root, indexPath), sink, sess, bg), sink
 }
 
 // openSession attaches Porto-style per-workspace session memory. A broken
@@ -960,7 +968,7 @@ func (a *App) install(root, indexPath string) error {
 	a.root = root
 	a.indexPath = indexPath
 	a.store = store
-	a.runner = newAnswerer(cfg, eng, hostKB(root, indexPath), sink, sess)
+	a.runner = newAnswerer(cfg, eng, hostKB(root, indexPath), sink, sess, a.bg)
 	a.mu.Unlock()
 	return nil
 }

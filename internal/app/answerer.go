@@ -41,13 +41,13 @@ type answerer struct {
 
 // newAnswerer builds the answerer of one window over the host's engine. The
 // session store may be nil; memory is then off for this window.
-func newAnswerer(cfg *config.Config, eng *engine.Engine, kb engine.KB, sink agent.Sink, sess *session.Store) agent.Answerer {
+func newAnswerer(cfg *config.Config, eng *engine.Engine, kb engine.KB, sink agent.Sink, sess *session.Store, bg *backgroundWriters) agent.Answerer {
 	return &answerer{
 		cfg:        cfg,
 		eng:        eng,
 		kb:         kb,
 		sink:       sink,
-		memory:     newSessionMemory(cfg, sess),
+		memory:     newSessionMemory(cfg, sess, bg),
 		activeLang: engine.Lang(cfg.Language),
 	}
 }

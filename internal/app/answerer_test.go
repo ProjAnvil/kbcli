@@ -95,7 +95,7 @@ func stubEngine(t *testing.T, stub *engineStub) {
 // needed: the stub stands in for it.
 func testAnswerer(t *testing.T, cfg *config.Config, sink agent.Sink, sess *session.Store) agent.Answerer {
 	t.Helper()
-	return newAnswerer(cfg, nil, engine.KB{ID: "test", Root: t.TempDir()}, sink, sess)
+	return newAnswerer(cfg, nil, engine.KB{ID: "test", Root: t.TempDir()}, sink, sess, nil)
 }
 
 // testSession opens an enabled session store in a temporary directory, with
@@ -526,7 +526,7 @@ func TestAnswererTakesItsOptionsFromTheConfig(t *testing.T) {
 	stub := &engineStub{}
 	stubEngine(t, stub)
 	root := t.TempDir()
-	a := newAnswerer(cfg, nil, engine.KB{ID: "test", Root: root}, agent.NewSink(), nil)
+	a := newAnswerer(cfg, nil, engine.KB{ID: "test", Root: root}, agent.NewSink(), nil, nil)
 	if _, _, err := a.Ask(context.Background(), nil, "q"); err != nil {
 		t.Fatalf("Ask: %v", err)
 	}
