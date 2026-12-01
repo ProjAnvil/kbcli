@@ -5,31 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0] - 2026-11-27
+## [Unreleased]
+
+No unreleased changes yet.
+
+## [0.5.0] - 2026-12-01
 
 ### Added
 
-- The public `engine` package and `engine/enginetest`, so a host can run the same retrieval pipeline and strict matrix in its own repository.
-- `kbcli status` and `kbcli model download` for inspecting and provisioning models explicitly.
+- A self-contained `github.com/ProjAnvil/kbcli/engine` module and `engine/enginetest`, so a Go host can run the same retrieval pipeline and strict matrix in its own repository.
+- Public engine operations for indexing, status, search, grounded asking, model discovery and bounded multi-knowledge-base reuse.
+- `kbcli status` and `kbcli model download`, with pinned, resumable and explicit model provisioning.
 - Several `--dir` flags for `kbcli search`, `kbcli ask` and `kbcli reindex`, so one command searches or rebuilds more than one knowledge base.
-- Line ranges and PDF pages on hits, and the `deep_rag` intent mode for hosts.
+- Line ranges and PDF pages on hits, the `deep_rag` intent mode and index format version 3.
+- A standalone `eval/` project for IR datasets, metrics, baselines and gates.
 
 ### Changed
 
 - kbcli is one engine with the TUI and the CLI as hosts; both READMEs now describe that positioning.
 - `langchain-golang` is upgraded to `v0.14.4`.
-- Index files are written as version 3; version 1 and version 2 files still load.
-- `kbcli search --json` prints one JSON object instead of one object per line.
-- Models live under `~/.kbcli/model/`, and commands no longer download them on demand.
+- Version 1 and version 2 index files still load. A `.kbvec` file does not need a rebuild only because of the version-3 write format.
+- `kbcli search --json` prints one JSON object with a `result` array instead of one object per line.
+- Models live under `~/.kbcli/model/`, and commands no longer download them because a question was asked.
+- Existing CLI and TUI test files remain unchanged except for added files.
 
 ### Fixed
 
 - A symlinked root indexes its files instead of producing zero chunks.
 - A build that produces zero chunks writes no index file.
-
-## [Unreleased]
-
-No unreleased changes yet.
+- Strict `Ask` fails on a fallback in condense, translation, transform, retrieval or rerank instead of returning a degraded answer.
+- `FSDeny` denies exact and descendant paths in `ls`, `glob`, `grep` and `read_file`, and reports `ToolDenied`.
+- Streaming tool hooks no longer arrive before the preamble that requested them.
 
 ## [0.4.1] - 2026-11-24
 
