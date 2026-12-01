@@ -704,8 +704,9 @@ operation the CLI and TUI perform, and the existing suites must pass unchanged.
 - The engine module is tagged `engine/vX.Y.Z`. The root product module keeps its
   `vX.Y.Z` tag. Both tags are in this repository.
 - Version order: tag `engine/v0.5.0`, then tag the root `v0.5.0`, then the
-  consumer bumps. No `replace` directive in any ProjAnvil repository. Local
-  development uses an untracked `go.work`.
+  consumer bumps. No `replace` directive in any published `go.mod`. A committed
+  `go.work` may contain a workspace-only `replace` so an untagged checkout can
+  resolve the nested module; consumers outside the workspace never see it.
 - A chunker-version bump makes existing indexes *stale*. That is the intended
   signal for a host to rebuild.
 - **Release.** This batch ships as one minor version, `v0.5.0`. The latest tag
