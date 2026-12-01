@@ -17,9 +17,9 @@ const (
 	systemPromptEnSHA256 = "12ee0a737ceea72f90ee6b45a7842ccb513c6ed10872c3045cd955d8cf7ad598"
 
 	// systemPromptZhSHA256 is the SHA-256 of the Simplified Chinese system
-	// prompt. Its first line is:
-	//
-	//	你是 kbcli，面向当前工作区本地知识库的只读研究助手。只依据工作区证据回答问题。不要修改文件，也不要运行会改变状态的命令。
+	// prompt. Its first line says kbcli is a read-only research assistant for
+	// the local knowledge base and must answer from workspace evidence only.
+	// The prompt catalog holds the pinned text itself.
 	systemPromptZhSHA256 = "e61fb4de4b6a6784e78b1f1b6b91e8b8b30aa8d428de6142de5050d47c404d74"
 )
 
