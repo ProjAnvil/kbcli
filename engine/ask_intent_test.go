@@ -100,8 +100,8 @@ func TestLenientIntentRuleFallsBack(t *testing.T) {
 	req.Options = QueryOptions{} // adaptive
 	out := mustAsk(t, e, req, Hooks{})
 
-	if out.Status != StatusAnswered || out.Answer != "a grounded answer" {
-		t.Errorf("Ask = %s/%q, want %s/%q: a failed intent must fall open", out.Status, out.Answer, StatusAnswered, "a grounded answer")
+	if out.Status != StatusDegraded || out.Answer != "a grounded answer" {
+		t.Errorf("Ask = %s/%q, want %s/%q: a failed intent falls open and degrades", out.Status, out.Answer, StatusDegraded, "a grounded answer")
 	}
 	st := stageNamed(t, out.Stages, StageIntent)
 	if st.Configured != "adaptive" || st.Ran != "rule" {

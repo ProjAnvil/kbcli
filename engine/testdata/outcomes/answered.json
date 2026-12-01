@@ -1,0 +1,12 @@
+{
+  "status": "answered",
+  "answer": "A grounded answer [1].",
+  "hits": ["docs/retry.md#1"],
+  "stages": [
+    { "name": "index", "configured": "host-managed", "ran": "ready", "code": "" },
+    { "name": "intent", "configured": "off", "ran": "off", "code": "" },
+    { "name": "generation", "configured": "always", "ran": "model", "code": "" }
+  ],
+  "active_lang": "en",
+  "meta": { "Intent": "rag", "IntentEngine": "off", "IntentReason": "disabled" }
+}

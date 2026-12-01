@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/ProjAnvil/kbcli/engine/agent"
@@ -287,7 +288,10 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	if answer.Meta.IntentEngine == "rule" && intentErr != nil {
 		answer.Intent.Err = intentErr
 	}
-	intentReport := stageFrom(answer.Intent)
+	var intentReport StageReport
+	if answer.Intent.Name != "" {
+		intentReport = stageFrom(answer.Intent)
+	}
 	if policy == PolicyStrict {
 		if strictErr := strictIntentError(answer.Intent, false); strictErr != nil {
 			return Outcome{}, strictErr
@@ -300,15 +304,29 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	if answer.Generation.Ran != "" {
 		stages = append(stages, stageFrom(answer.Generation))
 	}
+	var warnings []Warning
+	if len(stale) > 0 && policy != PolicyStrict {
+		warnings = []Warning{{
+			Kind: WarningStaleIndex,
+			KB:   kb.ID,
+			Err: &Error{
+				Code:  CodeIndexIncompatible,
+				Stage: StageIndex,
+				KB:    kb.ID,
+				Cause: fmt.Errorf("the index is stale: %s", strings.Join(stale, ", ")),
+			},
+		}}
+	}
 	if evidence == nil {
 		evidence = []Hit{}
 	}
 	out := Outcome{
-		Status:     askStatus(answer.Meta),
+		Status:     outcomeStatus(answer.Generation, answer.Intent, retriever.allRuns(), policy == PolicyLenient),
 		Answer:     answer.Answer,
 		Hits:       evidence,
 		Stages:     stages,
 		KBs:        []IndexInfo{searchedInfo(kb, opened, stale, options, notes)},
+		Warnings:   warnings,
 		ActiveLang: Lang(answer.ActiveLang),
 		Meta:       answerMetaFrom(answer.Meta),
 	}
@@ -337,21 +355,6 @@ func intentModelOf(req AskRequest) language.ChatModel {
 		return req.IntentModel
 	}
 	return req.Model
-}
-
-// askStatus says how an answer came about, from what the answer reports of
-// itself: a refusal when its retrieval found nothing, the extractive
-// fallback when the model gave no answer, and the model's answer otherwise.
-// The status derived from the stage reports, degraded included, arrives with
-// tasks 2.3 and 2.4 (ruling P79).
-func askStatus(meta agent.AnswerMeta) Status {
-	switch meta.Reason {
-	case "no_evidence":
-		return StatusRefused
-	case "llm_failed", "retrieval_failed":
-		return StatusExtractive
-	}
-	return StatusAnswered
 }
 
 // hitsFrom is what a host receives for the hits of the knowledge base kb,
@@ -413,6 +416,14 @@ func (r *askRetriever) keep(runs []retrieval.Run) {
 	for _, run := range runs {
 		reportStage(r.onStage, stageFrom(run))
 	}
+}
+
+// allRuns is a copy of the runs of the answer's own retrieval, for deriving
+// the outcome status from how each stage ran.
+func (r *askRetriever) allRuns() []retrieval.Run {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]retrieval.Run(nil), r.runs...)
 }
 
 // stages is the StageReport of every run of the answer's own retrieval, and

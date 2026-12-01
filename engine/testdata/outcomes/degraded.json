@@ -1,0 +1,12 @@
+{
+  "status": "degraded",
+  "answer": "A grounded answer [1].",
+  "hits": ["docs/retry.md#1"],
+  "stages": [
+    { "name": "index", "configured": "host-managed", "ran": "ready", "code": "" },
+    { "name": "intent", "configured": "adaptive", "ran": "rule", "code": "" },
+    { "name": "generation", "configured": "always", "ran": "model", "code": "" }
+  ],
+  "active_lang": "en",
+  "meta": {}
+}

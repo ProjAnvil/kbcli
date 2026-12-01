@@ -71,7 +71,7 @@ func TestHostOperationContract(t *testing.T) {
 	// 4. Ask answers from the evidence, in citation order.
 	asked, err := e.Ask(ctx, engine.AskRequest{
 		KBs: []engine.KB{kb}, Question: "How many retries?", Profile: engine.ProfileLite,
-		Model: enginetest.NewModel().Default("three retries"), Options: engine.QueryOptions{}, Policy: engine.PolicyLenient,
+		Model: enginetest.NewModel().Default("three retries"), Options: engine.QueryOptions{IntentMode: engine.IntentOff}, Policy: engine.PolicyLenient,
 	}, engine.Hooks{})
 	if err != nil {
 		t.Fatalf("Ask: %v", err)

@@ -1,0 +1,12 @@
+{
+  "status": "refused",
+  "answer": "I don't know. No relevant passages were found in the knowledge base.",
+  "hits": null,
+  "stages": [
+    { "name": "index", "configured": "host-managed", "ran": "ready", "code": "" },
+    { "name": "intent", "configured": "off", "ran": "off", "code": "" }
+  ],
+  "warnings": null,
+  "active_lang": "en",
+  "meta": {}
+}
