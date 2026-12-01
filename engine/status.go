@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
@@ -16,6 +16,10 @@ import (
 // file (internal/index starts a loaded store at 1). It is what Status names
 // for a knowledge base this engine holds no live index for.
 const loadedRevision = 1
+
+// readPayload is a seam for the file source states a cold Status reads. It is
+// index.ReadPayload in production.
+var readPayload = index.ReadPayload
 
 // Status reports on the index of every knowledge base, one KBStatus for each
 // and in request order: whether it is there, whether it can be searched, what
@@ -31,9 +35,10 @@ const loadedRevision = 1
 // recorded setting or embedder that differs makes the index stale, and
 // StaleFields names the setting, embedder or embed_model.
 //
-// For a ready index, Changed and Removed come from a walk of the root and a
-// full hash of every supported file, as today's Update reads them; req.Deep
-// makes no difference until task 3.3. What goes wrong in one folder is that
+// For a ready or updating index, Changed and Removed come from the cheap
+// check: one stat per supported file, and a hash only when its size or time
+// moved. req.Deep hashes every file whatever its size or time. What goes
+// wrong in one folder is that
 // knowledge base's, not the call's (ruling P68): a folder that cannot be
 // walked, or a file that cannot be read, makes that knowledge base failed and
 // the others are still reported, with a nil error. A file that is gone between
@@ -68,7 +73,7 @@ func (e *Engine) Status(ctx context.Context, kbs []KB, req StatusRequest) ([]KBS
 	}
 	out := make([]KBStatus, 0, len(resolved))
 	for _, res := range resolved {
-		st, err := e.statusOf(ctx, res, want, signature, notes)
+		st, err := e.statusOf(ctx, res, want, signature, notes, req.Deep)
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +86,7 @@ func (e *Engine) Status(ctx context.Context, kbs []KB, req StatusRequest) ([]KBS
 // what the request would index with, and notes what its profile forced. It
 // fails only on a cancelled ctx: an error of the check itself is reported as
 // the knowledge base being failed (ruling P68).
-func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedIndex, signature index.SignatureInput, notes []PolicyNote) (KBStatus, error) {
+func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedIndex, signature index.SignatureInput, notes []PolicyNote, reqDeep bool) (KBStatus, error) {
 	st := KBStatus{KB: res.ID, Index: IndexInfo{KB: res.ID, Forced: notes}}
 
 	h, err := index.PeekHeader(res.IndexPath)
@@ -115,14 +120,18 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 		st.State = KBIncompatible
 		return st, nil
 	}
-	_, chunks, sources, err := index.ReadPayload(res.IndexPath)
+	// The file is the authority for what is recorded. A cold Status reads it
+	// once and keeps the sources until the file's size or time moves; an
+	// opened knowledge base reuses that snapshot, so a second Status does no
+	// file read at all.
+	_, chunkCount, sources, err := e.coldSources(res)
 	if err != nil {
 		st.State = KBFailed
 		return st, nil
 	}
-	st.Index.Files, st.Index.Chunks = len(sources), len(chunks)
-	if store := e.kbs.live(e.kbs.lookup(res)); store != nil {
-		st.Index.Revision = store.Revision()
+	st.Index.Files, st.Index.Chunks = len(sources), chunkCount
+	if kb := e.kbs.lookup(res); kb != nil && kb.store != nil && describes(h, kb.store) {
+		st.Index.Revision = kb.store.Published().Num()
 	} else {
 		st.Index.Revision = loadedRevision
 	}
@@ -135,7 +144,7 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 	// Only an index that can be used as it is gets its folder checked: for
 	// any other the host rebuilds first.
 	st.State = KBReady
-	changed, removed, err := e.changesOnDisk(ctx, res, want, sources)
+	changed, removed, err := e.changesOnDisk(ctx, res, want, sources, reqDeep)
 	if err != nil {
 		// A cancelled ctx is the request's failure. Anything else is this
 		// knowledge base's own: its folder could not be walked, or a file of it
@@ -175,45 +184,68 @@ func staleFields(stored string, recorded embedChoice, signature index.SignatureI
 
 // changesOnDisk lists the supported files under res.Root that differ from what
 // the index holds, and the files the index holds that are no longer on disk.
-// Every walked file is read and hashed: the cheap size-and-time check arrives
-// with task 3.3. A file that is gone between the walk and its hash is skipped
-// like one no longer on disk (ruling P68). The paths are relative to the root,
-// slash-separated, sorted, and nil when there are none. Any other error of the
-// check is INDEX_FAILED, for statusOf to report as this knowledge base's.
-func (e *Engine) changesOnDisk(ctx context.Context, res resolvedKB, want resolvedIndex, sources []index.FileState) ([]string, []string, error) {
-	paths, err := ingest.Walk(res.Root, ingestOptions(want.Ingest, nil, res.IndexPath))
-	if err != nil {
-		return nil, nil, failed(res.ID, fmt.Errorf("walk %s: %w", res.Root, err))
-	}
+// The cheap check stats every file and opens only one whose size or time
+// moved; deep opens them all. Paths are relative to the root, slash-separated,
+// sorted, and nil when there are none. An error of the check is INDEX_FAILED
+// for statusOf to report as this knowledge base's; it names the file it could
+// not read.
+func (e *Engine) changesOnDisk(ctx context.Context, res resolvedKB, want resolvedIndex, sources []index.FileState, deep bool) ([]string, []string, error) {
 	known := make(map[string]index.FileState, len(sources))
 	for _, state := range sources {
 		known[state.Path] = state
 	}
-	var changed []string
-	for _, p := range paths {
-		if err := canceled(ctx, ""); err != nil {
-			return nil, nil, err
-		}
-		state, err := fileStateFor(res.Root, p)
-		if errors.Is(err, os.ErrNotExist) {
-			// Gone since the walk listed it: skipped, as a file no longer on
-			// disk. It stays in known, so the pass below names it removed if
-			// the index holds it.
-			continue
-		}
-		if err != nil {
-			return nil, nil, failed(res.ID, fmt.Errorf("stat source %s: %w", p, err))
-		}
-		prev, held := known[state.Path]
-		delete(known, state.Path)
-		if unchanged := held && prev.SHA256 == state.SHA256 && prev.Size == state.Size; !unchanged {
-			changed = append(changed, state.Path)
-		}
-	}
-	removed, err := removedSources(res.Root, known)
+	paths, changed, removed, err := ingest.CheckWithPaths(res.Root, "", known, deep, fileStateFor)
 	if err != nil {
 		return nil, nil, failed(res.ID, err)
 	}
-	slices.Sort(changed)
-	return changed, removed, nil
+	if err := canceled(ctx, ""); err != nil {
+		return nil, nil, err
+	}
+	// Check reports absolute changed paths; KBStatus reports them relative
+	// to the root, slash-separated, as the contract says.
+	relative := make([]string, 0, len(changed))
+	absolute := make(map[string]bool, len(changed))
+	for _, p := range changed {
+		absolute[p] = true
+	}
+	for _, p := range paths {
+		if !absolute[p] {
+			continue
+		}
+		rel, err := filepath.Rel(res.Root, p)
+		if err != nil {
+			return nil, nil, failed(res.ID, err)
+		}
+		relative = append(relative, filepath.ToSlash(rel))
+	}
+	slices.Sort(relative)
+	if len(relative) == 0 {
+		relative = nil
+	}
+	if len(removed) == 0 {
+		removed = nil
+	}
+	return relative, removed, nil
+}
+
+// coldSources returns the payload snapshot recorded in an index file. The
+// file is read only when it was not read before, or when its size or
+// modification time has moved since the read.
+func (e *Engine) coldSources(res resolvedKB) (index.Header, int, []index.FileState, error) {
+	info, err := os.Stat(res.IndexPath)
+	if err != nil {
+		return index.Header{}, 0, nil, err
+	}
+	size, modTime := info.Size(), info.ModTime().UnixNano()
+	e.statusMu.Lock()
+	defer e.statusMu.Unlock()
+	if cached, ok := e.statusFiles[res.IndexPath]; ok && cached.size == size && cached.modTime == modTime {
+		return index.Header{}, cached.chunks, cached.sources, nil
+	}
+	h, chunks, sources, err := readPayload(res.IndexPath)
+	if err != nil {
+		return index.Header{}, 0, nil, err
+	}
+	e.statusFiles[res.IndexPath] = coldSources{size: size, modTime: modTime, chunks: len(chunks), sources: sources}
+	return h, len(chunks), sources, nil
 }

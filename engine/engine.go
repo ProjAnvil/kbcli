@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/index"
 )
 
 // Options configures an Engine. A zero Workers, MaxOpenKBs or IndexSlots takes
@@ -46,6 +47,17 @@ type Engine struct {
 	embedders map[embedKey]*embedEntry
 	kbs       *kbCache // the knowledge bases with an index in memory, by IndexPath
 	closed    atomic.Bool
+
+	// Sources read from a cold index file, kept only while the file is
+	// unchanged. A Status on an open knowledge base reuses that snapshot.
+	statusMu    sync.Mutex
+	statusFiles map[string]coldSources
+}
+
+type coldSources struct {
+	size, modTime int64
+	chunks        int
+	sources       []index.FileState
 }
 
 // embedKey identifies one loaded embedder: the provider it came from and the
@@ -92,9 +104,10 @@ func Open(opts Options) (*Engine, error) {
 		opts.IndexSlots = defaultIndexSlots
 	}
 	return &Engine{
-		opts:      opts,
-		embedders: make(map[embedKey]*embedEntry),
-		kbs:       newKBCache(),
+		opts:        opts,
+		embedders:   make(map[embedKey]*embedEntry),
+		kbs:         newKBCache(),
+		statusFiles: make(map[string]coldSources),
 	}, nil
 }
 

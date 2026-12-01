@@ -390,6 +390,8 @@ func TestStatusReportsAKnowledgeBaseItCannotCheckAsFailed(t *testing.T) {
 	indexed(t, e, healthy, "v1")
 	// b.md of the first can no longer be read once the walk has listed it.
 	unreadable := filepath.Join(realPath(t, broken), "b.md")
+	// The cheap check only opens a file whose size or time moved.
+	touchFile(t, unreadable)
 	stubFileState(t, func(root, p string) (index.FileState, error) {
 		if p == unreadable {
 			return index.FileState{}, &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
@@ -436,6 +438,8 @@ func TestStatusSkipsAFileThatVanishesDuringTheCheck(t *testing.T) {
 	// a.md, which the index holds, and d.md, which it does not, are removed
 	// after the walk has listed them and before they are hashed.
 	vanish := map[string]bool{filepath.Join(root, "a.md"): true, filepath.Join(root, "d.md"): true}
+	// a.md is touched so the cheap check hashes it and the seam can remove it.
+	touchFile(t, filepath.Join(root, "a.md"))
 	stubFileState(t, func(root, p string) (index.FileState, error) {
 		if vanish[p] {
 			if err := os.Remove(p); err != nil {
@@ -475,6 +479,8 @@ func TestStatusCanceledDuringTheCheckFailsTheCall(t *testing.T) {
 	indexed(t, e, root, "v1")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// The cheap check has to hash a.md for the seam to be reached.
+	touchFile(t, filepath.Join(root, "a.md"))
 	stubFileState(t, func(root, p string) (index.FileState, error) {
 		// Cancelled while a.md, the first file of the walk, is hashed.
 		cancel()

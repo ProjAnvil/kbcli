@@ -201,8 +201,8 @@ type IndexInfo struct {
 // embedder, the model and the ingest options the host would index with.
 //
 // Deep asks for a hash of every supported file whatever its size and
-// modification time. The size-and-time check it would bypass arrives with
-// task 3.3, so every file is hashed either way in this release.
+// modification time; without it a file is opened only when its size or time
+// differs from the recorded state.
 type StatusRequest struct {
 	Profile    Profile
 	Embedder   string         // the embedder the host would index with; "" = the profile's default
@@ -232,9 +232,9 @@ const (
 // cannot be searched, because it stores another vector width or names an
 // embedder domain this kbcli does not know; stale when a recorded setting or
 // embedder differs from what the request would index with; and ready otherwise.
-// updating and building are reported from task 3.5 on.
+// building is reported while an Index runs without the write lock.
 //
-// Changed and Removed are filled for a ready index only.
+// Changed and Removed are filled for a ready or updating index only.
 type KBStatus struct {
 	KB      string
 	State   KBState
@@ -313,7 +313,7 @@ func (c *kbCache) lookup(res resolvedKB) *loadedKB {
 }
 
 // live returns the live index of kb, or nil when kb is nil or holds none.
-func (c *kbCache) live(kb *loadedKB) index.Store {
+func (c *kbCache) live(kb *loadedKB) index.Source {
 	if kb == nil {
 		return nil
 	}
