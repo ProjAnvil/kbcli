@@ -301,7 +301,7 @@ huggingface-cli download cross-encoder/ms-marco-MiniLM-L-6-v2 \
 
 ### 嵌入模型与重建索引
 
-`lite` 档位使用纯 Go 哈希 embedder：不下载任何内容，完全离线可用。`pro` 档位使用 `rembed` 加载 `intfloat/multilingual-e5-small`（384 维、mean pooling、e5 的 `query: ` / `passage: ` 前缀、权重量化 int8）。运行 `kbcli model download` 会把权重下载到 `~/.kbcli/model/rembed/`，之后复用；[完整离线档](#预编译二进制)在 `model/rembed/` 下附带同样的权重，会被自动识别。访问受限或限流的 Hub 可通过 `HF_TOKEN` 提供令牌。模型加载本身不提供字节级进度，因此建索引期间 kbcli 只显示阶段级 spinner（`加载模型` → `扫描` → `建索引` → `保存`），而不是百分比进度条。重建索引或加载模型期间，全屏模态会阻止聊天输入；当前重建完成前无法启动第二次重建。
+`lite` 档位使用纯 Go 哈希 embedder：不下载任何内容，完全离线可用。`pro` 档位使用 `rembed` 加载 `intfloat/multilingual-e5-small`（384 维、mean pooling、e5 的 `query: ` / `passage: ` 前缀、权重量化 int8）。运行 `kbcli model download` 会把权重下载到 `~/.kbcli/model/rembed/`，之后复用；[完整离线档](#预编译二进制)在 `model/rembed/` 下附带同样的权重，会被自动识别。模型加载本身不提供字节级进度，因此建索引期间 kbcli 只显示阶段级 spinner（`加载模型` → `扫描` → `建索引` → `保存`），而不是百分比进度条。重建索引或加载模型期间，全屏模态会阻止聊天输入；当前重建完成前无法启动第二次重建。
 
 ## 工作原理
 
