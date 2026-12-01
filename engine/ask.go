@@ -14,6 +14,10 @@ import (
 	"github.com/projanvil/langchain-golang/core/language"
 )
 
+// newClassifier builds the intent classifier of one ask. It is a package
+// variable so a test can count constructions: a deep RAG ask builds none.
+var newClassifier = intent.New
+
 // AskRequest is one question over what a knowledge base's index holds. The
 // options carry what the request would index with only through the profile:
 // an ask never builds anything.
@@ -199,6 +203,23 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	// reported to the hooks. The request's model reaches the retrieval
 	// stages and the kb_search tool through the context of the run.
 	retriever := newAskRetriever(opened.ret, retrievalSettings(options, embedder), hooks.OnStage)
+
+	// A deep RAG ask builds no classifier at all: the answer pins itself to
+	// the full pipeline. Other modes build one on the request's IntentModel
+	// (ruling 13), and the capture below remembers why the rule router took
+	// over so the intent stage can report the model's error.
+	var intentErr error
+	var classifier *intent.Classifier
+	if options.IntentMode != IntentDeepRAG {
+		classifier = newClassifier(string(options.IntentMode), string(options.Language),
+			intent.CompleteFunc(func(ctx context.Context, system, user string) (string, error) {
+				out, err := completeWith(intentModelOf(req))(ctx, system, user)
+				if err != nil {
+					intentErr = err
+				}
+				return out, err
+			}))
+	}
 	// The evidence of the outcome is the last list published, and the hook
 	// is handed a copy of it: what a host does with what it was told must not
 	// change what the call returns.
@@ -216,7 +237,8 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		// The classifier runs on the request's IntentModel when it names one,
 		// and on its Model otherwise, as the direct answer does (spec §19
 		// ruling 13).
-		Classifier:           intent.New(string(options.IntentMode), string(options.Language), intent.CompleteFunc(completeWith(intentModelOf(req)))),
+		Classifier:           classifier,
+		IntentMode:           string(options.IntentMode),
 		Root:                 kb.Root,
 		FSDeny:               options.FSDeny,
 		Agent:                options.Agent,
@@ -251,6 +273,19 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		return Outcome{}, &Error{Code: CodeStageFailed, Stage: StageGeneration, KB: kb.ID, Cause: err}
 	}
 
+	// A rule route that took over from a failing model says why in the
+	// intent stage, so a lenient host can see the fallback and a strict one
+	// can fail on it. The answer object only knows the decision, not the
+	// model's error, so the engine fills it in from the capture above.
+	if answer.Meta.IntentEngine == "rule" && intentErr != nil {
+		answer.Intent.Err = intentErr
+	}
+	intentReport := stageFrom(answer.Intent)
+	if got, _ := policyOf(req.Policy); got == PolicyStrict {
+		if strictErr := strictIntentError(answer.Intent, false); strictErr != nil {
+			return Outcome{}, strictErr
+		}
+	}
 	if evidence == nil {
 		evidence = []Hit{}
 	}
@@ -258,7 +293,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		Status:     askStatus(answer.Meta),
 		Answer:     answer.Answer,
 		Hits:       evidence,
-		Stages:     append([]StageReport{indexReport}, retriever.stages()...),
+		Stages:     append([]StageReport{indexReport, intentReport}, retriever.stages()...),
 		KBs:        []IndexInfo{searchedInfo(kb, opened, stale, options, notes)},
 		ActiveLang: Lang(answer.ActiveLang),
 		Meta:       answerMetaFrom(answer.Meta),
@@ -276,12 +311,6 @@ func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
 		// Task 2.3 brings strict asking with the generation stage report. A
 		// strict search already runs (task 2.1), but an Ask must not take a
 		// route that cannot yet judge generation.
-		if req.Policy == PolicyStrict {
-			return &Error{
-				Code:  CodeInvalidArgument,
-				Cause: errors.New("Policy \"strict\" is not available for Ask in this version"),
-			}
-		}
 		if req.Model == nil {
 			return &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
 		}

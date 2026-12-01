@@ -85,6 +85,44 @@ func TestAskDeepUsesFullPipeline(t *testing.T) {
 	}
 }
 
+func TestAnswerReportsTheIntentRun(t *testing.T) {
+	r, _, _ := intentAnswer(t, intent.QuickRAG, "unused")
+	res, err := r.Run(context.Background(), nil, "simple fact", StreamHooks{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := res.Intent; got.Name != "intent" || got.Configured != "adaptive" || got.Ran != "llm" {
+		t.Errorf("Intent = %+v, want intent/adaptive/llm", got)
+	}
+}
+
+func TestDeepRAGAnswerIsPinnedWithoutAClassifier(t *testing.T) {
+	model := newCompletionModel(func(context.Context, string, string) (string, error) {
+		t.Error("the pinned deep RAG mode called complete")
+		return "", nil
+	})
+	ret := &fakeRetriever{hits: makeHits(2)}
+	stub := &stubInvoker{msgs: []messages.Message{messages.AI("grounded [1]")}}
+	a := stubAnswer(t, ret, stub, nil, func(o *AnswerOptions) {
+		o.Model = model
+		o.IntentMode = intent.ModeDeepRAG
+		o.Classifier = intent.New("adaptive", "en", intent.CompleteFunc(CompleteWith(model)))
+	})
+	res, err := a.Run(context.Background(), nil, "compare the two architectures", StreamHooks{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := res.Intent; got.Name != "intent" || got.Configured != "deep_rag" || got.Ran != "deep_rag" {
+		t.Errorf("Intent = %+v, want intent/deep_rag/deep_rag", got)
+	}
+	if ret.withHistoryCalls != 1 || ret.quickCalls != 0 {
+		t.Fatalf("deep route calls: history=%d quick=%d, want 1 and 0", ret.withHistoryCalls, ret.quickCalls)
+	}
+	if got := res.Meta; got.Intent != intent.DeepRAG || got.IntentEngine != intent.EngineDeepRAG || got.IntentReason != "pinned" {
+		t.Errorf("Meta = %+v, want the pinned deep RAG decision", got)
+	}
+}
+
 func TestAskDirectFallsBackWhenClassifierOffline(t *testing.T) {
 	offline := func(ctx context.Context, system, user string) (string, error) {
 		return "", context.DeadlineExceeded

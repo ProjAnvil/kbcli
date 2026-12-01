@@ -40,6 +40,19 @@ func strictSearchError(runs []retrieval.Run, modelNil bool) *Error {
 	return nil
 }
 
+// strictIntentError returns the error of an intent stage that routed by rule
+// although a model was configured to decide, or nil. Off and deep_rag are
+// configured values, not fallbacks: both run as they were asked to.
+func strictIntentError(run retrieval.Run, modelNil bool) *Error {
+	if StageName(run.Name) != StageIntent || run.Ran != "rule" {
+		return nil
+	}
+	if run.Configured != "binary" && run.Configured != "adaptive" {
+		return nil
+	}
+	return strictStageError(StageIntent, run.Err, modelNil)
+}
+
 // strictStageError is the error of a stage that fell back. Under strict a
 // missing Model is the reason, and otherwise the stage's own failure is.
 func strictStageError(stage StageName, cause error, modelNil bool) *Error {

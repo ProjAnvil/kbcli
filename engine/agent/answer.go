@@ -60,6 +60,11 @@ type AnswerOptions struct {
 	// intent classifier's model does the routing (ruling P83); nil means the
 	// Model. The classifier itself is the host's to build.
 	IntentModel language.ChatModel
+	// IntentMode is the configured intent mode: off, binary, adaptive or
+	// deep_rag. It is what the intent stage report says it was configured
+	// with, and deep_rag pins the answer to the full retrieval pipeline
+	// without asking the classifier, even when one is supplied.
+	IntentMode string
 	// Retriever finds the evidence, for the answer and for its kb_search tool.
 	Retriever retrieval.TracedRetriever
 	// Classifier routes the question; nil keeps every question on the full
@@ -116,8 +121,8 @@ type AnswerResult struct {
 	// ActiveLang is the language the answer used; carry it into the next
 	// call's AnswerOptions.ActiveLang.
 	ActiveLang string
-	// Intent is the intent stage's report. Nothing fills it in this release:
-	// the report arrives with task 2.2.
+	// Intent is the intent stage's report: what the mode was configured as,
+	// and whether the classifier, the rule router or the pinned mode decided.
 	Intent retrieval.Run
 }
 
@@ -492,12 +497,26 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 	qLang := answerLanguage(question, lang, a.activeLanguage())
 	directive := answerDirective(qLang)
 	meta := AnswerMeta{}
-	decision := intent.Decision{Intent: intent.RAG, Engine: intent.EngineOff, Reason: "disabled"}
-	if a.opts.Classifier != nil {
+	mode := a.opts.IntentMode
+	if mode == "" {
+		mode = intent.ModeAdaptive
+	}
+	intentRun := retrieval.Run{Name: "intent", Configured: mode, Ran: "off"}
+	var decision intent.Decision
+	switch {
+	case mode == intent.ModeDeepRAG:
+		// The pinned mode needs no classifier and asks no model to route.
+		// The answer still takes the full, history-aware retrieval path.
+		decision = intent.Decision{Intent: intent.DeepRAG, Engine: intent.EngineDeepRAG, Reason: "pinned"}
+		intentRun.Ran = "deep_rag"
+	case a.opts.Classifier != nil:
 		decision = a.opts.Classifier.Classify(ctx, question)
+		intentRun.Ran = decision.Engine
+	default:
+		decision = intent.Decision{Intent: intent.RAG, Engine: intent.EngineOff, Reason: "disabled"}
 	}
 	if err := ctx.Err(); err != nil {
-		return AnswerResult{ActiveLang: string(qLang)}, err
+		return AnswerResult{ActiveLang: string(qLang), Intent: intentRun}, err
 	}
 	meta.Intent = decision.Intent
 	meta.IntentReason = decision.Reason
@@ -516,9 +535,9 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		a.publish(hits)
 		answer := a.answerDirect(ctx, question, qLang)
 		if err := ctx.Err(); err != nil {
-			return AnswerResult{Hits: hits, Meta: meta, ActiveLang: string(qLang)}, err
+			return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, err
 		}
-		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, ActiveLang: string(qLang)}, nil
+		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
 	}
 
 	var raw []index.Hit
@@ -559,7 +578,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 	if err != nil {
 		answer := fallbackAnswer(hits, fmt.Errorf("agent: retrieve evidence: %w", err), qLang)
 		meta.Degraded, meta.Reason = true, "retrieval_failed"
-		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, ActiveLang: string(qLang)}, nil
+		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
 	}
 	// Production RAG refuses when retrieval found nothing. Sending an empty
 	// evidence block to an LLM invites hallucination and wastes a call; the
@@ -571,7 +590,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		}
 		answer := qLang.T(key)
 		meta.Degraded, meta.Reason = true, "no_evidence"
-		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, ActiveLang: string(qLang)}, nil
+		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
 	}
 	// Assemble the grounded prompt under the character budget. The host's
 	// conversation memory is injected every round, exactly like Porto's
@@ -607,7 +626,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 
 	answer, invokeErr := answerFn(ctx, msgs)
 	if err := ctx.Err(); err != nil {
-		return AnswerResult{Hits: hits, Meta: meta, ActiveLang: string(qLang)}, err
+		return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, err
 	}
 	if answer == "" {
 		if invokeErr == nil {
@@ -618,7 +637,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		answer = fallbackAnswer(hits, invokeErr, lang)
 		meta.Degraded, meta.Reason = true, "llm_failed"
 	}
-	return AnswerResult{Answer: answer, Hits: hits, Meta: meta, ActiveLang: string(qLang)}, nil
+	return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
 }
 
 // activeLanguage is the language carried in from the answer before, or none

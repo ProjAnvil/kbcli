@@ -23,18 +23,20 @@ const (
 
 // Engine values identify which path produced a decision.
 const (
-	EngineOff  = "off"
-	EngineLLM  = "llm"
-	EngineRule = "rule"
+	EngineOff     = "off"
+	EngineLLM     = "llm"
+	EngineRule    = "rule"
+	EngineDeepRAG = "deep_rag"
 )
 
 // Mode values are the configured intent modes. Off disables routing, binary
-// chooses between direct and RAG, and adaptive also splits RAG into quick and
-// deep.
+// chooses between direct and RAG, adaptive also splits RAG into quick and
+// deep, and deep_rag pins every message to the full retrieval pipeline.
 const (
 	ModeOff      = "off"
 	ModeBinary   = "binary"
 	ModeAdaptive = "adaptive"
+	ModeDeepRAG  = "deep_rag"
 )
 
 // Decision is the routing result for one message.
@@ -62,6 +64,11 @@ func New(mode, lang string, complete CompleteFunc) *Classifier {
 	if mode == "" || mode == ModeOff {
 		return &Classifier{mode: ModeOff, lang: i18n.LangEn}
 	}
+	if mode == ModeDeepRAG {
+		// A pinned classifier holds no completion function at all: nothing
+		// can ask a model to route a message away from the full pipeline.
+		return &Classifier{mode: ModeDeepRAG, lang: i18n.Parse(lang)}
+	}
 	return &Classifier{
 		mode:     mode,
 		lang:     i18n.Parse(lang),
@@ -72,6 +79,9 @@ func New(mode, lang string, complete CompleteFunc) *Classifier {
 // Classify returns a routing decision for message. It never returns an error:
 // an unusable LLM response falls back to the deterministic rule router.
 func (c *Classifier) Classify(ctx context.Context, message string) Decision {
+	if c != nil && c.mode == ModeDeepRAG {
+		return Decision{Intent: DeepRAG, Engine: EngineDeepRAG, Reason: "pinned"}
+	}
 	if c == nil || c.mode == ModeOff {
 		return Decision{Intent: RAG, Engine: EngineOff, Reason: "disabled"}
 	}

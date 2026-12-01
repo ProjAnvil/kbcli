@@ -887,27 +887,6 @@ func TestAskRefusesWhatItCannotTake(t *testing.T) {
 	}
 }
 
-func TestStrictAskIsRejectedUntilPhase2(t *testing.T) {
-	// Ruling P80. Remove in phase 2: task 2.1 opens the strict policy for a
-	// search, and task 2.3 is the one that brings strict asking.
-	stubLoader(t, nil)
-	e := mustOpen(t, Options{})
-	kb := askDocs(t, e)
-	model := &askModel{rounds: []askRound{say("ok")}}
-
-	req := askRequest(kb, model)
-	req.Policy = PolicyStrict
-	out, err := e.Ask(context.Background(), req, Hooks{})
-	assertNoOutcome(t, out, err)
-	got := assertError(t, err, CodeInvalidArgument, "")
-	if got.Cause == nil || !strings.Contains(got.Cause.Error(), "strict") {
-		t.Errorf("the cause is %v, want one that says the strict policy is not served yet", got.Cause)
-	}
-	if model.callCount() != 0 {
-		t.Errorf("the model was called %d times under strict, want 0", model.callCount())
-	}
-}
-
 func TestAskPassesTheOptionsToTheRetrieval(t *testing.T) {
 	// The knowledge base keeps one retriever, built with no settings of its
 	// own; an Ask's options must reach it all the same, in the answer's own
@@ -982,11 +961,12 @@ func TestAskReportsStages(t *testing.T) {
 	e := mustOpen(t, Options{})
 	kb := askDocs(t, e)
 
-	// An Ask reports the index and every retrieval stage of its own
-	// retrieval, as a Search does. Intent arrives with task 2.2 and the
-	// generation stage with task 2.3; there is no memory stage (ruling 9).
+	// An Ask reports the index, the intent stage and every retrieval stage
+	// of its own retrieval. The generation stage arrives with task 2.3;
+	// there is no memory stage (ruling 9).
 	want := []StageReport{
 		{Name: StageIndex, Configured: "host-managed", Ran: "ready"},
+		{Name: StageIntent, Configured: "off", Ran: "off"},
 		{Name: StageCondense, Configured: "on", Ran: "not_needed"},
 		{Name: StageTranslation, Configured: "auto", Ran: "same_language"},
 		{Name: StageTransform, Configured: "none", Ran: "none"},
@@ -1002,7 +982,11 @@ func TestAskReportsStages(t *testing.T) {
 	mustAsk(t, e, askRequest(kb, &askModel{rounds: []askRound{say("ok")}}), Hooks{
 		OnStage: func(st StageReport) { reported = append(reported, st) },
 	})
-	assertStages(t, reported, want)
+	// OnStage reports the index and the retrieval stages; the intent stage
+	// is a report on the outcome, decided by the answer object after Run.
+	reportedWant := append([]StageReport{}, want[0])
+	reportedWant = append(reportedWant, want[2:]...)
+	assertStages(t, reported, reportedWant)
 }
 
 func TestAskIsReadOnly(t *testing.T) {
