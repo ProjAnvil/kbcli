@@ -817,6 +817,15 @@ a suite a host runs in its own repository against its own wiring. The public
 Sentia's first batch needs phases 1–5. Phase 6 is not in this batch.
 Tagging and pushing `v0.5.0` is the owner's action.
 
+Implementation note (2026-12-01, after ruling 16): the paths named in this
+spec and in the phase plans are pre-split. The engine support packages now
+live under the engine module as `engine/index`, `engine/retrieval`,
+`engine/embed`, `engine/ingest`, `engine/i18n`, `engine/agent` and, from phase
+3, `engine/sparse`. The root's `internal/*` packages of those names are thin
+compatibility aliases. `internal/rerankmodel` and `internal/app` remain in
+the root product. Only `engine` and `engine/enginetest` are supported host
+imports.
+
 ### Several knowledge bases in one search, and how others do it
 
 One `.kbvec` per folder is kbcli's shape, and it stays. What changes is that

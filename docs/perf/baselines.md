@@ -72,6 +72,15 @@ against the 1.37 ms recorded right after the `pro` runs.
 | `pro` `local_maxsim` rerank, 50 candidates | 2 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
 | Model load | 2 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 2.115 ns per load, median over five runs (2.069 to 2.218), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent. | `go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
 
+| `lite` retrieval, no model calls | 3 | 2026-12-01 | apple-m5-pro | 1.40 ms per hybrid search: median 1,402,679 ns/op over five runs (1,373,321 to 1,520,054). 608,525 B/op, 226 allocs/op; 8% above phase 2 and within the 20% gate. The sparse index now belongs to the published revision rather than being rebuilt on a retriever. | `go test ./engine/retrieval/ -run '^$' -bench BenchmarkLiteHybrid -benchmem -count 5` |
+| `pro` embedding, full build | 3 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/embed/ -run '^$' -bench BenchmarkProIndexBuild -benchtime 1x -count 3` |
+| `Update` of a small change | 3 | 2026-12-01 | apple-m5-pro | local index of 2,124 chunks is 5,759,101 bytes: 2,711 bytes per chunk, unchanged from phase 0. `Update` now embeds and writes only changed sources. | `go test ./engine/index/ -run TestIndexBytesPerChunk -v` |
+| `Search` over several knowledge bases | 3 | 2026-12-01 | apple-m5-pro | not measured: capability arrives in phase 4 | none until phase 4 |
+| `Status` check, nothing changed | 3 | 2026-12-01 | apple-m5-pro | one `stat` per supported file, no file opened; pinned by `TestStatusNothingChangedOpensNoSourceFile` and `TestCheckNothingChangedReadsNoFile`. No wall-clock number recorded yet. | `go test ./engine/ -run '^TestStatusNothingChangedOpensNoSourceFile$' -v` |
+| Search latency during a full `pro` rebuild | 3 | 2026-12-01 | apple-m5-pro | not measured: model absent. The rebuild-now-beside-search path is paced by `TestAcceptanceSearchesDuringIndexAndUpdate` (32 searches, each within 2 s). | `go test -race ./engine/ -run '^TestAcceptanceSearchesDuringIndexAndUpdate$'` |
+| `pro` `local_maxsim` rerank, 50 candidates | 3 | 2026-12-01 | apple-m5-pro | not measured: model absent. The gate ran with `KBCLI_BENCH_MODEL_ROOT` unset by rule. | `go test ./engine/retrieval/ -run '^$' -bench 'BenchmarkPro' -benchmem -count 5` |
+| Model load | 3 | 2026-12-01 | apple-m5-pro | `BenchmarkLiteModelLoad`, hash embedder: 1.895 ns per load, median over five runs (1.883 to 1.904), 0 B/op. `BenchmarkProModelLoad`: not measured: model absent. The engine now shares one embedder per model across knowledge bases. | `go test ./engine/embed/ -run '^$' -bench 'ModelLoad' -benchmem -count 5` |
+
 ## Cross-compile record
 
 The five targets `.github/workflows/release.yml` builds, with `CGO_ENABLED=0`.
@@ -95,6 +104,7 @@ EOF
 | 0 | 2026-11-29 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 1 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 | 2 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
+| 3 | 2026-12-01 | apple-m5-pro | ok | ok | ok | ok | ok |
 
 ## Phase gate record
 
@@ -128,3 +138,19 @@ table above; each entry records the commit the gate ran on.
   green.
 - §13 checked off in the plan README: strict matrix, one golden `Outcome`
   per `Status`, and pinned intent.
+
+### Phase 3, 2026-12-01, commit `6eab8d1`
+
+- The rows dated 2026-12-01 in phase 3's section above are this gate's
+  numbers; no §12 number regressed against phase 0 by more than 20 percent.
+  The `pro` rows and "Search latency during a full `pro` rebuild" are
+  `not measured: model absent` because the gate ran with
+  `KBCLI_BENCH_MODEL_ROOT` unset.
+- `make fmt vet race test` green with `KBCLI_BENCH_MODEL_ROOT` unset;
+  `cd engine && GOWORK=off go test ./...` green; API golden green; the race
+  subset `-run 'Concurrent|Race|During|Swap|CatchUp'` green; the protected CLI
+  and TUI diff against `v0.4.1` has six added files and no modification or
+  deletion; all five `CGO_ENABLED=0` cross-compile targets green.
+- §13 checked off in the plan README: swap, concurrency, hygiene, no partial
+  state, no change/no write, cheap check, catch-up, disk before memory and
+  `StatusRequest.Deep`.

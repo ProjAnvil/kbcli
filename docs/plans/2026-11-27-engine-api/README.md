@@ -129,8 +129,9 @@ internal/apigolden/             the golden dumper
 internal/testcorpus/            the deterministic benchmark corpus shared by every phase's benchmarks
 internal/modelstore/            model downloader, progress state file
 internal/index/signature.go     build signature and drift
-internal/index/revision.go      published revision (phase 3)
-internal/sparse/                BM25 postings (phase 3)
+engine/index/revision.go        published revision (phase 3)
+engine/sparse/                  BM25 postings (phase 3)
+engine/ingest/check.go          cheap change check (phase 3)
 internal/retrieval/settings.go  Settings, DefaultSettings
 internal/agent/answer.go        the per-answer object
 internal/app/host.go            config -> engine options, config -> index options, model directories
@@ -149,20 +150,20 @@ docs/perf/baselines.md          §12 baselines
 | Unit tests of every `engine` operation against fake models and fake stores | 1.6, 1.7, 1.8, 1.9 |
 | Strict matrix: each stage and failure injection fails with that stage named and no `Outcome` | 2.5 (`enginetest.RunStrictMatrix`), 2.1 to 2.3. **Done in phase 2:** `TestRunStrictMatrixPassesAgainstKbcli` runs all ten cases against kbcli; `TestRunStrictMatrixDetectsAMissingFault` pins that a disabled stage fails rather than skips; `TestFailingMatchesItsOwnStageOnly` pins the injector |
 | Status contract: one golden `Outcome` per `Status` | 2.4. **Done in phase 2:** `TestOutcomeGolden` pins one golden per status |
-| Swap: concurrent asks during `Index` complete without waiting; killed before the rename keeps the old index live; killed between rename and swap restarts on the new file | 3.5 |
+| Swap: concurrent asks during `Index` complete without waiting; killed before the rename keeps the old index live; killed between rename and swap restarts on the new file | 3.5. **Done in phase 3:** `TestIndexSwapConcurrentAsksNeverWait`, `TestIndexKilledBeforeTheRenameKeepsTheOldIndexLive`, `TestIndexKilledBetweenRenameAndSwapRestartsOnTheNewFile` |
 | Pinned intent: `IntentModeDeepRAG` never constructs a classifier; stage reports `deep_rag` / `deep_rag` | 2.2. **Done in phase 2:** `TestDeepRAGNeverConstructsClassifier`, `TestDeepRAGStageReportsDeepRAG` |
-| Concurrency: `-race`, asks during `Index` and `Update` | 3.7 |
-| Hygiene: `HOME` in a temp dir untouched; environment snapshot equal; `AllowDownload=false` with an absent model yields `PROFILE_UNSUPPORTED` with no socket | 1.3, 3.7 |
+| Concurrency: `-race`, asks during `Index` and `Update` | 3.7. **Done in phase 3:** `TestAcceptanceSearchesDuringIndexAndUpdate`, `TestIndexSwapConcurrentAsksNeverWait`, `TestUpdateDoesNotHoldTheEmbedderExclusively`; `-race` green in both modules |
+| Hygiene: `HOME` in a temp dir untouched; environment snapshot equal; `AllowDownload=false` with an absent model yields `PROFILE_UNSUPPORTED` with no socket | 1.3, 3.7. **Done in phase 3:** `TestHomeIsUntouched`, `TestEnvironmentIsUnchanged`, `TestAbsentModelWithoutDownloadIsProfileUnsupported`, `TestEngineImportClosure`, `TestClosureHasNoForbiddenCall` |
 | Symlinked root indexes the same chunk count as the real path | 0.3. **Done in phase 0:** `TestWalkFollowsSymlinkedRoot`, `TestBuildSymlinkedRootIndexesSameChunkCount`, `TestScanFollowsSymlinkedRoot`, `TestScanRecognisesProtectedDirectoryThroughSymlink` |
 | `ExcludeHidden`: `.DS_Store` and `.git` present indexes and hashes the same as without | 1.7 |
 | `SourceTag` round trip through `Index`, `Update` and `Status` | 1.7 |
 | Several knowledge bases: same relative path stays two hits; overlap and repeated ID are rejected; a missing `.kbvec` is named; knowledge bases with different embedders are searched together; an unsearchable file is `INDEX_INCOMPATIBLE`; the reranker is invoked once | 4.3 |
-| No partial state: 32 concurrent searches during an `Update` that changes 50 sources | 3.7 |
-| No change, no write: an `Update` with nothing to apply leaves the index file's modification time unchanged | 3.3 |
-| Cheap check: a `Status` with nothing changed opens no file for reading | 3.4 |
-| Catch-up: an `Update` during an `Index` lands in the published revision | 3.5 |
-| Disk before memory: a failed write leaves the published revision and the file equal | 3.5 |
-| `StatusRequest.Deep` finds a change that kept its size and modification time | 3.4 |
+| No partial state: 32 concurrent searches during an `Update` that changes 50 sources | 3.7. **Done in phase 3:** `TestUpdateIsAtomicAcrossSources`, `TestAcceptanceSearchesDuringIndexAndUpdate` |
+| No change, no write: an `Update` with nothing to apply leaves the index file's modification time unchanged | 3.3. **Done in phase 3:** `TestUpdateNothingToApplyWritesNothing` |
+| Cheap check: a `Status` with nothing changed opens no file for reading | 3.4. **Done in phase 3:** `TestStatusNothingChangedOpensNoSourceFile`, `TestCheckNothingChangedReadsNoFile` |
+| Catch-up: an `Update` during an `Index` lands in the published revision | 3.5. **Done in phase 3:** `TestIndexCatchUpReplaysAnUpdate`, `TestIndexCatchUpFindsAChangeMadeDuringTheBuild`, `TestIndexCatchUpSeesAnUpdateThatLandsAfterCatchUp` |
+| Disk before memory: a failed write leaves the published revision and the file equal | 3.5. **Done in phase 3:** `TestFailedWriteLeavesPublishedAndFileEqual`, `TestCommitWritesThenSwaps` |
+| `StatusRequest.Deep` finds a change that kept its size and modification time | 3.4. **Done in phase 3:** `TestStatusDeepFindsSameSizeSameMtimeChange`, `TestCheckDeepHashesEverything` |
 | Hits report line ranges and PDF pages | 5.1, 5.2 |
 | Index format: v3 round trip; v1 and v2 files load | 1.4 (v3 write and read), 5.3 |
 | CLI and TUI suites pass unchanged | every task; phase gate. Phase 0: green, see the gate log |
@@ -170,6 +171,7 @@ docs/perf/baselines.md          §12 baselines
 
 ## Gate log
 
+- **Phase 3, 2026-12-01, `6eab8d1`.** Tasks 3.1 to 3.7 done (commits `88c6c0e`, `2ea1113`, `1815da3`, `a6bd642`, `019b8ec`, `0001c7a`, `6eab8d1`). Every loaded knowledge base now has an immutable published revision with append-only BM25 postings patched for a delta; the retriever takes one revision per `Run` and copies no chunks. `Update` and `Index` build off to the side, write a hidden temp file, then swap; `Index` journals updates and checks sources again before it publishes. `Options.MaxOpenKBs` bounds resident knowledge bases with LRU eviction and job pinning; one embedder is shared per model and closed with the engine. Executable and bundled-cache lookups moved to `internal/app`; the engine import closure has no forbidden call. Ruling P91 resolves a tag-only `Update` as "nothing to apply", so it writes nothing and the file keeps its old tag. `make fmt vet race test` with `KBCLI_BENCH_MODEL_ROOT` unset: green. `cd engine && GOWORK=off go test ./...`: green. API golden green (no declarations changed); race subset green. Protected CLI/TUI test diff against `v0.4.1`: six added files, no modification or deletion. Cross-compile `CGO_ENABLED=0` for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64 and windows/amd64: all green. §13: swap, concurrency, hygiene, no partial state, no change/no write, cheap check, catch-up, disk before memory and `StatusRequest.Deep` are ticked. §12: `lite` retrieval median 1.40 ms, `lite` model load median 1.895 ns, local index 2,711 bytes per chunk; every `pro` row and the full-rebuild search-latency row carry `not measured: model absent`.
 Each entry is written once, at the end of the phase, and names the commit the gate ran on.
 
 - **Phase 2, 2026-12-01, `b588167`.** Tasks 2.5 and 2.6 done (commits `55b53d9` and `b588167`); the phase 2 exit criterion, the strict matrix green inside kbcli, is met. `enginetest` ships `Failing`, `Fixture`, `History`, `Wiring` and `RunStrictMatrix`, with a fault injector whose matchers name their prompt sources and a ten-case matrix that fails when a fault does not trigger. The TUI status lines now read `StatusView` from the engine's stage reports, with the text details carried in `Outcome.Meta`; `agent.MetaAnswerer` stays for `kbcli ask --json`. `make fmt vet race test` with `KBCLI_BENCH_MODEL_ROOT` unset: green. `cd engine && GOWORK=off go test ./...`: green. API golden green; it gains only the `enginetest` declarations. Protected CLI/TUI test diff against `v0.4.1`: six added files, no modification or deletion. Cross-compile `CGO_ENABLED=0` for darwin/amd64, darwin/arm64, linux/amd64, linux/arm64 and windows/amd64: all green. §13: strict matrix, one golden `Outcome` per `Status` and pinned intent are ticked. §12: `lite` retrieval median 1.30 ms, `lite` model load median 2.115 ns, local index 2,711 bytes per chunk; `pro` rows carry `not measured: model absent` because the gate ran with `KBCLI_BENCH_MODEL_ROOT` unset. The scripted model used by the engine's own tests moved to `engine/internal/testmodel` to break the import cycle created when `enginetest` began importing `engine`; the public `enginetest.Model` remains a concrete type and the golden kept all of its methods.
