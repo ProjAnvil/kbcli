@@ -2,7 +2,7 @@
 
 This is the reference for names. A task that produces one of these declarations implements it exactly as written here; where a task's own text repeats a signature, this file wins. Values are final. The rulings of 2026-11-28 (spec §19) are applied.
 
-Import paths: `github.com/ProjAnvil/kbcli/engine`, `github.com/ProjAnvil/kbcli/engine/enginetest`, and `github.com/projanvil/langchain-golang/core/language` for `language.ChatModel`.
+Import paths: `github.com/ProjAnvil/kbcli/engine`, `github.com/ProjAnvil/kbcli/engine/enginetest`, and `github.com/projanvil/langchain-golang/core/language` for `language.ChatModel`. The engine is a self-contained nested module in the kbcli checkout. The root product module remains `github.com/ProjAnvil/kbcli`; hosts import only the engine module and do not receive TUI dependencies.
 
 ## Engine, models and knowledge bases
 

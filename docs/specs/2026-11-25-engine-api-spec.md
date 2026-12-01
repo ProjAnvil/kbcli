@@ -1,16 +1,16 @@
 # Engine API: kbcli as a dispatchable knowledge-base engine
 
-- Date: 2026-11-25; revised 2026-11-26 (several knowledge bases in one search: §5, §7, §14; the ordering rule: §14; updates and rebuilds beside the search: §7, §8; source files out of the batch: §18); revised 2026-11-27 (owner's answers: §11, §17)
-- Status: **Draft — awaiting direction approval.** Nothing in this document is implemented.
+- Date: 2026-11-25; revised 2026-11-26 (several knowledge bases in one search: §5, §7, §14; the ordering rule: §14; updates and rebuilds beside the search: §7, §8; source files out of the batch: §18); revised 2026-11-27 (owner's answers: §11, §17); revised 2026-12-01 (owner's nested-module ruling: §5, §9, §11, §20)
+- Status: **Direction approved. Implementation in progress on `feat/engine-api`.**
 - Companion spec (the consumer): Sentia `docs/specs/2026-11-25-kbcli-dispatch-kb-qa-spec.md`
 - Target release: **`v0.5.0`, a minor version** (public `engine` package). The owner ruled on 2026-11-27 that this batch ships as a minor version.
 
 ## 1. Intent
 
-Everything kbcli knows about retrieval and grounded answering lives under
-`internal/`. The only ways to reach it are the TUI and the CLI. Sentia, in the
-same GitHub organization, needs to drive kbcli programmatically: point it at a
-knowledge base, index it, search several knowledge bases at once, ask
+Everything kbcli knows about retrieval and grounded answering lives in the
+`engine` module. The only ways to reach it are the TUI and the CLI. Sentia, in
+the same GitHub organization, needs to drive kbcli programmatically: point it
+at a knowledge base, index it, search several knowledge bases at once, ask
 questions with streaming, supply its own `language.ChatModel`, and get back a
 result it can trust. Today that is impossible without copying code.
 
@@ -204,8 +204,11 @@ names would also collide with `deepagents`' built-ins
 
 ## 5. The contract
 
-Package `github.com/ProjAnvil/kbcli/engine`. Sketch; names are binding in
-intent, not in spelling.
+Module `github.com/ProjAnvil/kbcli/engine`, nested under the product module in
+the same repository. Its public packages are `engine` and `engine/enginetest`.
+The engine module must be self-contained; it must not require the root product
+module. A host imports `github.com/ProjAnvil/kbcli/engine` only. The sketch
+below binds names in intent, not in spelling.
 
 ```go
 type Engine struct{ /* embedder cache, loaded knowledge bases, job coordination */ }
@@ -660,8 +663,12 @@ imports must not:
   `Options.AllowDownload` is true. A missing model is `PROFILE_UNSUPPORTED`.
 
 The CLI and TUI keep their current behaviour by passing these things
-explicitly. The `engine` package must not import `internal/config`,
-`internal/settings`, `internal/i18n`, `gopkg.in/yaml.v3` or any TUI dependency.
+explicitly. The engine module must not import the root product module,
+`internal/config`, `internal/settings`, `internal/rerankmodel`, `internal/tui`,
+`gopkg.in/yaml.v3`, or any TUI dependency. The engine module's support packages
+are public Go packages so that the root product can keep compile-time type
+identity; they are not part of the stable contract. Only `engine` and
+`engine/enginetest` are supported host imports.
 
 ## 10. Host migration
 
@@ -691,9 +698,14 @@ operation the CLI and TUI perform, and the existing suites must pass unchanged.
   breaking change is `v0.6.0`. A CI check diffs the exported API against a
   golden file. The typed vocabularies and the settings catalog are part of
   that snapshot.
-- Everything that is not contract stays under `internal/`.
-- Version order: kbcli tags first, the consumer bumps afterwards. No `replace`
-  directive in any ProjAnvil repository.
+- The root product module keeps the contract to itself under `internal/`. The
+  nested engine module has public support packages only to give the root product
+  compile-time type identity; hosts import only `engine` and `engine/enginetest`.
+- The engine module is tagged `engine/vX.Y.Z`. The root product module keeps its
+  `vX.Y.Z` tag. Both tags are in this repository.
+- Version order: tag `engine/v0.5.0`, then tag the root `v0.5.0`, then the
+  consumer bumps. No `replace` directive in any ProjAnvil repository. Local
+  development uses an untracked `go.work`.
 - A chunker-version bump makes existing indexes *stale*. That is the intended
   signal for a host to rebuild.
 - **Release.** This batch ships as one minor version, `v0.5.0`. The latest tag
@@ -1127,3 +1139,16 @@ implemented. They bind like the twelve above.
     `Engine.Close` returns `*engine.Error{Code: CodeCloseFailed, Cause:
     err}` when a loaded model fails to release, after it has closed the
     rest. `CLOSE_FAILED` is the seventeenth code.
+
+Ruling given by the owner on 2026-12-01 while reviewing the module boundary.
+It binds like the rulings above.
+
+16. **The engine is a self-contained nested module** (§1, §5, §9, §11). The root
+    `github.com/ProjAnvil/kbcli` module remains the complete kbcli product: the
+    CLI import path and the TUI stay unchanged. The engine lives in the same
+    checkout as `github.com/ProjAnvil/kbcli/engine`. A pure back-end host imports
+    that module and gets no TUI dependency. The engine module must not require
+    the root module. Packages the engine needs move into public support packages
+    under the engine module; the root keeps thin compatibility wrappers so the
+    existing CLI and TUI tests do not change. `internal/rerankmodel` stays in the
+    root product: model download and first-run setup are host work.

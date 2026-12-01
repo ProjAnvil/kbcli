@@ -23,14 +23,14 @@
 | `phase-4-multi-kb-search.md` | Spec §14 phase 4 (5 tasks) |
 | `phase-5-locations-format-docs.md` | Spec §14 phase 5 (4 tasks) |
 
-45 tasks. Phase 6 (`local_maxsim` token-vector cache, build-time curve) is not in this plan.
+45 tasks plus the module split from spec §20 ruling 16. Phase 6 (`local_maxsim` token-vector cache, build-time curve) is not in this plan.
 
 ## Global Constraints
 
 Every task's requirements include this section.
 
-- Scope is spec §14 phases 0 to 5 plus model management (spec §19 ruling 12). Phase 6 is not done. No `kbcli serve`, no wire protocol, no MCP surface, no source-file indexing.
-- There is one pipeline. Hosts get no second, thinner path. `internal/app`, `internal/cli` and `internal/tui` call the same `engine` package a host calls.
+- Scope is spec §14 phases 0 to 5 plus model management (spec §19 ruling 12) and the nested module split (spec §20 ruling 16). Phase 6 is not done. No `kbcli serve`, no wire protocol, no MCP surface, no source-file indexing.
+- There is one pipeline. Hosts get no second, thinner path. `internal/app`, `internal/cli` and `internal/tui` call the same `engine` package a host calls. The nested `engine` module is self-contained and never requires the root product module.
 - Under `PolicyStrict` no fallback is reachable. A stage that did not run as configured fails the call.
 - No exported `engine` type carries a `~/.kbcli` path, an environment variable name or a YAML tag.
 - `engine`, `engine/enginetest` and everything in their import closure must not import `internal/config`, `internal/settings`, `internal/rerankmodel`, `internal/tui` or `gopkg.in/yaml.v3`. The `engine` package itself must not import `internal/i18n`.
@@ -48,7 +48,7 @@ Every task's requirements include this section.
 
 ## Phase gate
 
-Run at the end of every phase, in the worktree root. All must pass before the next phase starts.
+Run at the end of every phase, in the checkout root. All must pass before the next phase starts. When the nested engine module exists, run the test and vet commands in both modules; `go.work` makes the root `./...` include the engine module.
 
 ```sh
 make fmt vet race test
@@ -100,6 +100,8 @@ These follow from the spec and from §19. Each is overridable; a change here cha
 **A11. Hygiene is enforced by tests, not review (phase 3).** One test walks `go list -deps` of `engine` and `engine/enginetest`; one walks their ASTs for the forbidden calls.
 
 **A12. kbcli owns model downloads (rulings 5 and 12).** `internal/modelstore` downloads a model's files with progress into a directory the caller names and verifies them against `assets/model.sha256` where a pin exists. `embed.Load` always loads rembed from a local directory, so rembed's own Hub path and its `REMBED_CACHE` download logic are never used. kbcli's hosts pass `~/.kbcli/model/rembed` as `CacheDir`; a question never triggers a download.
+
+**A13. Self-contained nested engine module (owner ruling 16, 2026-12-01).** The root module remains the complete product and keeps the CLI and TUI paths unchanged. The engine becomes `github.com/ProjAnvil/kbcli/engine` in a nested `go.mod`. The engine module must not require the root module. Engine dependency packages move to public support packages under `engine/`; the root keeps thin wrappers with type aliases. Existing tests under `internal/cli` and `internal/tui` stay byte-for-byte unchanged. `internal/rerankmodel` stays in the root product. Local development uses an untracked `go.work`; published modules contain no `replace`.
 
 ## File map
 
