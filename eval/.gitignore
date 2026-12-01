@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+results/*.json
+.deepeval/
+
+# Downloaded corpora are fetched on demand; the smoke fixture stays tracked.
+datasets/miracl*/
+datasets/bank-rag*/
+datasets/rgb*/

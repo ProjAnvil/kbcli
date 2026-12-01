@@ -1,0 +1,13 @@
+{
+  "name": "smoke",
+  "version": "v1",
+  "source": "hand-written kbcli documentation probes",
+  "license": "CC0-1.0",
+  "languages": ["en", "zh", "mixed"],
+  "counts": {
+    "docs": 26,
+    "queries": 30,
+    "qrels": 31
+  },
+  "purpose": "harness connectivity check; not a quality gate"
+}

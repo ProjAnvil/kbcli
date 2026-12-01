@@ -1,0 +1,30 @@
+{"id": "q001", "lang": "en", "type": "fact", "text": "when does incremental update reuse token vectors"}
+{"id": "q002", "lang": "en", "type": "fact", "text": "full rebuild rewrites the index file from scratch"}
+{"id": "q003", "lang": "en", "type": "fact", "text": "what are the lite pro and custom retrieval profiles"}
+{"id": "q004", "lang": "en", "type": "fact", "text": "asymmetric query prefix and passage prefix for e5"}
+{"id": "q005", "lang": "en", "type": "fact", "text": "hybrid search reciprocal rank fusion BM25 sparse"}
+{"id": "q006", "lang": "en", "type": "fact", "text": "local_maxsim reranker in process no model download"}
+{"id": "q007", "lang": "en", "type": "fact", "text": "ctrl+x window prefix shortcuts in the terminal UI"}
+{"id": "q008", "lang": "en", "type": "fact", "text": "each window owns a session key root window N"}
+{"id": "q009", "lang": "en", "type": "fact", "text": "default value of retrieval_method setting"}
+{"id": "q010", "lang": "en", "type": "fact", "text": "eval self retrieval smoke test not a QA benchmark"}
+{"id": "q011", "lang": "en", "type": "fact", "text": "embedder dimension 384 vectors"}
+{"id": "q012", "lang": "en", "type": "fact", "text": "index signature change makes kbvec stale"}
+{"id": "q013", "lang": "en", "type": "fact", "text": "query translation into knowledge base language"}
+{"id": "q014", "lang": "en", "type": "fact", "text": "intent routing intent_engine and intent_reason"}
+{"id": "q015", "lang": "en", "type": "fact", "text": "chunk strategy and section size reindex"}
+{"id": "q016", "lang": "en", "type": "fact", "text": "kbvec binary format header magic version"}
+{"id": "q017", "lang": "en", "type": "fact", "text": "preflight refuses to index a home directory"}
+{"id": "q018", "lang": "en", "type": "fact", "text": "settings catalog groups for ingestion and retrieval"}
+{"id": "q019", "lang": "en", "type": "fact", "text": "rembed model cache beside the executable"}
+{"id": "q020", "lang": "en", "type": "fact", "text": "ask --json stable envelope with answer and hits"}
+{"id": "q021", "lang": "zh", "type": "fact", "text": "增量更新什么时候复用词元向量"}
+{"id": "q022", "lang": "zh", "type": "fact", "text": "全量重建期间索引文件什么时候被重写"}
+{"id": "q023", "lang": "zh", "type": "fact", "text": "lite pro custom 三种检索档位的区别"}
+{"id": "q024", "lang": "zh", "type": "fact", "text": "查询翻译如何把问题映射到知识库语言"}
+{"id": "q025", "lang": "zh", "type": "fact", "text": "意图路由的 intent_engine 和 intent_reason 字段"}
+{"id": "q026", "lang": "zh", "type": "fact", "text": "local_maxsim 本地最大相似度重排器"}
+{"id": "q027", "lang": "mixed", "type": "fact", "text": "incremental update 增量更新 词元向量 复用"}
+{"id": "q028", "lang": "mixed", "type": "fact", "text": "hybrid 混合检索 BM25 reciprocal rank fusion"}
+{"id": "q029", "lang": "mixed", "type": "fact", "text": "ask JSON 信封 answer hits translation_applied"}
+{"id": "q030", "lang": "mixed", "type": "fact", "text": "chunk strategy 分块策略 section size 重新索引"}

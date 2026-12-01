@@ -503,8 +503,12 @@ func ModelDir(name string) string {
 	return filepath.Join(dir, "model", base)
 }
 
-// Path returns the absolute settings file path.
+// Path returns the absolute settings file path. KBCLI_CONFIG_FILE overrides
+// the default location so a headless run can point at an isolated config.
 func Path() (string, error) {
+	if env := strings.TrimSpace(os.Getenv("KBCLI_CONFIG_FILE")); env != "" {
+		return filepath.Abs(env)
+	}
 	dir, err := Dir()
 	if err != nil {
 		return "", err
@@ -540,6 +544,9 @@ func Load() (*Config, error) {
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if err := c.applyEnvOverrides(); err != nil {
+			return nil, err
+		}
 		c.ApplyProfile()
 		return c, nil
 	}
@@ -565,6 +572,9 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config: parse %s: %w", path, err)
 	}
 	c.applyDefaults()
+	if err := c.applyEnvOverrides(); err != nil {
+		return nil, err
+	}
 	c.ApplyProfile()
 	if err := c.Validate(); err != nil {
 		return nil, err

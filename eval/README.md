@@ -1,0 +1,113 @@
+# kbcli eval layer
+
+`uv + Python` 工程。通过 kbcli 无头命令评测 engine，输出分类型分数并按基线门禁。
+
+不增加 kbcli 子命令。入口是 `uv run eval`。
+
+## 快速开始
+
+```bash
+cd eval
+cp .env.template .env
+uv sync --python 3.13
+uv run eval run --dataset datasets/smoke --kbcli /path/to/kbcli --out results/smoke.json
+```
+
+构建 kbcli：
+
+```bash
+cd .. && go build -o /tmp/kbcli-eval-bin ./cmd/kbcli
+```
+
+## 命令
+
+```bash
+uv run eval run --dataset <dir> --kbcli <bin> [--top-k N] [--answers] [--semantic]
+uv run eval baseline --report <report.json> --out <baseline.json>
+uv run eval gate --report <report.json> --baseline <baseline.json> [--tolerance F]
+```
+
+`run` 输出 JSON 报告，含 `all` / `zh` / `en` / `mixed` 分桶。
+
+指标：`recall@k`、`hit_rate`、`mrr`、`ndcg@k`、`latency_p50_ms`、`latency_p95_ms`。
+
+`--semantic` 用 DeepEval 跑自定义指标。不调用 judge。语义类 judge 需要 `.env` 里的 `DEEPEVAL_*`。
+
+## 配置来源
+
+优先级：`env > dataset > default`。
+
+kbcli 子进程收到 `.env.template` / `.env` 里的 `KBCLI_*` 变量。Go 配置层已支持覆盖。
+
+切换 LLM provider 示例：
+
+```
+KBCLI_CHAT_PROVIDER=openai
+KBCLI_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+KBCLI_API_KEY=sk-...
+KBCLI_MODEL=qwen-plus
+```
+
+`KBCLI_CONFIG_FILE` 指向隔离配置，位于临时工作目录。不写用户 `~/.kbcli/config.yaml`。
+
+可用键见 `kbcli config keys`。env 名为 `KBCLI_` + 大写键名。`api_key` → `KBCLI_API_KEY`。
+
+## 数据集格式
+
+```
+datasets/<name>/
+  corpus.jsonl
+  queries.jsonl
+  qrels.tsv
+  manifest.json
+```
+
+`corpus.jsonl`：
+
+```json
+{"id":"d001","title":"Topic","text":"body"}
+```
+
+`queries.jsonl`：
+
+```json
+{"id":"q001","lang":"zh","type":"fact","text":"问题","reference":"参考答案"}
+```
+
+`qrels.tsv` 为 TREC 四列：
+
+```
+q001	0	d001	2
+```
+
+`lang` 可省略，自动识别。`type` 建议值：`fact`、`multi_hop`、`noise`、`reject`、`counterfactual`、`translation`。
+
+内置 `datasets/smoke` 用于链路验证，不作为质量门禁。
+
+## 基线
+
+```bash
+uv run eval baseline --report results/smoke.json --out baselines/smoke.json
+uv run eval gate --report results/new.json --baseline baselines/smoke.json --tolerance 0.02
+```
+
+基线只记录 `recall_at_*`。`gate` 失败返回退出码 1。
+
+## 实现边界
+
+- 检索指标为确定性指标，不依赖 LLM judge。
+- `answer` 字段只在 `--answers` 时填充。回答质量需另行判分。
+- kbcli 无头命令每次启动一个进程。大语料集耗时较高。
+- `search --json` 兼容裸数组和 `{query, result}` 两种形状。
+
+## 结构
+
+```
+src/kbcli_eval/
+  cli.py       命令入口
+  config.py    .env 与子进程环境
+  dataset.py   三件套加载
+  runner.py    kbcli 子进程驱动
+  metrics.py   DeepEval 自定义指标
+  baseline.py  基线与门禁
+```

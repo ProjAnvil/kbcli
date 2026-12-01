@@ -1,0 +1,22 @@
+[project]
+name = "kbcli-eval"
+version = "0.1.0"
+description = "Evaluation layer for the kbcli engine"
+requires-python = ">=3.11"
+dependencies = [
+    "deepeval>=3.7.0",
+    "python-dotenv>=1.0.1",
+]
+
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kbcli_eval"]
+
+[project.scripts]
+eval = "kbcli_eval.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.3.0"]

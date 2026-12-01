@@ -7,3 +7,9 @@ coverage.out
 .workbuddy/
 *.o
 screencheck.o
+
+# eval layer
+eval/.venv/
+eval/.env
+eval/results/*.json
+eval/__pycache__/

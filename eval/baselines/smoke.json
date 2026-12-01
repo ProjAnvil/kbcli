@@ -1,0 +1,8 @@
+{
+  "thresholds": {
+    "all.recall_at_10": 1.0,
+    "zh.recall_at_10": 1.0,
+    "en.recall_at_10": 1.0,
+    "mixed.recall_at_10": 1.0
+  }
+}
