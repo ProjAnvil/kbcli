@@ -11,8 +11,8 @@ Index format v3 was introduced in task 1.4 (decision A5). This phase adds the ch
 Spec §5: "**Hits carry a location.** `Source`, `Heading`, and `LineStart` / `LineEnd` for text formats or `Page` for PDF. `Chunk` today has no line range; ingest records it."
 
 **Files:**
-- Modify: `internal/index/types.go` (`Chunk.LineStart`, `Chunk.LineEnd`), `internal/ingest/types.go` (`passage` gains the fields), every file in `internal/ingest` that builds a passage: `markdown.go`, `text.go`, `split.go`, `strategies.go`, `strategy.go`, `strategy_fixed.go`, `pdf.go`, `docx.go`
-- Test: `internal/ingest/lines_test.go`, `internal/index/lines_test.go`
+- Modify: `engine/index/types.go` (`Chunk.LineStart`, `Chunk.LineEnd`), `engine/ingest/types.go` (`passage` gains the fields), every file in `engine/ingest` that builds a passage: `markdown.go`, `text.go`, `split.go`, `strategies.go`, `strategy.go`, `strategy_fixed.go`, `pdf.go`, `docx.go`
+- Test: `engine/ingest/lines_test.go`, `engine/index/lines_test.go`
 
 **Interfaces:**
 - Produces:
@@ -46,20 +46,20 @@ func TestChunkTextIsUnchanged(t *testing.T)           // the same inputs as befo
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run: `go test ./internal/ingest/ -run 'TestMarkdownChunksCarry|TestTextChunksCover|TestCSVAndHTML|TestPDFChunksReport|TestChunkTextIsUnchanged'`
+Run: `go test ./engine/ingest/ -run 'TestMarkdownChunksCarry|TestTextChunksCover|TestCSVAndHTML|TestPDFChunksReport|TestChunkTextIsUnchanged'`
 Expected: FAIL, `unknown field 'LineStart'`.
 
 - [ ] **Step 3: Implement**
 
 - [ ] **Step 4: Run to verify they pass**
 
-Run: `go test ./internal/ingest/ ./internal/index/`
+Run: `go test ./engine/ingest/ ./engine/index/`
 Expected: PASS, with no existing assertion changed.
 
 - [ ] **Step 5: Commit**
 
 ```sh
-git add internal/index/types.go internal/ingest
+git add engine/index/types.go engine/ingest
 git commit -m "feat: record a line range on every text chunk"
 ```
 
@@ -106,8 +106,8 @@ git commit -m "feat: report line ranges and pages on hits"
 Spec §13: "Index format: v3 round trip; v1 and v2 files load."
 
 **Files:**
-- Create: `internal/index/testdata/v041.kbvec` (an index written by the `v0.4.1` binary: three Markdown files, lite profile)
-- Create: `internal/index/format_v3_test.go`, `engine/format_test.go`
+- Create: `engine/index/testdata/v041.kbvec` (an index written by the `v0.4.1` binary: three Markdown files, lite profile)
+- Create: `engine/index/format_v3_test.go`, `engine/format_test.go`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -129,13 +129,13 @@ Task 1.4's `TestV3RoundTrip`, `TestV1AndV2FilesLoad` and this test are the three
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `go test ./internal/index/ ./engine/`
+Run: `go test ./engine/index/ ./engine/`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```sh
-git add internal/index/testdata/v041.kbvec internal/index/format_v3_test.go engine/format_test.go
+git add engine/index/testdata/v041.kbvec engine/index/format_v3_test.go engine/format_test.go
 git commit -m "test: pin index format v3 and the v0.4.1 file"
 ```
 
