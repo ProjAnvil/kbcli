@@ -16,7 +16,7 @@
 - **TUI 就是整个产品。** 运行 `kbcli` 即可打开两栏聊天（左会话、右排名证据）、包含全部 52 个设置的 `:settings`、`:reindex`、多窗口标签栏，以及首次运行的设置向导。不需要再跑别的东西；无浏览器、无 localhost 端口、无独立前端。
 - **两条命令就能用。** `kbcli index ./docs`，然后 `kbcli`。索引永远是显式命令；启动时不扫描、不向上级目录查找、不在后台偷偷建索引。
 - **每个目录一个 `.kbvec` 文件。** 复制目录，索引跟着一起走。无需开通、迁移、备份或维护数据库。
-- **上手不需要下载任何东西。** kbcli 默认运行在 `lite` 模式：零依赖的进程内哈希 embedder，没有权重文件，也不启用重排。切换到 `pro` 会下载一次多语言嵌入模型（约 450 MB）到本地 rembed 缓存。`full` 完整档则把 `pro` 的权重和旧版 cross-encoder 一起打包，供离线环境使用。
+- **上手不需要下载任何东西。** kbcli 默认运行在 `lite` 模式：零依赖的进程内哈希 embedder，没有权重文件，也不启用重排。切换到 `pro` 需要多语言嵌入模型（约 450 MB）；运行 `kbcli model download` 把它下载到 `~/.kbcli/model/`。`full` 完整档则把 `pro` 的权重和旧版 cross-encoder 一起打包，供离线环境使用。
 - **试用不需要账号。** 首次运行的 API key 向导可以按 `ctrl+s` 跳过。聊天后端不可达时，答案会退化为带 `[n]` 引用的确定性抽取式证据，而不是报错。
 - **不用改 YAML。** 所有设置都在 TUI 的 `:settings` 里，工作区只保存稀疏覆盖。SSH 里、tmux 窗格里、断网的笔记本上都能用。
 
@@ -29,7 +29,7 @@
 | [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | 直接依赖的 Go 模块：`github.com/projanvil/langchain-golang v0.14.3`。`internal/agent` 用它的模型适配层、消息类型和工具接口。`internal/agent` 还用 `deepagents` 与 `langgraph/prebuilt` 运行聊天 agent。`internal/ingest/markdown.go` 用 `core/documents` 和 `textsplitters` 切分 Markdown。 |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto 是 Python 项目，不是 Go 依赖。`kbcli` 把它的 RAG 算法移植成 Go。`internal/retrieval` 包含 BM25、加权 RRF、查询变换、重排与引用。`internal/intent` 实现意图路由。`internal/session` 实现工作区事实与摘要记忆。 |
 
-构建时和运行时，`kbcli` 都不引入其他 ProjAnvil 仓库。外部依赖见 `go.mod`。
+构建时和运行时，`kbcli` 都不引入其他 ProjAnvil 仓库。外部依赖见 `go.mod`。模型下载器遵循 rembed hub 包的文件布局（Apache-2.0）；kbcli 采用 MIT 许可证，移植代码附带相应声明。
 
 聊天视图示意图（这是示意图，不是截图）：
 
@@ -82,7 +82,7 @@ make install    # go install ./cmd/kbcli
 
 | 档位 | 资产名 | 内容 |
 | --- | --- | --- |
-| 普通 | `kbcli-<version>-<os>-<arch>`（Windows 为 `kbcli-<version>-windows-amd64.exe`） | 仅二进制。`lite` 不需要模型；`pro` 首次使用时下载权重；`custom`+`aikit` 首次使用时下载 cross-encoder。 |
+| 普通 | `kbcli-<version>-<os>-<arch>`（Windows 为 `kbcli-<version>-windows-amd64.exe`） | 仅二进制。`lite` 不需要模型；`pro` 与 `custom`+`aikit` 需要用 `kbcli model download` 获取模型。 |
 | 完整 | `kbcli-full-<version>-<os>-<arch>.tar.gz`（Windows 为 `kbcli-full-<version>-windows-amd64.zip`） | 二进制 + 两套离线模型树：`pro` 的多语言嵌入模型，以及旧版 `custom`+`aikit` 的 cross-encoder。所有模式均可完全离线运行。 |
 
 解压后从解压目录运行二进制（请将示例名称换成你的版本与平台）：
@@ -114,8 +114,8 @@ model/
 
 两套模型都会被自动发现，无需配置、无需网络：
 
-- `pro` 的权重放在 `model/rembed/<org>--<name>/`，与 rembed 缓存根目录下的布局完全一致。kbcli 会检测可执行文件旁的这个目录，并把 `REMBED_CACHE` 指向 `model/rembed/`，于是所有权重文件都已就位，`pro` 的建索引与查询都能在气隙环境中运行。显式设置 `REMBED_CACHE` 可覆盖。
-- 启用 `custom`+`aikit` 时，cross-encoder 的五个文件会由启动屏从 `model/ms-marco-MiniLM-L-6-v2/` 复制到 `~/.kbcli/model/`。
+- `pro` 的权重放在 `model/rembed/<org>--<name>/`，与 rembed 缓存根目录下的布局完全一致。kbcli 会检测可执行文件旁的这个目录，并直接把它交给模型加载器，于是所有权重文件都已就位，`pro` 的建索引与查询都能在气隙环境中运行。
+- 启用 `custom`+`aikit` 时，TUI 启动屏会把 cross-encoder 的五个文件从 `model/ms-marco-MiniLM-L-6-v2/` 复制到 `~/.kbcli/model/`；无界面命令改用 `kbcli model download`。
 
 `pro` 权重约 450 MB，因此完整档明显大于普通二进制。两套模型都固定到 Hugging Face 修订版，并在发布构建时用 `assets/model.sha256` 校验。每个 release 还会上传 `checksums.txt`，可用它校验下载：
 
@@ -162,7 +162,7 @@ kbcli config set api_key sk-...
 | 模式 | 你会得到什么 | Embedder | 翻译 | 重排 | 下载 |
 | --- | --- | --- | --- | --- | --- |
 | `lite`（**默认**） | 零配置、离线优先、最快 | 零权重 hash | auto | off | 无 |
-| `pro` | 最佳回答质量、跨语言 | `rembed` / `intfloat/multilingual-e5-small` | auto | `local_maxsim` | 约 450 MB，一次 |
+| `pro` | 最佳回答质量、跨语言 | `rembed` / `intfloat/multilingual-e5-small` | auto | `local_maxsim` | `kbcli model download`（约 450 MB） |
 | `custom` | 完全手动 | 手动 | 手动 | 手动 | 取决于你的配置 |
 
 **为什么这样命名。** `lite` 与 `pro` 描述的是能力档位，而不是实现细节。`pro` 不叫 `full`，因为 `full` 已经是**离线发行档**的名字；而且「full」没有说明到底包含了什么，事实上 `custom` 暴露的可调项比 `pro` 更多。旧名字 `multilingual` 也低估了这个档位：神经嵌入同样能改善同语言的概念召回，它的价值是整体回答质量，跨语言只是其中一个维度。
@@ -185,9 +185,19 @@ kbcli config set api_key sk-...
 
 启动时不建索引。当前目录存在 `.kbvec` 时，聊天立即开始。否则聊天栏会提示输入 `:index <dir>`，或运行 `kbcli index <dir>`。启动时不做任何扫描，也不向上级目录查找。
 
-CLI 子命令：`index`、`reindex`、`update`、`config`、`settings`、`search`、`ask`、`eval`、`version`。TUI 内命令：`:reindex`、`:update`、`:settings`、`:stale`、`:clear`、`:help`、`:index`、`:q`（输入行为空时也可按 `q`）。`q` 和 `ctrl+c` 退出；`esc` 用于取消正在生成的回答，不再退出。
+CLI 子命令：`index`、`reindex`、`update`、`config`、`settings`、`search`、`ask`、`eval`、`status`、`model download`、`version`。TUI 内命令：`:reindex`、`:update`、`:settings`、`:stale`、`:clear`、`:help`、`:index`、`:q`（输入行为空时也可按 `q`）。`q` 和 `ctrl+c` 退出；`esc` 用于取消正在生成的回答，不再退出。
 
 回答以流式方式逐字进入聊天栏。从按下 `enter` 到首个 token 出现之间（含意图路由、检索、重排与生成），思考图标会持续转动。这一过程中的任意时刻按 `esc` 即可取消整个请求；被取消的请求不会把助手回复或降级文案写入会话。工具轮的前导文字会从实时文本中清除，只有最终回答那一轮会进入聊天记录。
+
+## 模型
+
+kbcli 把自己使用的模型文件放在 `~/.kbcli/model/` 下。`pro` 的嵌入模型位于 `~/.kbcli/model/rembed/<org>--<name>/`（rembed hub 目录布局），受管的 cross-encoder 位于 `~/.kbcli/model/<name>/`。[完整离线档](#预编译二进制)会在可执行文件旁附带这两套模型目录，kbcli 直接把它们传给加载器。
+
+运行 `kbcli model download` 会下载当前 profile 需要且尚未安装的全部模型；`--embed-model` 与 `--rerank-model` 可指定单个模型。进度信息按更新逐行写到 stderr，`--json` 把最终模型列表输出为 stdout 上的一个 JSON 对象；重复运行会跳过已完整的模型。下载中断不会留下看似完整的最终文件，下次运行会从中断处继续。
+
+`kbcli status` 显示配置文件路径、当前 profile、聊天接口，以及每个模型的目录与状态。状态有四种：`installed` 表示所有文件齐全，`missing` 表示尚未下载，`downloading` 表示另一个进程正在下载（从 `~/.kbcli/model/download-state.json` 读取百分比、字节数和当前文件），`incomplete` 表示上次下载失败。`kbcli status --json` 输出一个对象，包含 `config`、`profile`、`chat`、`models` 和 `knowledge_base`，供上游工具消费。API key 只显示为 `set` 或 `empty`，绝不会打印明文。
+
+kbcli 不会因为提问而下载模型。`index`、`reindex`、`update`、`search` 和 `ask` 遇到缺失的模型会停止并提示 `run 'kbcli model download'`。TUI 在启动屏中预置缺失的模型，进入聊天前完成；预置始终是明确的步骤，而不是提问的副作用。
 
 ## 配置
 
@@ -209,7 +219,7 @@ kbcli settings set top_k 9     # 一个稀疏的工作区覆盖
 
 当未配置 `api_key` 且向导尚未被跳过时，kbcli 会在进入聊天前打开全屏向导。依次填写 `chat_provider`（左右键切换，`enter` 确认）、遮蔽显示的 `api_key`、`base_url` 与 `model`；`enter` 前进，`esc` 返回，最后一步按 `enter` 保存。kbcli 会校验配置、对 `base_url` 做一次 5 秒 HTTP 探测（任何 HTTP 响应都视为可达），以 `0600` 模式写入 `~/.kbcli/config.yaml`，并重建 agent、retriever 与会话，使新密钥无需重启即可生效。探测失败只会追加一条警告，配置仍会保存。`ctrl+s`（第一步也可按 `s`）跳过向导并记录 `setup_done: true`，保持完全离线。也可以直接用 `kbcli config set api_key sk-...` 让向导不再出现。
 
-重排在 **`lite`（默认）下关闭**（该档位不下载任何模型），在 **`pro` 下开启**，使用 `rerank_type: local_maxsim`，直接复用多语言嵌入模型的 token 向量，不需要第二个模型。`aikit` cross-encoder 仍可在 `custom` 下使用：设置 `rerank_enabled: on`、`rerank_type: aikit`、`rerank_model: ms-marco-MiniLM-L-6-v2`。当 `rerank_model_path` 为空时，模型位于受管目录 `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`。首次启用时，kbcli 会打开带 ASCII 标志和字节级进度条的启动界面，同时下载五个文件（约 92 MB）。下载或复制完成前无法开始聊天。将 `rerank_model_path` 设为已有的本地模型目录即可跳过该界面。详见[本地 cross-encoder 重排](#本地-cross-encoder-重排)，以及外部 HTTP 与 LLM 选项。
+重排在 **`lite`（默认）下关闭**（该档位不下载任何模型），在 **`pro` 下开启**，使用 `rerank_type: local_maxsim`，直接复用多语言嵌入模型的 token 向量，不需要第二个模型。`aikit` cross-encoder 仍可在 `custom` 下使用：设置 `rerank_enabled: on`、`rerank_type: aikit`、`rerank_model: ms-marco-MiniLM-L-6-v2`。当 `rerank_model_path` 为空时，模型位于受管目录 `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`。TUI 启动屏会用带 ASCII 标志和字节级进度条的方式预置五个文件（约 92 MB）；无界面命令改用 `kbcli model download`。启动屏完成前无法开始聊天。将 `rerank_model_path` 设为已有的本地模型目录即可跳过预置。详见[本地 cross-encoder 重排](#本地-cross-encoder-重排)，以及外部 HTTP 与 LLM 选项。
 
 `intent_mode` 选择路由模式：`off`、`binary`（`direct` 或 `rag`）、`adaptive`（`direct`、`quick_rag`、`deep_rag`）。默认值为 `adaptive`。`direct` 跳过检索，只做简短回答。`quick_rag` 用原问题检索，不做事指消解与查询变换。`deep_rag` 走完整管线。
 
@@ -238,7 +248,7 @@ kbcli settings set top_k 9     # 一个稀疏的工作区覆盖
 [`github.com/townsendmerino/aikit`](https://github.com/townsendmerino/aikit)
 v1.78.0 在进程内运行 cross-encoder。它不需要 HTTP 服务、Python、ONNX Runtime 或 cgo；该 API 属于 Experimental，因此 kbcli 固定依赖版本。
 
-**受管模型（仅 aikit）。** 当 `rerank_model_path` 为空时，kbcli 使用 `~/.kbcli/model/<rerank_model>`，默认为 `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`。首次启用 `aikit` 时，kbcli 会检查该目录下的五个文件；若缺少任意一个，就会打开带 ASCII 标志和字节级进度条的启动界面，同时下载（约 92 MB，Hugging Face 修订版 `233902d25c440f23af6f7d6e94d2946bac0bee0a`）。下载或复制完成前无法开始聊天。[完整离线发行档](#预编译二进制)附带同样的五个文件，因此其首次运行只需复制到受管目录——无需网络。同一完整档还在 `model/rembed/` 下附带 `pro` 的多语言权重，kbcli 会直接读取，不需要复制步骤。
+**受管模型（仅 aikit）。** 当 `rerank_model_path` 为空时，kbcli 使用 `~/.kbcli/model/<rerank_model>`，默认为 `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`。TUI 启动屏会检查该目录下的五个文件；若缺少任意一个，就会用带 ASCII 标志和字节级进度条的方式预置（约 92 MB，Hugging Face 修订版 `233902d25c440f23af6f7d6e94d2946bac0bee0a`），完成前无法开始聊天。无界面命令遇到缺失模型会停止并提示 `kbcli model download`，而不是自行下载。[完整离线发行档](#预编译二进制)附带同样的五个文件，会复制到受管目录——无需网络。同一完整档还在 `model/rembed/` 下附带 `pro` 的多语言权重，kbcli 会直接读取，不需要复制步骤。
 
 **外部本地模型。** 将 `rerank_model_path` 设为包含 `config.json`、`model.safetensors` 和 tokenizer 文件的目录；kbcli 会将其视为外部管理并跳过下载：
 
@@ -291,7 +301,7 @@ huggingface-cli download cross-encoder/ms-marco-MiniLM-L-6-v2 \
 
 ### 嵌入模型与重建索引
 
-`lite` 档位使用纯 Go 哈希 embedder：不下载任何内容，完全离线可用。`pro` 档位使用 `rembed` 加载 `intfloat/multilingual-e5-small`（384 维、mean pooling、e5 的 `query: ` / `passage: ` 前缀、权重量化 int8）。权重首次使用时下载一次到 `$REMBED_CACHE`（默认 `<user cache dir>/rembed`），之后复用；[完整离线档](#预编译二进制)在 `model/rembed/` 下附带同样的权重，会被自动识别。访问受限或限流的 Hub 可通过 `HF_TOKEN` 提供令牌。`rembed.Load` 不提供字节级进度，因此 kbcli 只显示阶段级 spinner（`加载模型` → `扫描` → `建索引` → `保存`），而不是百分比进度条。重建索引或加载模型期间，全屏模态会阻止聊天输入；当前重建完成前无法启动第二次重建。
+`lite` 档位使用纯 Go 哈希 embedder：不下载任何内容，完全离线可用。`pro` 档位使用 `rembed` 加载 `intfloat/multilingual-e5-small`（384 维、mean pooling、e5 的 `query: ` / `passage: ` 前缀、权重量化 int8）。运行 `kbcli model download` 会把权重下载到 `~/.kbcli/model/rembed/`，之后复用；[完整离线档](#预编译二进制)在 `model/rembed/` 下附带同样的权重，会被自动识别。访问受限或限流的 Hub 可通过 `HF_TOKEN` 提供令牌。模型加载本身不提供字节级进度，因此建索引期间 kbcli 只显示阶段级 spinner（`加载模型` → `扫描` → `建索引` → `保存`），而不是百分比进度条。重建索引或加载模型期间，全屏模态会阻止聊天输入；当前重建完成前无法启动第二次重建。
 
 ## 工作原理
 

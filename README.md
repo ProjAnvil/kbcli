@@ -16,7 +16,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 - **The TUI is the whole product.** `kbcli` opens a two-pane chat with ranked evidence, `:settings` for all 52 settings, `:reindex`, multi-window tabs and a first-run setup wizard. Nothing else needs to be running. No browser, no localhost port, no separate front end.
 - **Two commands to a working answer.** `kbcli index ./docs` then `kbcli`. Indexing is always explicit; startup never scans, never walks parent directories and never builds anything behind your back.
 - **One `.kbvec` file per directory.** Copy the folder and the index travels with it. No database to provision, migrate, back up or keep alive.
-- **No downloads to get started.** kbcli starts in `lite` mode: a zero-dependency in-process hashing embedder with no weights and no reranker. Switching to `pro` downloads the multilingual embedding model once (~450 MB) into the local rembed cache. The `full` offline archive bundles both the `pro` weights and the legacy cross-encoder for air-gapped machines.
+- **No downloads to get started.** kbcli starts in `lite` mode: a zero-dependency in-process hashing embedder with no weights and no reranker. Switching to `pro` needs the multilingual embedding model (~450 MB); run `kbcli model download` to fetch it into `~/.kbcli/model/`. The `full` offline archive bundles both the `pro` weights and the legacy cross-encoder for air-gapped machines.
 - **No account required to try it.** The first-run API key wizard is skippable with `ctrl+s`. If the chat backend is unreachable, answers degrade to deterministic extractive evidence with `[n]` citations instead of failing.
 - **No YAML editing.** Every setting lives in the in-TUI `:settings` screen, with sparse per-workspace overrides. Works over SSH, in a tmux pane, and on an offline laptop.
 
@@ -29,7 +29,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 | [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.14.3`. `internal/agent` uses its model adapters, message types, tools, `deepagents`, and `langgraph/prebuilt` to build and run the chat agent. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto is a Python project, not a Go dependency. `kbcli` ports its RAG algorithms into Go. `internal/retrieval` covers BM25, weighted RRF, query transforms, reranking and citations. `internal/intent` holds the intent router. `internal/session` holds per-workspace facts and summary memory. |
 
-No other ProjAnvil repository is imported at build time or at run time. See `go.mod` for external dependencies.
+No other ProjAnvil repository is imported at build time or at run time. See `go.mod` for external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.
 
 Schematic of the chat view (not a screenshot):
 
@@ -82,7 +82,7 @@ Each GitHub release publishes two distribution tiers per platform. Asset names c
 
 | Tier | Asset name | Contents |
 | --- | --- | --- |
-| Normal | `kbcli-<version>-<os>-<arch>` (`kbcli-<version>-windows-amd64.exe`) | Binary only. `lite` needs no model; `pro` downloads its weights on first use; `custom`+`aikit` downloads the cross-encoder on first use. |
+| Normal | `kbcli-<version>-<os>-<arch>` (`kbcli-<version>-windows-amd64.exe`) | Binary only. `lite` needs no model; `pro` and `custom`+`aikit` need a model fetched with `kbcli model download`. |
 | Full | `kbcli-full-<version>-<os>-<arch>.tar.gz` (`kbcli-full-<version>-windows-amd64.zip`) | Binary plus both offline model trees: the `pro` multilingual embedder and the legacy `custom`+`aikit` cross-encoder. Fully offline for every tier. |
 
 Extract an archive and run the binary from the extracted directory (replace the example name with your version and platform):
@@ -114,8 +114,8 @@ model/
 
 The two trees are found automatically, with no configuration and no network:
 
-- The `pro` weights sit at `model/rembed/<org>--<name>/`, the exact layout rembed uses below its cache root. kbcli detects that directory next to the executable and points `REMBED_CACHE` at `model/rembed/`, so every weight file is already present and `pro` indexing and querying work air-gapped. Set `REMBED_CACHE` explicitly to override.
-- The cross-encoder files are copied from `model/ms-marco-MiniLM-L-6-v2/` into `~/.kbcli/model/` by the normal boot screen when `custom`+`aikit` is enabled.
+- The `pro` weights sit at `model/rembed/<org>--<name>/`, the exact layout rembed uses below its cache root. kbcli detects that directory next to the executable and passes it to the model loader directly, so every weight file is already present and `pro` indexing and querying work air-gapped.
+- When `custom`+`aikit` is enabled, the TUI boot screen copies the cross-encoder files from `model/ms-marco-MiniLM-L-6-v2/` into `~/.kbcli/model/`; headless commands use `kbcli model download` instead.
 
 The `pro` weights are ~450 MB, so a full archive is substantially larger than a normal binary. Both model sets are pinned to Hugging Face revisions and verified against `assets/model.sha256` during the release build. Each release also uploads `checksums.txt`; verify a download with:
 
@@ -168,7 +168,7 @@ array for tool consumers.
 | Profile | What you get | Embedder | Translation | Rerank | Downloads |
 | --- | --- | --- | --- | --- | --- |
 | `lite` **(default)** | Zero-setup, offline-first, fastest | zero-weight hashing | auto | off | nothing |
-| `pro` | Best answer quality, cross-language | `rembed` / `intfloat/multilingual-e5-small` | auto | `local_maxsim` | ~450 MB once |
+| `pro` | Best answer quality, cross-language | `rembed` / `intfloat/multilingual-e5-small` | auto | `local_maxsim` | `kbcli model download` (~450 MB) |
 | `custom` | Manual control | manual | manual | manual | depends on your choices |
 
 **Why these names.** `lite` and `pro` describe capability tiers, not implementation details. `pro` is not called `full` because `full` is already the name of the *offline release archive*, because "full" describes nothing about what is included, and because `custom` actually exposes more knobs than `pro`. The old implementation-flavoured name `multilingual` undersold the tier: neural embeddings also improve same-language conceptual recall, so the value is answer quality, of which cross-language is one dimension.
@@ -191,9 +191,19 @@ Inside the TUI, type `:index <dir>` to index a different directory (two-step con
 
 Startup never indexes. If `.kbvec` exists in the current directory, chat starts immediately; otherwise the chat pane shows a hint to type `:index <dir>` or run `kbcli index <dir>`. No scan and no parent-directory walk happen at startup.
 
-CLI subcommands: `index`, `reindex`, `update`, `config`, `settings`, `search`, `ask`, `eval`, `version`. In-TUI commands: `:reindex`, `:update`, `:settings`, `:stale`, `:clear`, `:help`, `:index`, `:q` (also `q` on an empty input line). `q` and `ctrl+c` quit; `esc` cancels an in-flight answer instead of quitting.
+CLI subcommands: `index`, `reindex`, `update`, `config`, `settings`, `search`, `ask`, `eval`, `status`, `model download`, `version`. In-TUI commands: `:reindex`, `:update`, `:settings`, `:stale`, `:clear`, `:help`, `:index`, `:q` (also `q` on an empty input line). `q` and `ctrl+c` quit; `esc` cancels an in-flight answer instead of quitting.
 
 Answers stream into the chat pane as the model produces them. The thinking indicator spins from the moment `enter` is pressed until the first answer token arrives — covering intent routing, retrieval, reranking and generation. Press `esc` at any point during that window to cancel the whole request; a cancelled run writes no assistant turn and no fallback answer into the session. Tool-call preambles are discarded from the live transcript, so only the final answer round reaches the chat.
+
+## Models
+
+kbcli owns its model files under `~/.kbcli/model/`. The `pro` embedder lives at `~/.kbcli/model/rembed/<org>--<name>/` (the rembed hub layout), and a managed cross-encoder lives at `~/.kbcli/model/<name>/`. A [full offline archive](#prebuilt-binaries) ships both trees beside the executable; kbcli passes those directories to the loader directly.
+
+Run `kbcli model download` to fetch every model the current profile needs that is missing; `--embed-model` and `--rerank-model` name one model to fetch. Progress goes to stderr one line per update, `--json` prints the final model list to stdout, and a second run skips complete models. An interrupted download leaves no file under its final name and resumes on the next run.
+
+`kbcli status` reports the config path, the active profile, the chat endpoint and each model with its directory and state. The state is `installed` when every file is present, `missing` when nothing has been downloaded, `downloading` while another process fetches it (with a percentage, byte counts and the current file read from `~/.kbcli/model/download-state.json`), or `incomplete` when a download failed. `kbcli status --json` prints one object with `config`, `profile`, `chat`, `models` and `knowledge_base` for upstream tools. The API key is only reported as `set` or `empty`, never printed.
+
+kbcli never downloads a model because a question was asked. `index`, `reindex`, `update`, `search` and `ask` stop with `run 'kbcli model download'` when a required model is absent. The TUI provisions missing models on its boot screen before chat starts; provisioning is a deliberate step, not a side effect of a question.
 
 ## Configuration
 
@@ -215,7 +225,7 @@ kbcli settings set top_k 9     # one sparse workspace override
 
 When no `api_key` is configured and setup has not been dismissed, kbcli opens a full-screen wizard before chat. Step through `chat_provider` (left/right toggles, `enter` confirms), a masked `api_key`, `base_url` and `model`; `enter` advances, `esc` goes back, and on the last step `enter` saves. kbcli validates the config, runs a 5-second HTTP probe against `base_url` (any HTTP response counts as reachable), writes `~/.kbcli/config.yaml` with mode `0600`, and rebuilds the agent, retriever and session so the new key takes effect without a restart. A failed probe only adds a warning — the config is still saved. `ctrl+s` (or `s` on the first step) skips the wizard and records `setup_done: true`, keeping kbcli fully offline. You can also avoid the wizard entirely with `kbcli config set api_key sk-...`.
 
-Reranking is **off in `lite`** (the default) because the tier downloads no model, and **on in `pro`** with `rerank_type: local_maxsim`, which reuses the multilingual embedder's token vectors instead of a second model. The `aikit` cross-encoder remains available under `custom`: set `rerank_enabled: on`, `rerank_type: aikit` and `rerank_model: ms-marco-MiniLM-L-6-v2`. With `rerank_model_path` empty, that model lives in `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`; on first use kbcli opens a boot screen with an ASCII logo and a byte-level progress bar while it downloads the five files (~92 MB). Chat stays blocked until the download or copy finishes. Set `rerank_model_path` to an existing local model directory to skip the boot screen. See [Local cross-encoder reranking](#local-cross-encoder-reranking) for details and for the external HTTP and LLM options.
+Reranking is **off in `lite`** (the default) because the tier downloads no model, and **on in `pro`** with `rerank_type: local_maxsim`, which reuses the multilingual embedder's token vectors instead of a second model. The `aikit` cross-encoder remains available under `custom`: set `rerank_enabled: on`, `rerank_type: aikit` and `rerank_model: ms-marco-MiniLM-L-6-v2`. With `rerank_model_path` empty, that model lives in `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`; the TUI boot screen provisions the five files (~92 MB) with a byte-level progress bar, and `kbcli model download` fetches them for headless use. Chat stays blocked until the TUI boot screen finishes. Set `rerank_model_path` to an existing local model directory to skip provisioning. See [Local cross-encoder reranking](#local-cross-encoder-reranking) for details and for the external HTTP and LLM options.
 
 `intent_mode` selects the router: `off`, `binary` (`direct` or `rag`), or `adaptive` (`direct`, `quick_rag`, `deep_rag`). The default is `adaptive`. A `direct` message skips retrieval and gets one short answer. A `quick_rag` message searches the original question without condense or query transforms. A `deep_rag` message runs the full pipeline.
 
@@ -250,12 +260,12 @@ Experimental, so kbcli pins the dependency version.
 
 **Managed model (aikit only).** With `rerank_model_path` empty, kbcli uses
 `~/.kbcli/model/<rerank_model>` — by default
-`~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`. On the first run with `aikit`
-enabled, kbcli checks for five files there; if any is missing it opens a boot
-screen with an ASCII wordmark and a byte-level progress bar while it downloads
-them (~92 MB, Hugging Face revision `233902d25c440f23af6f7d6e94d2946bac0bee0a`).
-Chat stays blocked until the download or copy finishes. A [full offline release](#prebuilt-binaries) ships the same five
-files, so its first run only copies them into the managed directory — no network.
+`~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`. The TUI boot screen checks for five
+files there; if any is missing it provisions them (~92 MB, Hugging Face
+revision `233902d25c440f23af6f7d6e94d2946bac0bee0a`) with an ASCII wordmark
+and a byte-level progress bar before chat. Headless commands stop with the
+`kbcli model download` hint instead of downloading. A [full offline release](#prebuilt-binaries) ships the same five
+files, which are copied into the managed directory without a network request.
 The same archive also ships the `pro` multilingual weights under
 `model/rembed/`, which kbcli consumes directly without a copy step.
 
@@ -319,7 +329,7 @@ Switching tabs never stops a running request. Every tab reserves one fixed cell 
 
 ### Embedding models and reindexing
 
-The `lite` tier uses a pure-Go hashing embedder: it downloads nothing and works fully offline. The `pro` tier uses `rembed` with `intfloat/multilingual-e5-small` (384 dimensions, mean pooling, e5 `query: ` / `passage: ` prefixes, weight-only int8). Weights are downloaded once on first use into `$REMBED_CACHE` — by default `<user cache dir>/rembed` — and reused afterwards; a [full offline archive](#prebuilt-binaries) ships the same weights under `model/rembed/` and is detected automatically. `HF_TOKEN` is honoured for gated or rate-limited Hubs. `rembed.Load` exposes no byte-level progress, so kbcli shows a phase-level spinner (`loading model` → `scanning` → `indexing` → `saving`) instead of a percentage bar. While a reindex or model load runs, a full-screen modal blocks chat input, and a second reindex cannot be started until the current one finishes.
+The `lite` tier uses a pure-Go hashing embedder: it downloads nothing and works fully offline. The `pro` tier uses `rembed` with `intfloat/multilingual-e5-small` (384 dimensions, mean pooling, e5 `query: ` / `passage: ` prefixes, weight-only int8). Run `kbcli model download` to fetch the weights into `~/.kbcli/model/rembed/`; they are reused afterwards; a [full offline archive](#prebuilt-binaries) ships the same weights under `model/rembed/` and is detected automatically. `HF_TOKEN` is honoured for gated or rate-limited Hubs. Loading exposes no byte-level progress, so kbcli shows a phase-level spinner (`loading model` → `scanning` → `indexing` → `saving`) instead of a percentage bar during indexing. While a reindex or model load runs, a full-screen modal blocks chat input, and a second reindex cannot be started until the current one finishes.
 
 ## How it works
 
