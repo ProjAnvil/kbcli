@@ -1,0 +1,15 @@
+{
+  "name": "miracl-en",
+  "version": "v1",
+  "source": "MIRACL v1.0 en dev subset",
+  "license": "Apache-2.0",
+  "languages": [
+    "en"
+  ],
+  "counts": {
+    "docs": 559,
+    "queries": 80,
+    "qrels": 572,
+    "shards_scanned": 66
+  }
+}

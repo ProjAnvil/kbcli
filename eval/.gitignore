@@ -6,7 +6,9 @@ results/*.json
 .deepeval/
 .cache/
 
-# Downloaded corpora are fetched on demand; the smoke fixture stays tracked.
-datasets/miracl*/
+# Downloaded corpora are fetched on demand; manifests stay tracked.
+datasets/miracl*/corpus.jsonl
+datasets/miracl*/queries.jsonl
+datasets/miracl*/qrels.tsv
 datasets/bank-rag*/
 datasets/rgb*/

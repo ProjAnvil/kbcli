@@ -55,6 +55,21 @@ KBCLI_MODEL=qwen-plus
 
 可用键见 `kbcli config keys`。env 名为 `KBCLI_` + 大写键名。`api_key` → `KBCLI_API_KEY`。
 
+## 公开数据集
+
+MIRACL 子集按 qrels 提到的 docid 抽取，避免下载全量 corpus。
+
+```bash
+uv run eval fetch --lang zh --out datasets/miracl-zh
+uv run eval fetch --lang en --out datasets/miracl-en --limit-queries 80
+```
+
+分片缓存在 `/tmp/miracl-shards`。zh 全量 10 片约 700MB，产出 3,786 文档 / 393 查询。en 全量 66 片约 4.8GB；用 `--limit-queries` 缩小所需 docid，脚本在找齐后提前停止。
+
+`--max-shards N` 限制扫描分片数，用于快速抽样。产出文件被 gitignore，manifest.json 保留版本化。
+
+bank-rag-benchmark（方案 C）保留；中文 100 PDF + 450 用例。需要时再接。
+
 ## 档位测试
 
 三档由引擎 `ApplyProfile()` 强制，`lite` / `pro` 会覆盖部分查询字段。

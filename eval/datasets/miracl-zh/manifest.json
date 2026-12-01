@@ -1,0 +1,15 @@
+{
+  "name": "miracl-zh",
+  "version": "v1",
+  "source": "MIRACL v1.0 zh dev subset",
+  "license": "Apache-2.0",
+  "languages": [
+    "zh"
+  ],
+  "counts": {
+    "docs": 3786,
+    "queries": 393,
+    "qrels": 3928,
+    "shards_scanned": 10
+  }
+}

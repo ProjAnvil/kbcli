@@ -225,6 +225,19 @@ def cmd_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fetch(args: argparse.Namespace) -> int:
+    from .fetch import main as fetch_main
+
+    argv = [
+        "--lang", args.lang,
+        "--out", args.out,
+        "--cache", args.cache,
+        "--limit-queries", str(args.limit_queries),
+        "--max-shards", str(args.max_shards),
+    ]
+    return fetch_main(argv)
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     report = baseline_mod.load_json(Path(args.report).resolve())
     baseline = baseline_mod.load_json(Path(args.baseline).resolve())
@@ -284,6 +297,14 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--baseline", required=True)
     gate.add_argument("--tolerance", type=float, default=0.0)
     gate.set_defaults(func=cmd_gate)
+
+    fetch = sub.add_parser("fetch", help="fetch a MIRACL subset")
+    fetch.add_argument("--lang", choices=("zh", "en"), required=True)
+    fetch.add_argument("--out", required=True)
+    fetch.add_argument("--cache", default="/tmp/miracl-shards")
+    fetch.add_argument("--limit-queries", type=int, default=0)
+    fetch.add_argument("--max-shards", type=int, default=0)
+    fetch.set_defaults(func=cmd_fetch)
     return parser
 
 
