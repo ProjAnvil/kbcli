@@ -321,8 +321,12 @@ var policyReasons = map[engine.ForcedReason]string{
 // idempotent: a second call forces nothing more.
 //
 // The rules are the engine's (engine.ApplyProfileOptions). This package adds
-// the sentence the TUI shows for each forced change, and writes the forced
-// values back.
+// the sentence the TUI shows for each forced change, and stores what the
+// profile made of every field its rules cover, whether or not a change was
+// noted for it (ruling P88). A field left empty or zero, which the engine
+// reads as its default, therefore holds that default afterwards, or what the
+// profile forces: the configuration a profile leaves is one Validate accepts.
+// No other setting moves.
 func (c *Config) ApplyProfile() []PolicyNote {
 	c.PolicyNotes = nil
 	c.Profile = canonicalProfile(c.Profile)
@@ -334,13 +338,8 @@ func (c *Config) ApplyProfile() []PolicyNote {
 			New:    note.New,
 			Reason: policyReasons[note.Reason],
 		})
-		// A note whose Old and New agree reports no change, only what a
-		// combination costs: the custom profile's flag. Nothing is written back.
-		if note.Old == note.New {
-			continue
-		}
-		c.writeForced(note.Field, index, query)
 	}
+	c.writeRuled(index, query)
 	return c.PolicyNotes
 }
 
@@ -367,24 +366,35 @@ func (c *Config) profileQueryOptions() engine.QueryOptions {
 	}
 }
 
-// writeForced stores the value the profile made of field.
-func (c *Config) writeForced(field string, index engine.IndexOptions, query engine.QueryOptions) {
-	switch field {
-	case "embedder":
-		c.Embedder = index.Embedder
-	case "rerank_enabled":
-		c.RerankEnabled = query.RerankEnabled
-	case "query_translation":
-		c.QueryTranslation = query.QueryTranslation
-	case "rerank_type":
-		c.RerankType = query.RerankType
-	case "retrieval_method":
-		c.RetrievalMethod = query.RetrievalMethod
-	case "candidate_k":
-		c.CandidateK = query.CandidateK
-	case "bm25_top_k":
-		c.BM25TopK = query.BM25TopK
+// writeRuled stores what the profile made of the seven fields its rules cover,
+// whether or not a change was noted for one of them (ruling P88). They are all
+// that went to the engine, and all that is written: no other setting moves.
+func (c *Config) writeRuled(index engine.IndexOptions, query engine.QueryOptions) {
+	c.Embedder = profileEmbedder(index)
+	c.RerankEnabled = query.RerankEnabled
+	c.QueryTranslation = query.QueryTranslation
+	c.RerankType = query.RerankType
+	c.RetrievalMethod = query.RetrievalMethod
+	c.CandidateK = query.CandidateK
+	c.BM25TopK = query.BM25TopK
+}
+
+// profileEmbedder is the embedder the profile builds with: what
+// ApplyProfileOptions made of one the host named and, for one left empty, the
+// profile's own. The engine forces the embedder a profile requires over one
+// that is named, but leaves one the host left empty as it is, reading it as
+// the profile's own, which it states nowhere. So an empty one is asked for
+// again with the setting's default in its place, the hash embedder: what the
+// profile makes of that is its own embedder, local under lite and custom and
+// rembed under pro. The notes are not taken from that second ask, so they stay
+// the engine's for the configuration as it was (ruling P72).
+func profileEmbedder(index engine.IndexOptions) string {
+	if index.Embedder != "" {
+		return index.Embedder
 	}
+	own, _, _ := engine.ApplyProfileOptions(
+		engine.IndexOptions{Profile: index.Profile, Embedder: ProviderLocal}, engine.QueryOptions{})
+	return own.Embedder
 }
 
 // signatureInput maps the index-affecting settings onto index.SignatureInput.
