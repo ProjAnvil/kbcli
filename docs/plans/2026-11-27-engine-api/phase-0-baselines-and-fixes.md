@@ -2,7 +2,7 @@
 
 Spec §14 phase 0, read with spec §19 rulings 6 and 11. Exit criteria: regression tests for the symlinked root and the zero-chunk write; performance baselines recorded; the API golden tool exists and is tested.
 
-Work in the worktree `/Users/yuhaochen/Documents/codebase/projanvil/kbcli-engine` on branch `feat/engine-api`. Run every command from its root.
+Work in the checkout `/Users/yuhaochen/Documents/codebase/projanvil/kbcli` on branch `feat/engine-api`. Run every command from its root.
 
 ### Task 0.1: Bump langchain-golang to v0.14.4
 
