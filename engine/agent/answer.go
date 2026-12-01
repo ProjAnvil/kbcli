@@ -20,6 +20,7 @@ import (
 	"github.com/projanvil/langchain-golang/deepagents/backends"
 	"github.com/projanvil/langchain-golang/langchain/agents"
 	"github.com/projanvil/langchain-golang/langgraph/prebuilt"
+	graphtypes "github.com/projanvil/langchain-golang/langgraph/types"
 )
 
 // maxHistoryTurns caps prior turns fed back to the model to bound context.
@@ -60,6 +61,10 @@ type AnswerOptions struct {
 	// intent classifier's model does the routing (ruling P83); nil means the
 	// Model. The classifier itself is the host's to build.
 	IntentModel language.ChatModel
+	// RetryStream says a failed stream is re-run through Invoke. Lenient
+	// hosts keep today's behaviour; a strict engine passes false so a failed
+	// generation stage cannot quietly succeed by another route.
+	RetryStream bool
 	// IntentMode is the configured intent mode: off, binary, adaptive or
 	// deep_rag. It is what the intent stage report says it was configured
 	// with, and deep_rag pins the answer to the full retrieval pipeline
@@ -124,6 +129,12 @@ type AnswerResult struct {
 	// Intent is the intent stage's report: what the mode was configured as,
 	// and whether the classifier, the rule router or the pinned mode decided.
 	Intent retrieval.Run
+	// Generation is the generation stage's report: "model" when the model
+	// wrote the answer, "extractive" when the fallback did, with the model's
+	// error when it failed. It is the zero value when no answer was made.
+	Generation retrieval.Run
+	// LimitReached says the agent stopped because it used all MaxToolRounds.
+	LimitReached bool
 }
 
 // AnswerRunner answers one question. Its options are its own for good, the
@@ -132,7 +143,8 @@ type AnswerResult struct {
 type AnswerRunner interface {
 	// Run answers question after history. With a zero StreamHooks the agent
 	// is invoked; with an OnDelta or an OnReset it streams, and a stream that
-	// fails falls back to Invoke unless the caller cancelled.
+	// fails falls back to Invoke only when AnswerOptions.RetryStream is set
+	// and the caller did not cancel.
 	//
 	// The only error is that of a ctx that was cancelled: a classifier, a
 	// retrieval or a model that fails falls open to a deterministic answer,
@@ -336,6 +348,9 @@ func (a *answer) Run(ctx context.Context, history []Turn, question string, strea
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
+			if !a.opts.RetryStream {
+				return "", err
+			}
 			return a.invokeAnswer(ctx, msgs)
 		}
 		return answer, nil
@@ -502,6 +517,8 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		mode = intent.ModeAdaptive
 	}
 	intentRun := retrieval.Run{Name: "intent", Configured: mode, Ran: "off"}
+	genRun := retrieval.Run{Name: "generation", Configured: "always"}
+	limitReached := false
 	var decision intent.Decision
 	switch {
 	case mode == intent.ModeDeepRAG:
@@ -516,7 +533,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		decision = intent.Decision{Intent: intent.RAG, Engine: intent.EngineOff, Reason: "disabled"}
 	}
 	if err := ctx.Err(); err != nil {
-		return AnswerResult{ActiveLang: string(qLang), Intent: intentRun}, err
+		return AnswerResult{ActiveLang: string(qLang), Intent: intentRun, Generation: genRun}, err
 	}
 	meta.Intent = decision.Intent
 	meta.IntentReason = decision.Reason
@@ -533,11 +550,12 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 	if decision.Intent == intent.Direct {
 		hits := []index.Hit{}
 		a.publish(hits)
+		genRun.Ran = "model"
 		answer := a.answerDirect(ctx, question, qLang)
 		if err := ctx.Err(); err != nil {
-			return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, err
+			return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, err
 		}
-		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
+		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
 	}
 
 	var raw []index.Hit
@@ -572,13 +590,14 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 
 	// A cancelled run must not fabricate a fallback answer.
 	if err := ctx.Err(); err != nil {
-		return AnswerResult{Hits: hits, ActiveLang: string(qLang)}, err
+		return AnswerResult{Hits: hits, ActiveLang: string(qLang), Generation: genRun}, err
 	}
 
 	if err != nil {
+		genRun.Ran, genRun.Err = "extractive", err
 		answer := fallbackAnswer(hits, fmt.Errorf("agent: retrieve evidence: %w", err), qLang)
 		meta.Degraded, meta.Reason = true, "retrieval_failed"
-		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
+		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
 	}
 	// Production RAG refuses when retrieval found nothing. Sending an empty
 	// evidence block to an LLM invites hallucination and wastes a call; the
@@ -590,7 +609,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		}
 		answer := qLang.T(key)
 		meta.Degraded, meta.Reason = true, "no_evidence"
-		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
+		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
 	}
 	// Assemble the grounded prompt under the character budget. The host's
 	// conversation memory is injected every round, exactly like Porto's
@@ -626,18 +645,24 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 
 	answer, invokeErr := answerFn(ctx, msgs)
 	if err := ctx.Err(); err != nil {
-		return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, err
+		return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, err
 	}
+	var recursionErr *graphtypes.GraphRecursionError
+	if errors.As(invokeErr, &recursionErr) {
+		limitReached = true
+	}
+	genRun.Ran, genRun.Err = "model", invokeErr
 	if answer == "" {
 		if invokeErr == nil {
 			invokeErr = errors.New("no AI message in agent output")
 		}
+		genRun.Ran = "extractive"
 		// The note of the fallback is in the configured language, as it
 		// always was; the refusal and the retrieval fallback use the answer's.
 		answer = fallbackAnswer(hits, invokeErr, lang)
 		meta.Degraded, meta.Reason = true, "llm_failed"
 	}
-	return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, ActiveLang: string(qLang)}, nil
+	return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
 }
 
 // activeLanguage is the language carried in from the answer before, or none

@@ -972,6 +972,7 @@ func TestAskReportsStages(t *testing.T) {
 		{Name: StageTransform, Configured: "none", Ran: "none"},
 		{Name: StageRetrieval, Configured: "hybrid", Ran: "hybrid"},
 		{Name: StageRerank, Configured: "off", Ran: "off"},
+		{Name: StageGeneration, Configured: "always", Ran: "model"},
 	}
 	model := &askModel{rounds: []askRound{callTool("kb_search", "retry policy"), say("ok")}}
 	out := mustAsk(t, e, askRequest(kb, model), Hooks{})
@@ -982,10 +983,11 @@ func TestAskReportsStages(t *testing.T) {
 	mustAsk(t, e, askRequest(kb, &askModel{rounds: []askRound{say("ok")}}), Hooks{
 		OnStage: func(st StageReport) { reported = append(reported, st) },
 	})
-	// OnStage reports the index and the retrieval stages; the intent stage
-	// is a report on the outcome, decided by the answer object after Run.
-	reportedWant := append([]StageReport{}, want[0])
-	reportedWant = append(reportedWant, want[2:]...)
+	// OnStage reports the index and the retrieval stages; the intent and
+	// generation stages are reports on the outcome, decided by the answer
+	// object after Run.
+	reportedWant := append([]StageReport{}, want[:len(want)-1]...)
+	reportedWant = append(reportedWant[:1], reportedWant[2:]...)
 	assertStages(t, reported, reportedWant)
 }
 

@@ -14,6 +14,10 @@ import (
 	"github.com/projanvil/langchain-golang/core/language"
 )
 
+// newAnswerRunner builds the answer object of one ask. It is a package
+// variable so a test can stand in for the agent without a live model.
+var newAnswerRunner = agent.NewAnswer
+
 // newClassifier builds the intent classifier of one ask. It is a package
 // variable so a test can count constructions: a deep RAG ask builds none.
 var newClassifier = intent.New
@@ -185,6 +189,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	if err != nil {
 		return Outcome{}, err
 	}
+	policy, _ := policyOf(req.Policy)
 	kb, err := e.resolveKB(req.KBs[0])
 	if err != nil {
 		return Outcome{}, err
@@ -230,15 +235,17 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 			hooks.OnEvidence(slices.Clone(evidence))
 		}
 	}
-	run, err := agent.NewAnswer(agent.AnswerOptions{
+	run, err := newAnswerRunner(agent.AnswerOptions{
 		Model:       req.Model,
 		IntentModel: req.IntentModel,
 		Retriever:   retriever,
 		// The classifier runs on the request's IntentModel when it names one,
 		// and on its Model otherwise, as the direct answer does (spec §19
 		// ruling 13).
-		Classifier:           classifier,
-		IntentMode:           string(options.IntentMode),
+		Classifier: classifier,
+		IntentMode: string(options.IntentMode),
+		// A strict ask does not re-run a failed stream through Invoke.
+		RetryStream:          policy != PolicyStrict,
 		Root:                 kb.Root,
 		FSDeny:               options.FSDeny,
 		Agent:                options.Agent,
@@ -281,10 +288,17 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		answer.Intent.Err = intentErr
 	}
 	intentReport := stageFrom(answer.Intent)
-	if got, _ := policyOf(req.Policy); got == PolicyStrict {
+	if policy == PolicyStrict {
 		if strictErr := strictIntentError(answer.Intent, false); strictErr != nil {
 			return Outcome{}, strictErr
 		}
+		if strictErr := strictGenerationError(answer.Generation, answer.LimitReached); strictErr != nil {
+			return Outcome{}, strictErr
+		}
+	}
+	stages := append([]StageReport{indexReport, intentReport}, retriever.stages()...)
+	if answer.Generation.Ran != "" {
+		stages = append(stages, stageFrom(answer.Generation))
 	}
 	if evidence == nil {
 		evidence = []Hit{}
@@ -293,7 +307,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		Status:     askStatus(answer.Meta),
 		Answer:     answer.Answer,
 		Hits:       evidence,
-		Stages:     append([]StageReport{indexReport, intentReport}, retriever.stages()...),
+		Stages:     stages,
 		KBs:        []IndexInfo{searchedInfo(kb, opened, stale, options, notes)},
 		ActiveLang: Lang(answer.ActiveLang),
 		Meta:       answerMetaFrom(answer.Meta),
@@ -308,9 +322,6 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 // Model, refused once the policy is known and before the options are read.
 func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
 	return checkRequest("AskRequest", len(req.KBs), "Question", req.Question, req.Profile, req.Policy, req.Options, func() error {
-		// Task 2.3 brings strict asking with the generation stage report. A
-		// strict search already runs (task 2.1), but an Ask must not take a
-		// route that cannot yet judge generation.
 		if req.Model == nil {
 			return &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
 		}

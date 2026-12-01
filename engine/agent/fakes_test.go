@@ -151,6 +151,7 @@ const testTopK = 5
 func answerOptions(ret retrieval.TracedRetriever) AnswerOptions {
 	return AnswerOptions{
 		Retriever:            ret,
+		RetryStream:          true, // lenient hosts keep today's stream fallback
 		Agent:                "react",
 		MaxIterations:        3,
 		TopK:                 testTopK,

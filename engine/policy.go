@@ -53,6 +53,20 @@ func strictIntentError(run retrieval.Run, modelNil bool) *Error {
 	return strictStageError(StageIntent, run.Err, modelNil)
 }
 
+// strictGenerationError returns the error of a generation stage that did not
+// run as configured, or nil. Using all the tool rounds is LIMIT_REACHED; an
+// answer that had to be extracted from the evidence instead of written by the
+// model is STAGE_FAILED.
+func strictGenerationError(gen retrieval.Run, limitReached bool) *Error {
+	if limitReached {
+		return &Error{Code: CodeLimitReached, Stage: StageGeneration, Cause: gen.Err}
+	}
+	if gen.Ran == "extractive" {
+		return &Error{Code: CodeStageFailed, Stage: StageGeneration, Cause: gen.Err}
+	}
+	return nil
+}
+
 // strictStageError is the error of a stage that fell back. Under strict a
 // missing Model is the reason, and otherwise the stage's own failure is.
 func strictStageError(stage StageName, cause error, modelNil bool) *Error {
