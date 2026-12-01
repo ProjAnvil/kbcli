@@ -308,8 +308,10 @@ huggingface-cli download cross-encoder/ms-marco-MiniLM-L-6-v2 \
 `ingest` -> `chunk` -> `embed` -> `.kbvec` -> `retrieval` -> `agent` -> TUI。目录被遍历并切分，每个分块被嵌入为 384 维向量，整个索引写成一个 `.kbvec` 文件。查询时检索对证据排名，agent 组装答案，TUI 渲染聊天栏与证据栏。
 
 ```
-cmd/kbcli/         entry point
-internal/config/   global config.yaml and the field catalog
+engine/            公开 engine module 与检索管线
+enginetest/        给宿主使用的故障注入与 strict 矩阵
+cmd/kbcli/         程序入口
+internal/config/   全局 config.yaml 与字段目录
 internal/settings/ sparse per-workspace overrides
 internal/ingest/   per-format loaders and splitters
 internal/embed/    hashing and neural embedders (both 384-dim)
