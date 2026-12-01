@@ -66,6 +66,8 @@ func NewRootCmd(cfg *config.Config, version string) *cobra.Command {
 	root.AddCommand(newSearchCmd(cfg, g))
 	root.AddCommand(newAskCmd(cfg, g))
 	root.AddCommand(newEvalCmd(cfg, g))
+	root.AddCommand(newStatusCmd(cfg, g))
+	root.AddCommand(newModelCmd(cfg, g))
 	root.AddCommand(newVersionCmd(version))
 
 	return root

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +12,13 @@ import (
 	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/modelstore"
+	"github.com/ProjAnvil/kbcli/internal/rerankmodel"
 	"github.com/ProjAnvil/kbcli/internal/tui"
 )
 
-// fetchEmbedModel is the root product's downloader, injected into the engine
+// FetchEmbedModel is the root product's downloader, injected into the engine
 // (P92). It is a variable so tests can serve a small model without the Hub.
-var fetchEmbedModel = func(ctx context.Context, modelID, dir string, progress func(engine.ModelProgress)) error {
+var FetchEmbedModel = func(ctx context.Context, modelID, dir string, progress func(engine.ModelProgress)) error {
 	return modelstore.Fetch(ctx, modelID, dir, func(p modelstore.Progress) {
 		if progress != nil {
 			progress(engine.ModelProgress{
@@ -102,7 +104,7 @@ func EmbedCacheDir() string {
 func (a *App) engineOptions() engine.Options {
 	return engine.Options{
 		CacheDir: EmbedCacheDir(), AllowDownload: true, Workers: 0,
-		ModelFetch: fetchEmbedModel,
+		ModelFetch: FetchEmbedModel,
 	}
 }
 
@@ -257,4 +259,186 @@ func rerankModelDir(cfg *config.Config) string {
 		return cfg.RerankModelPath
 	}
 	return config.ModelDir(cfg.RerankModel)
+}
+
+// ModelRoot's state file is shared by the download command and status.
+func downloadStatePath() string {
+	return filepath.Join(ModelRoot(), "download-state.json")
+}
+
+// ModelProgress is one download checkpoint the host shows to the user. It
+// mirrors the TUI's shape without coupling the model commands to a renderer.
+type ModelProgress = tui.ModelProgress
+
+// ModelStatus is one model the current profile needs, as `kbcli status`
+// reports it. State is installed, missing, downloading or incomplete.
+type ModelStatus struct {
+	Kind       string `json:"kind"` // "embedder" | "reranker"
+	Model      string `json:"model"`
+	Dir        string `json:"dir"`
+	State      string `json:"state"`
+	Downloaded int64  `json:"downloaded"`
+	Total      int64  `json:"total"`
+	File       string `json:"file"`
+	Percent    int    `json:"percent"`
+}
+
+// managedRerankModelFor is the managed cross-encoder of cfg, or two empty
+// strings when the profile uses a different reranker or an explicit path.
+func managedRerankModelFor(cfg *config.Config) (string, string) {
+	if cfg == nil || !cfg.RerankEnabled || cfg.RerankType != config.RerankAikit || strings.TrimSpace(cfg.RerankModelPath) != "" {
+		return "", ""
+	}
+	return cfg.RerankModel, config.ModelDir(cfg.RerankModel)
+}
+
+// ModelStatus reports every model the profile needs. A state file written by
+// another process turns a missing model into downloading or incomplete.
+func (a *App) ModelStatus(cfg *config.Config) ([]ModelStatus, error) {
+	var state modelstore.State
+	if s, err := modelstore.ReadState(downloadStatePath()); err == nil {
+		state = s
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("app: read download state: %w", err)
+	}
+	applyState := func(s *ModelStatus) {
+		if state.Model != s.Model || (state.State != "downloading" && state.State != "incomplete") {
+			return
+		}
+		s.State = state.State
+		s.Downloaded, s.Total, s.File = state.Downloaded, state.Total, state.File
+		if state.Total > 0 {
+			s.Percent = int(100 * state.Downloaded / state.Total)
+		}
+		if s.Percent < 0 {
+			s.Percent = 0
+		}
+		if s.Percent > 100 {
+			s.Percent = 100
+		}
+	}
+	var out []ModelStatus
+	if needsEmbedder(cfg) {
+		ref := embedModelRef(cfg)
+		dir := embedModelDir(cfg)
+		s := ModelStatus{Kind: "embedder", Model: ref, Dir: dir, State: "missing"}
+		if dir != "" && modelstore.Complete(dir) {
+			s.State = "installed"
+		}
+		applyState(&s)
+		out = append(out, s)
+	}
+	if name, dir := managedRerankModelFor(cfg); name != "" {
+		s := ModelStatus{Kind: "reranker", Model: name, Dir: dir, State: "missing"}
+		if rerankmodel.IsComplete(dir) {
+			s.State = "installed"
+		}
+		applyState(&s)
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// downloadStateWriter throttles state writes to one every 200 ms, so a
+// byte-level progress stream does not turn into a byte-level disk write.
+type downloadStateWriter struct {
+	model string
+	last  time.Time
+}
+
+func (w *downloadStateWriter) progress(p ModelProgress) error {
+	now := time.Now()
+	if !w.last.IsZero() && now.Sub(w.last) < 200*time.Millisecond {
+		return nil
+	}
+	w.last = now
+	return modelstore.WriteState(downloadStatePath(), modelstore.State{
+		Model: w.model, State: "downloading",
+		Downloaded: p.Downloaded, Total: p.Total, File: p.File,
+		UpdatedAt: now.UTC(),
+	})
+}
+
+func (w *downloadStateWriter) failed(p ModelProgress) error {
+	return modelstore.WriteState(downloadStatePath(), modelstore.State{
+		Model: w.model, State: "incomplete",
+		Downloaded: p.Downloaded, Total: p.Total, File: p.File,
+		UpdatedAt: time.Now().UTC(),
+	})
+}
+
+func (w *downloadStateWriter) clear() { _ = os.Remove(downloadStatePath()) }
+
+// DownloadModel provisions one model by kind. An empty ref uses the model the
+// configuration selects. It writes the shared state file while it runs,
+// removes it on success and marks it incomplete on failure.
+func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref string, onProgress func(ModelProgress)) error {
+	report := func(p ModelProgress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
+	switch kind {
+	case "embedder":
+		modelRef := strings.TrimSpace(ref)
+		if modelRef == "" {
+			modelRef = embedModelRef(cfg)
+		}
+		leaf := bundledModelLeaf(modelRef)
+		if leaf == "" {
+			return fmt.Errorf("app: unsafe model reference %q", modelRef)
+		}
+		dir := filepath.Join(EmbedCacheDir(), leaf)
+		state := &downloadStateWriter{model: modelRef}
+		err := FetchEmbedModel(ctx, modelRef, dir, func(p engine.ModelProgress) {
+			progress := ModelProgress{
+				Phase: "downloading", File: p.File,
+				Downloaded: p.Downloaded, Total: p.Total,
+				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
+			}
+			if writeErr := state.progress(progress); writeErr != nil {
+				// A status-file write must not fail a successful download;
+				// the caller sees the download error instead.
+				_, _ = fmt.Fprintf(os.Stderr, "kbcli: write download state: %v\n", writeErr)
+			}
+			report(progress)
+		})
+		if err != nil {
+			_ = state.failed(ModelProgress{})
+			return err
+		}
+		state.clear()
+		return nil
+	case "reranker":
+		name := strings.TrimSpace(ref)
+		dir := ""
+		if name == "" {
+			name, dir = managedRerankModelFor(cfg)
+		} else {
+			dir = config.ModelDir(name)
+		}
+		if name == "" {
+			return fmt.Errorf("app: no managed reranker for this profile")
+		}
+		state := &downloadStateWriter{model: name}
+		_, err := ensureRerankModel(ctx, name, dir, func(p rerankmodel.Progress) {
+			progress := ModelProgress{
+				Phase: p.Phase, File: p.File,
+				Downloaded: p.Downloaded, Total: p.Total,
+				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
+			}
+			if writeErr := state.progress(progress); writeErr != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "kbcli: write download state: %v\n", writeErr)
+			}
+			report(progress)
+		})
+		if err != nil {
+			_ = state.failed(ModelProgress{})
+			return err
+		}
+		state.clear()
+		return nil
+	default:
+		return fmt.Errorf("app: unknown model kind %q", kind)
+	}
 }

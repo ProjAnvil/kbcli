@@ -94,13 +94,13 @@ func TestEnsureEmbedModelDownloads(t *testing.T) {
 	cfg := proConfig(t)
 	wantDir := filepath.Join(EmbedCacheDir(), "intfloat--multilingual-e5-small")
 	var fetchedID, fetchedDir string
-	oldFetch := fetchEmbedModel
-	fetchEmbedModel = func(_ context.Context, modelID, dir string, _ func(engine.ModelProgress)) error {
+	oldFetch := FetchEmbedModel
+	FetchEmbedModel = func(_ context.Context, modelID, dir string, _ func(engine.ModelProgress)) error {
 		fetchedID, fetchedDir = modelID, dir
 		plantEmbedModel(t, dir)
 		return nil
 	}
-	t.Cleanup(func() { fetchEmbedModel = oldFetch })
+	t.Cleanup(func() { FetchEmbedModel = oldFetch })
 	oldEnsure := ensureEngineModel
 	ensureEngineModel = func(ctx context.Context, opts engine.Options, profile engine.Profile, idx engine.IndexOptions, progress func(engine.ModelProgress)) (engine.ModelInfo, error) {
 		if err := opts.ModelFetch(ctx, embed.DefaultRembedRef, wantDir, progress); err != nil {
