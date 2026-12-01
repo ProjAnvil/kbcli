@@ -340,6 +340,10 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 // Model, refused once the policy is known and before the options are read.
 func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
 	return checkRequest("AskRequest", len(req.KBs), "Question", req.Question, req.Profile, req.Policy, req.Options, func() error {
+		// Until task 4.4, an ask still takes one knowledge base.
+		if len(req.KBs) != 1 {
+			return &Error{Code: CodeInvalidArgument, Cause: fmt.Errorf("AskRequest.KBs holds %d knowledge bases, want exactly 1", len(req.KBs))}
+		}
 		if req.Model == nil {
 			return &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
 		}

@@ -204,26 +204,6 @@ func TestSearchUnknownEnumIsInvalidArgument(t *testing.T) {
 	}
 }
 
-func TestSearchSeveralKBsWaitForPhase4(t *testing.T) {
-	// SearchRequest carries every knowledge base of a request. One search
-	// over several arrives with task 4.2; until then the engine refuses more
-	// than one, and this test goes.
-	loader := stubLoader(t, nil)
-	e := mustOpen(t, Options{})
-	first := KB{ID: "first", Root: docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection})}
-	second := KB{ID: "second", Root: docsDir(t, t.TempDir(), map[string]string{"b.md": oneSection})}
-	indexed(t, e, first.Root, "v1")
-	indexed(t, e, second.Root, "v1")
-	loads := loader.count()
-
-	req := SearchRequest{KBs: []KB{first, second}, Query: "a short body", Policy: PolicyLenient}
-	_, err := e.Search(context.Background(), req)
-	assertError(t, err, CodeInvalidArgument, "")
-	if got := loader.count(); got != loads {
-		t.Errorf("the loader was called %d times in all, want the %d of the builds: nothing was searched", got, loads)
-	}
-}
-
 func TestSearchWithAnEmptyPolicyRunsLenient(t *testing.T) {
 	// Ruling P73: an empty Policy reads as PolicyLenient, as an empty Profile
 	// reads as ProfileLite. A host that fills nothing gets kbcli's defaults.

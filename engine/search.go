@@ -80,11 +80,10 @@ type SearchOutcome struct {
 // it returns the evidence for a question, ranked, and reports how each stage
 // ran. It embeds nothing and writes nothing.
 //
-// In this release req.KBs holds exactly one knowledge base: none, or more than
-// one, is INVALID_ARGUMENT, as one search over several arrives with task 4.2.
-// So are a blank Query, an unknown Profile or Policy, and a value of an
-// Options field the contract does not list. None of them resolves or loads
-// anything.
+// An empty req.KBs is INVALID_ARGUMENT, as are a blank Query, an unknown
+// Profile or Policy, and a value of an Options field the contract does not
+// list. None of them resolves or loads anything. Several knowledge bases are
+// searched together: one fused, reranked list names every one of them.
 //
 // The knowledge base is searched with the embedder recorded in its file,
 // whatever the Profile, which never chooses it (spec §19 ruling 3). So the
@@ -127,6 +126,9 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchOutcome, 
 	options, notes, err := checkSearchRequest(req)
 	if err != nil {
 		return SearchOutcome{}, err
+	}
+	if len(req.KBs) > 1 {
+		return e.searchMany(ctx, req, options, notes)
 	}
 	res, err := e.resolveKB(req.KBs[0])
 	if err != nil {
@@ -219,10 +221,10 @@ func checkSearchRequest(req SearchRequest) (QueryOptions, []PolicyNote, error) {
 // operation adds between the policy and the options, which a search does not
 // have.
 func checkRequest(request string, kbs int, field, text string, profile Profile, policy Policy, options QueryOptions, extra func() error) (QueryOptions, []PolicyNote, error) {
-	if n := kbs; n != 1 {
+	if n := kbs; n < 1 {
 		return QueryOptions{}, nil, &Error{
 			Code:  CodeInvalidArgument,
-			Cause: fmt.Errorf("%s.KBs holds %d knowledge bases, want exactly 1", request, n),
+			Cause: fmt.Errorf("%s.KBs holds %d knowledge bases, want at least 1", request, n),
 		}
 	}
 	if strings.TrimSpace(text) == "" {
@@ -295,24 +297,47 @@ func (e *Engine) openIndex(ctx context.Context, kb resolvedKB, profile Profile, 
 // loaded from disk, because a search loads only what is there and never
 // downloads one; and INDEX_FAILED for a file that cannot be read.
 func (e *Engine) load(res resolvedKB) (*loadedKB, error) {
-	kb := e.kbs.get(res)
-	// The header says whether the file can be searched, and with what. It is
-	// read before any model is loaded.
+	kb, _, err := e.loadWith(res)
+	return kb, err
+}
+
+// peekIndex checks a knowledge base's file with PeekHeader alone: nothing is
+// loaded and no payload is read. It is the first pass of a search over several
+// knowledge bases, so every file is checked before any model is loaded.
+func peekIndex(res resolvedKB) (index.Header, error) {
 	h, err := index.PeekHeader(res.IndexPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, indexRefused(CodeIndexNotFound, res.ID, err)
+		return index.Header{}, indexRefused(CodeIndexNotFound, res.ID, err)
 	}
 	if err != nil {
-		return nil, indexRefused(CodeIndexFailed, res.ID, err)
+		return index.Header{}, indexRefused(CodeIndexFailed, res.ID, err)
 	}
-	// The width is judged here: the loader below fails on it as a read error.
 	if h.Dim != embed.Dim {
-		return nil, indexRefused(CodeIndexIncompatible, res.ID,
+		return index.Header{}, indexRefused(CodeIndexIncompatible, res.ID,
 			fmt.Errorf("the index stores %d-dimensional vectors, and this kbcli searches %d", h.Dim, embed.Dim))
 	}
+	if _, err := recordedEmbedder(h); err != nil {
+		return index.Header{}, atStage(StageIndex, forKB(res.ID, err))
+	}
+	return h, nil
+}
+
+// loadWith makes res ready using a header already checked by peekIndex, and
+// returns the embedder its file records.
+func (e *Engine) loadWith(res resolvedKB) (*loadedKB, embed.Embedder, error) {
+	h, err := peekIndex(res)
+	if err != nil {
+		return nil, nil, err
+	}
+	return e.loadHeader(res, h)
+}
+
+// loadHeader makes res ready from a header peekIndex has already checked.
+func (e *Engine) loadHeader(res resolvedKB, h index.Header) (*loadedKB, embed.Embedder, error) {
+	kb := e.kbs.get(res)
 	recorded, err := recordedEmbedder(h)
 	if err != nil {
-		return nil, atStage(StageIndex, forKB(res.ID, err))
+		return nil, nil, atStage(StageIndex, forKB(res.ID, err))
 	}
 	// A search loads only what is on disk and never downloads, whatever
 	// Options.AllowDownload says (spec §19 ruling 4): a question must not put
@@ -321,25 +346,25 @@ func (e *Engine) load(res resolvedKB) (*loadedKB, error) {
 	if err != nil {
 		var got *Error
 		if errors.As(err, &got) && got != nil && got.Code == CodeEngineClosed {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, atStage(StageIndex, unavailable(res.ID, err))
+		return nil, nil, atStage(StageIndex, unavailable(res.ID, err))
 	}
 	if emb.Version() != h.EmbedderVersion {
-		return nil, indexRefused(CodeModelUnavailable, res.ID,
+		return nil, nil, indexRefused(CodeModelUnavailable, res.ID,
 			fmt.Errorf("the embedder loaded for the recorded domain %q reports the domain %q", h.EmbedderVersion, emb.Version()))
 	}
 	// The index already in memory is searched while the file on disk is the
 	// one it was saved to or loaded from. Any other file is read.
 	if store := e.kbs.live(kb); store != nil && describes(h, store) {
-		return kb, nil
+		return kb, emb, nil
 	}
 	store, err := index.Load(res.IndexPath, emb)
 	if err != nil {
-		return nil, indexRefused(CodeIndexFailed, res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
+		return nil, nil, indexRefused(CodeIndexFailed, res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
 	}
 	e.kbs.setLive(kb, store, emb)
-	return kb, nil
+	return kb, emb, nil
 }
 
 // describes reports whether header is the one store carries. Then the file it
@@ -484,6 +509,12 @@ var newSearchRetriever = func(store index.Source, emb embed.Embedder) (retrieval
 		Sources:  []retrieval.Source{searchSource{store: store, emb: emb}},
 		Complete: completeFromContext,
 	})
+}
+
+// newMultiRetriever builds the one retriever that searches every knowledge
+// base of a request. A variable so a test can stand another one in.
+var newMultiRetriever = func(sources []retrieval.Source, emb embed.Embedder) (retrieval.TracedRetriever, error) {
+	return retrieval.New(retrieval.Options{Sources: sources, Complete: completeFromContext, Embedder: emb})
 }
 
 // searchSource is one knowledge base as the retrieval pipeline sees it. ID is
