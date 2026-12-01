@@ -15,6 +15,7 @@ type Result = engineIngest.Result
 type Source = engineIngest.Source
 type Strategy = engineIngest.Strategy
 
+var Check = engineIngest.Check
 var ChunkFile = engineIngest.ChunkFile
 var DefaultOptions = engineIngest.DefaultOptions
 var FileStateFor = engineIngest.FileStateFor
