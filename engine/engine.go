@@ -117,7 +117,7 @@ func Open(opts Options) (*Engine, error) {
 	return &Engine{
 		opts:        opts,
 		embedders:   make(map[embedKey]*embedEntry),
-		kbs:         newKBCache(),
+		kbs:         newKBCache(opts.MaxOpenKBs),
 		statusFiles: make(map[string]coldSources),
 		slots:       make(chan struct{}, opts.IndexSlots),
 	}, nil

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"os"
@@ -244,16 +245,18 @@ type KBStatus struct {
 }
 
 // kbCache is the knowledge bases the engine holds an index for in memory, by
-// the IndexPath each was resolved to. It only grows in this release: the bound
-// of Options.MaxOpenKBs and the eviction of the least recently used knowledge
-// base arrive with task 3.6.
+// the IndexPath each was resolved to. It is bounded by MaxOpenKBs: the least
+// recently used unpinned knowledge base is evicted, and one that is evicted is
+// loaded from its file on its next use.
 type kbCache struct {
 	mu  sync.Mutex
 	kbs map[string]*loadedKB
+	max int
+	lru *list.List // front is the most recently used
 }
 
-func newKBCache() *kbCache {
-	return &kbCache{kbs: make(map[string]*loadedKB)}
+func newKBCache(max int) *kbCache {
+	return &kbCache{kbs: make(map[string]*loadedKB), max: max, lru: list.New()}
 }
 
 // loadedKB is one knowledge base the engine has open.
@@ -286,6 +289,9 @@ type loadedKB struct {
 	building bool
 	journal  []updateDelta
 	readAt   map[string]index.FileState
+
+	elem   *list.Element // position in the LRU list
+	pinned int           // jobs in progress; a pinned entry is never evicted
 }
 
 // updateDelta is one update that succeeded while a build was running.
@@ -308,11 +314,44 @@ func (c *kbCache) get(res resolvedKB) *loadedKB {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if kb, ok := c.kbs[res.IndexPath]; ok {
+		c.lru.MoveToFront(kb.elem)
 		return kb
 	}
+	if c.max > 0 {
+		for len(c.kbs) >= c.max {
+			oldest := c.lru.Back()
+			if oldest == nil {
+				break
+			}
+			kb := oldest.Value.(*loadedKB)
+			if kb.pinned > 0 {
+				// Every entry is busy: let the cache grow for this moment
+				// rather than evict a job's knowledge base under it.
+				break
+			}
+			c.lru.Remove(oldest)
+			delete(c.kbs, kb.res.IndexPath)
+		}
+	}
 	kb := &loadedKB{res: res}
+	kb.elem = c.lru.PushFront(kb)
 	c.kbs[res.IndexPath] = kb
 	return kb
+}
+
+// pin and unpin mark a knowledge base as used by a job in progress. The
+// least-recently-used eviction never removes a pinned entry.
+func (c *kbCache) pin(kb *loadedKB) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kb.pinned++
+	c.lru.MoveToFront(kb.elem)
+}
+
+func (c *kbCache) unpin(kb *loadedKB) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	kb.pinned--
 }
 
 // lookup returns the entry of res, or nil when the engine has none. It makes
@@ -320,7 +359,11 @@ func (c *kbCache) get(res resolvedKB) *loadedKB {
 func (c *kbCache) lookup(res resolvedKB) *loadedKB {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.kbs[res.IndexPath]
+	kb := c.kbs[res.IndexPath]
+	if kb != nil {
+		c.lru.MoveToFront(kb.elem)
+	}
+	return kb
 }
 
 // live returns the live index of kb, or nil when kb is nil or holds none.
@@ -330,6 +373,9 @@ func (c *kbCache) live(kb *loadedKB) index.Source {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if kb.elem != nil {
+		c.lru.MoveToFront(kb.elem)
+	}
 	return kb.store
 }
 
@@ -352,6 +398,9 @@ func (c *kbCache) setLive(kb *loadedKB, store index.Source, emb embed.Embedder) 
 func (c *kbCache) open(kb *loadedKB) (openIndex, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if kb.elem != nil {
+		c.lru.MoveToFront(kb.elem)
+	}
 	if kb.store == nil {
 		return openIndex{}, nil
 	}

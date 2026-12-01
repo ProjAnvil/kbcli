@@ -223,6 +223,8 @@ func (e *Engine) Index(ctx context.Context, kb KB, opts IndexOptions, progress f
 		return IndexInfo{}, err
 	}
 	entry := e.kbs.get(res)
+	e.kbs.pin(entry)
+	defer e.kbs.unpin(entry)
 	entry.mu.Lock()
 	if err := e.checkOpen(); err != nil {
 		entry.mu.Unlock()
