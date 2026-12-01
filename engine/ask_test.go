@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProjAnvil/kbcli/engine/agent"
 	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/engine/enginetest"
+	"github.com/ProjAnvil/kbcli/engine/intent"
 	"github.com/ProjAnvil/kbcli/engine/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"
@@ -224,7 +226,7 @@ func askDocs(t *testing.T, e *Engine) KB {
 // noOutcome fails unless an Ask that returned err brought nothing back.
 func assertNoOutcome(t *testing.T, out Outcome, err error) {
 	t.Helper()
-	if out.Status != "" || out.Answer != "" || out.Hits != nil || out.Stages != nil || out.KBs != nil || out.Warnings != nil || out.ActiveLang != "" {
+	if out.Status != "" || out.Answer != "" || out.Hits != nil || out.Stages != nil || out.KBs != nil || out.Warnings != nil || out.ActiveLang != "" || out.Meta != (AnswerMeta{}) {
 		t.Errorf("Ask returned %+v with its error, want no outcome", out)
 	}
 	if err == nil {
@@ -1109,5 +1111,78 @@ func TestAskHitsAreTheEvidenceInCitationOrder(t *testing.T) {
 	}
 	if len(results) != 1 || !strings.Contains(results[0], "[2] "+out.Hits[1].Source) {
 		t.Errorf("the tool results the model saw are %q, want one that numbers %s as [2]", results, out.Hits[1].Source)
+	}
+}
+
+// TestAskOutcomeCarriesTheAnswerMeta pins that Ask hands the host the
+// diagnostics the agent made: the CLI and the TUI have always shown them, and
+// Task 1.11 dropped them at the engine boundary (ruling P89).
+func TestAskOutcomeCarriesTheAnswerMeta(t *testing.T) {
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := askDocs(t, e)
+
+	const answer = "The retry policy waits 200 milliseconds between two attempts [1]."
+	// The classifier is on, as it is by default: the scripted model routes
+	// the question and then answers it.
+	model := &askModel{rounds: []askRound{
+		say(`{"intent":"deep_rag","reason":"the question is complex"}`),
+		say(answer),
+	}}
+	req := askRequest(kb, model)
+	req.Options = QueryOptions{}
+	out := mustAsk(t, e, req, Hooks{})
+
+	const wantReason = "the question is complex"
+	if out.Meta.Intent != intent.DeepRAG || out.Meta.IntentReason != wantReason || out.Meta.IntentEngine != intent.EngineLLM {
+		t.Errorf("Outcome.Meta = %+v, want intent %q, reason %q and engine %q from the classifier", out.Meta, intent.DeepRAG, wantReason, intent.EngineLLM)
+	}
+	if out.Meta.Degraded || out.Meta.Reason != "" {
+		t.Errorf("Outcome.Meta = %+v, want the diagnostics of a grounded answer", out.Meta)
+	}
+	if out.ActiveLang != LangEn {
+		t.Errorf("ActiveLang = %q, want en: the language of the answer is carried with its meta", out.ActiveLang)
+	}
+}
+
+// TestAskOutcomeMetaMapsAgentDiagnostics covers every field of the mapping:
+// losing one of them silently changes `kbcli ask --json`.
+func TestAskOutcomeMetaMapsAgentDiagnostics(t *testing.T) {
+	in := agent.AnswerMeta{
+		Intent:        intent.DeepRAG,
+		IntentReason:  "complex question",
+		IntentEngine:  intent.EngineLLM,
+		Condensed:     true,
+		Original:      "what about it?",
+		Rewritten:     "what is the retry policy?",
+		Method:        "llm",
+		SearchQuery:   "retry policy 200ms",
+		QueryLang:     "zh",
+		KBLang:        "en",
+		Translated:    true,
+		TranslateFrom: "zh",
+		TranslateTo:   "en",
+		Degraded:      true,
+		Reason:        "llm_failed",
+	}
+	want := AnswerMeta{
+		Intent:        in.Intent,
+		IntentReason:  in.IntentReason,
+		IntentEngine:  in.IntentEngine,
+		Condensed:     in.Condensed,
+		Original:      in.Original,
+		Rewritten:     in.Rewritten,
+		Method:        in.Method,
+		SearchQuery:   in.SearchQuery,
+		QueryLang:     in.QueryLang,
+		KBLang:        in.KBLang,
+		Translated:    in.Translated,
+		TranslateFrom: in.TranslateFrom,
+		TranslateTo:   in.TranslateTo,
+		Degraded:      in.Degraded,
+		Reason:        in.Reason,
+	}
+	if got := answerMetaFrom(in); got != want {
+		t.Errorf("answerMetaFrom(%+v) = %+v, want %+v", in, got, want)
 	}
 }

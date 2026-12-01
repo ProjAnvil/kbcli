@@ -79,6 +79,45 @@ const (
 	StatusRefused    Status = "refused"
 )
 
+// AnswerMeta is the diagnostic context of one answer, as the engine hands it
+// to its host. The TUI shows these values in its status line and the CLI
+// reports them in `kbcli ask --json`, so they pass through unchanged: the
+// status of an Outcome is not enough to rebuild them (ruling P89). The facts,
+// session title and summary counts stay the host's own.
+type AnswerMeta struct {
+	Intent, IntentReason, IntentEngine       string
+	Condensed                                bool
+	Original, Rewritten, Method, SearchQuery string
+	QueryLang, KBLang                        string
+	Translated                               bool
+	TranslateFrom, TranslateTo               string
+	Degraded                                 bool
+	Reason                                   string
+}
+
+// answerMetaFrom copies the answer object's diagnostics into the engine's
+// public type. It is the only bridge between the two: adding a field here
+// means adding it to the copy as well.
+func answerMetaFrom(meta agent.AnswerMeta) AnswerMeta {
+	return AnswerMeta{
+		Intent:        meta.Intent,
+		IntentReason:  meta.IntentReason,
+		IntentEngine:  meta.IntentEngine,
+		Condensed:     meta.Condensed,
+		Original:      meta.Original,
+		Rewritten:     meta.Rewritten,
+		Method:        meta.Method,
+		SearchQuery:   meta.SearchQuery,
+		QueryLang:     meta.QueryLang,
+		KBLang:        meta.KBLang,
+		Translated:    meta.Translated,
+		TranslateFrom: meta.TranslateFrom,
+		TranslateTo:   meta.TranslateTo,
+		Degraded:      meta.Degraded,
+		Reason:        meta.Reason,
+	}
+}
+
 // Outcome is what a successful Ask returns.
 //
 // Hits is the evidence the answer is built on, in citation order: the passage
@@ -94,7 +133,8 @@ type Outcome struct {
 	Stages     []StageReport
 	KBs        []IndexInfo // in request order
 	Warnings   []Warning
-	ActiveLang Lang // the language this answer used; carry it into the next request
+	ActiveLang Lang       // the language this answer used; carry it into the next request
+	Meta       AnswerMeta // the answer's diagnostics; the zero value when no answer ran
 }
 
 // Ask answers a question from what a knowledge base's index holds: it
@@ -221,6 +261,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		Stages:     append([]StageReport{indexReport}, retriever.stages()...),
 		KBs:        []IndexInfo{searchedInfo(kb, opened, stale, options, notes)},
 		ActiveLang: Lang(answer.ActiveLang),
+		Meta:       answerMetaFrom(answer.Meta),
 	}
 	return out, nil
 }

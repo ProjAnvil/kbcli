@@ -158,32 +158,29 @@ func hostHits(hits []engine.Hit) []index.Hit {
 	return out
 }
 
-// metaFromOutcome derives the host's diagnostics from what an engine ask
-// reports: its stages say how retrieval ran, and its status says whether the
-// answer was grounded. The detailed text of the condense and translation
-// stages stays in the stage reports (ruling A10).
+// metaFromOutcome maps the engine's diagnostics to the host's meta one to
+// one. The stage reports say how retrieval ran and Status says how the answer
+// came about, but neither carries the intent, condense or translation detail
+// the TUI and `kbcli ask --json` show; those travel in Outcome.Meta (ruling
+// P89). The facts, session title and summary counts are the host's own and
+// are filled in by ask.
 func metaFromOutcome(out engine.Outcome) agent.AnswerMeta {
-	var meta agent.AnswerMeta
-	for _, stage := range out.Stages {
-		switch stage.Name {
-		case engine.StageCondense:
-			if stage.Ran == "llm" || stage.Ran == "rule" {
-				meta.Condensed = true
-				meta.Method = string(stage.Ran)
-			}
-		case engine.StageTranslation:
-			if stage.Ran == "applied" {
-				meta.Translated = true
-			}
-		case engine.StageRetrieval:
-			meta.Method = string(stage.Ran)
-		}
+	m := out.Meta
+	return agent.AnswerMeta{
+		Intent:        m.Intent,
+		IntentReason:  m.IntentReason,
+		IntentEngine:  m.IntentEngine,
+		Condensed:     m.Condensed,
+		Original:      m.Original,
+		Rewritten:     m.Rewritten,
+		Method:        m.Method,
+		SearchQuery:   m.SearchQuery,
+		QueryLang:     m.QueryLang,
+		KBLang:        m.KBLang,
+		Translated:    m.Translated,
+		TranslateFrom: m.TranslateFrom,
+		TranslateTo:   m.TranslateTo,
+		Degraded:      m.Degraded,
+		Reason:        m.Reason,
 	}
-	switch out.Status {
-	case engine.StatusRefused:
-		meta.Degraded, meta.Reason = true, "no_evidence"
-	case engine.StatusExtractive:
-		meta.Degraded, meta.Reason = true, "llm_failed"
-	}
-	return meta
 }

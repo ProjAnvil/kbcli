@@ -263,7 +263,7 @@ func TestAnswererCarriesTheLanguageAndPublishesTheMeta(t *testing.T) {
 		Status:     engine.StatusAnswered,
 		Answer:     "第一",
 		ActiveLang: "zh",
-		Stages:     []engine.StageReport{{Name: engine.StageCondense, Ran: "llm"}},
+		Meta:       engine.AnswerMeta{Condensed: true, Method: "llm"},
 	}
 	a := testAnswerer(t, cfg, agent.NewSink(), sess)
 	asMeta := a.(agent.MetaAnswerer)
@@ -272,7 +272,7 @@ func TestAnswererCarriesTheLanguageAndPublishesTheMeta(t *testing.T) {
 		t.Fatalf("first Ask: %v", err)
 	}
 	if meta := asMeta.LastMeta(); !meta.Condensed || meta.Method != "llm" || meta.FactsCount != 1 || !meta.HasSummary {
-		t.Errorf("LastMeta() = %+v, want the condense stage with one fact and a summary from the session", meta)
+		t.Errorf("LastMeta() = %+v, want the engine's condense detail with one fact and a summary from the session", meta)
 	}
 
 	if _, _, err := a.Ask(context.Background(), nil, "and 123?"); err != nil {
@@ -280,6 +280,75 @@ func TestAnswererCarriesTheLanguageAndPublishesTheMeta(t *testing.T) {
 	}
 	if got := stub.record(t, 1).req.ActiveLang; got != "zh" {
 		t.Errorf("the second request carried ActiveLang %q, want zh: the language of the answer before", got)
+	}
+}
+
+// TestAnswererPublishesTheEngineMeta pins the contract repair of ruling P89:
+// every diagnostic the engine reports reaches the TUI and `kbcli ask --json`
+// unchanged, while the session's counts remain the host's to fill.
+func TestAnswererPublishesTheEngineMeta(t *testing.T) {
+	cfg := testConfig(t)
+	sess := testSession(t, nil, session.Options{CompactAfterTurns: 1, RecentContextTurns: 1})
+	if n := sess.ExtractFacts(context.Background(), "we decided to use gRPC for the API"); n != 1 {
+		t.Fatalf("the session extracted %d facts, want 1", n)
+	}
+	sess.AddTurn("user", "first question")
+	sess.AddTurn("assistant", "first answer")
+	if !sess.Compact(context.Background()) {
+		t.Fatal("the session did not compact two turns with a threshold of one")
+	}
+
+	stub := &engineStub{sess: sess}
+	stubEngine(t, stub)
+	engineMeta := engine.AnswerMeta{
+		Intent:        "deep_rag",
+		IntentReason:  "complex question",
+		IntentEngine:  "llm",
+		Condensed:     true,
+		Original:      "what about it?",
+		Rewritten:     "what is the retry policy?",
+		Method:        "llm",
+		SearchQuery:   "retry policy 200ms",
+		QueryLang:     "zh",
+		KBLang:        "en",
+		Translated:    true,
+		TranslateFrom: "zh",
+		TranslateTo:   "en",
+		Degraded:      true,
+		Reason:        "llm_failed",
+	}
+	stub.outcome = engine.Outcome{
+		Status:     engine.StatusExtractive,
+		Answer:     "the fallback",
+		ActiveLang: "zh",
+		Meta:       engineMeta,
+	}
+	a := testAnswerer(t, cfg, agent.NewSink(), sess)
+	if _, _, err := a.Ask(context.Background(), nil, "重试策略是什么？"); err != nil {
+		t.Fatalf("Ask: %v", err)
+	}
+
+	want := agent.AnswerMeta{
+		Intent:        engineMeta.Intent,
+		IntentReason:  engineMeta.IntentReason,
+		IntentEngine:  engineMeta.IntentEngine,
+		Condensed:     engineMeta.Condensed,
+		Original:      engineMeta.Original,
+		Rewritten:     engineMeta.Rewritten,
+		Method:        engineMeta.Method,
+		SearchQuery:   engineMeta.SearchQuery,
+		QueryLang:     engineMeta.QueryLang,
+		KBLang:        engineMeta.KBLang,
+		Translated:    engineMeta.Translated,
+		TranslateFrom: engineMeta.TranslateFrom,
+		TranslateTo:   engineMeta.TranslateTo,
+		Degraded:      engineMeta.Degraded,
+		Reason:        engineMeta.Reason,
+		FactsCount:    1,
+		HasSummary:    true,
+	}
+	if got := a.(agent.MetaAnswerer).LastMeta(); got != want {
+		t.Errorf("LastMeta() = %+v, want %+v: the engine's diagnostics and the session's counts", got, want)
 	}
 }
 
@@ -292,7 +361,7 @@ func TestAnswererCancelledRunWritesNoAssistantTurn(t *testing.T) {
 	asMeta := a.(agent.MetaAnswerer)
 
 	stub.outcome = engine.Outcome{Status: engine.StatusAnswered, Answer: "answered", ActiveLang: "en",
-		Stages: []engine.StageReport{{Name: engine.StageCondense, Ran: "llm"}}}
+		Meta: engine.AnswerMeta{Condensed: true}}
 	if _, _, err := a.Ask(context.Background(), nil, "first question"); err != nil {
 		t.Fatalf("first Ask: %v", err)
 	}

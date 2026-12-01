@@ -1,6 +1,17 @@
 # engine
 // api of engine
 
+type AnswerMeta struct {
+	Intent, IntentReason, IntentEngine       string
+	Condensed                                bool
+	Original, Rewritten, Method, SearchQuery string
+	QueryLang, KBLang                        string
+	Translated                               bool
+	TranslateFrom, TranslateTo               string
+	Degraded                                 bool
+	Reason                                   string
+}
+
 func ApplyProfile(s Settings) (effective Settings, forced []PolicyNote)
 
 func ApplyProfileOptions(index IndexOptions, query QueryOptions) (IndexOptions, QueryOptions, []PolicyNote)
@@ -230,6 +241,7 @@ type Outcome struct {
 	KBs        []IndexInfo
 	Warnings   []Warning
 	ActiveLang Lang
+	Meta       AnswerMeta
 }
 
 const (
