@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProjAnvil/kbcli/engine/enginetest"
 	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
@@ -373,6 +374,135 @@ func TestAskNilModelIsModelRequired(t *testing.T) {
 	}
 	if n := loader.count() - loads; n != 0 {
 		t.Errorf("the loader was called %d times, want 0: a request without its model loads nothing", n)
+	}
+}
+
+// The system prompts an intent model is asked with: the classification of the
+// question, and the direct answer to a greeting or smalltalk.
+const (
+	classifyPrompt = "Classify the user message"
+	directPrompt   = "Reply directly, briefly and friendly"
+)
+
+// TestAskIntentModelServesTheIntentStages pins ruling 13: a request may name,
+// apart from the model that writes the answer, the model that classifies its
+// question and answers a greeting. When it does, that model and no other is
+// asked for them; when it does not, the answer's model serves them as it always
+// has.
+func TestAskIntentModelServesTheIntentStages(t *testing.T) {
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := askDocs(t, e)
+	const answer = "The retry policy waits 200 milliseconds between two attempts [1]."
+	const greeting = "Hello! How can I help?"
+
+	// calledWith fails unless model was called once per prompt, in order and
+	// no more, each call made with a system prompt holding its prompt.
+	calledWith := func(t *testing.T, model *enginetest.Model, name string, prompts ...string) []enginetest.Call {
+		t.Helper()
+		calls := model.Calls()
+		if len(calls) != len(prompts) {
+			t.Fatalf("the %s model was called %d times, want %d", name, len(calls), len(prompts))
+		}
+		for i, prompt := range prompts {
+			if !strings.Contains(calls[i].System, prompt) {
+				t.Errorf("call %d of the %s model was made with the system prompt %q, want one holding %q", i+1, name, calls[i].System, prompt)
+			}
+		}
+		return calls
+	}
+
+	t.Run("the intent prompt reaches the intent model alone", func(t *testing.T) {
+		chat := enginetest.NewModel().Default(answer)
+		intent := enginetest.NewModel().On(classifyPrompt, enginetest.Script{Content: `{"intent":"deep_rag","reason":"test"}`})
+		req := askRequest(kb, chat)
+		req.IntentModel, req.Options = intent, QueryOptions{} // the classifier on, as it is by default
+		out := mustAsk(t, e, req, Hooks{})
+		if out.Status != StatusAnswered || out.Answer != answer {
+			t.Errorf("Ask returned status %s with the answer %q, want %s with the chat model's answer", out.Status, out.Answer, StatusAnswered)
+		}
+		if calls := calledWith(t, intent, "intent", classifyPrompt); !strings.Contains(calls[0].User, req.Question) {
+			t.Errorf("the intent model was asked about %q, want the question %q", calls[0].User, req.Question)
+		}
+		// The chat model writes the answer and nothing else.
+		calls := chat.Calls()
+		if len(calls) != 1 {
+			t.Fatalf("the chat model was called %d times, want once: for the answer alone", len(calls))
+		}
+		if strings.Contains(calls[0].System, classifyPrompt) {
+			t.Errorf("the chat model was asked with the classification prompt %q, want the answer's", calls[0].System)
+		}
+	})
+
+	t.Run("a greeting is answered by the intent model", func(t *testing.T) {
+		chat := enginetest.NewModel().Default(answer)
+		intent := enginetest.NewModel().
+			On(classifyPrompt, enginetest.Script{Content: `{"intent":"direct","reason":"test"}`}).
+			On(directPrompt, enginetest.Script{Content: greeting})
+		req := askRequest(kb, chat)
+		req.IntentModel, req.Options, req.Question = intent, QueryOptions{}, "hello"
+		out := mustAsk(t, e, req, Hooks{})
+		if out.Status != StatusAnswered || out.Answer != greeting {
+			t.Errorf("Ask returned status %s with the answer %q, want %s with the intent model's greeting %q", out.Status, out.Answer, StatusAnswered, greeting)
+		}
+		// The intent model classifies the greeting and then answers it.
+		if calls := calledWith(t, intent, "intent", classifyPrompt, directPrompt); calls[1].User != "hello" {
+			t.Errorf("the intent model was asked to answer %q, want the greeting %q", calls[1].User, "hello")
+		}
+		if calls := chat.Calls(); len(calls) != 0 {
+			t.Errorf("the chat model was called %d times for a greeting, want none: the intent model answers it", len(calls))
+		}
+	})
+
+	t.Run("with no intent model the chat model classifies and answers a greeting", func(t *testing.T) {
+		chat := &askModel{rounds: []askRound{
+			say(`{"intent":"direct","reason":"test"}`),
+			say(greeting),
+		}}
+		req := askRequest(kb, chat)
+		req.Options, req.Question = QueryOptions{}, "hello"
+		out := mustAsk(t, e, req, Hooks{})
+		if out.Status != StatusAnswered || out.Answer != greeting {
+			t.Errorf("Ask returned status %s with the answer %q, want %s with the model's greeting %q", out.Status, out.Answer, StatusAnswered, greeting)
+		}
+		if got := chat.callCount(); got != 2 {
+			t.Fatalf("the model was called %d times, want 2: the classification, then the direct answer", got)
+		}
+		if system := chat.call(t, 0).system; !strings.Contains(system, classifyPrompt) {
+			t.Errorf("the first call's system prompt is %q, want the classification of the question", system)
+		}
+		if system := chat.call(t, 1).system; !strings.Contains(system, directPrompt) {
+			t.Errorf("the second call's system prompt is %q, want the direct answer to the greeting", system)
+		}
+		if len(out.Hits) != 0 {
+			t.Errorf("Ask returned %d hits for a greeting, want none: the knowledge base is not searched", len(out.Hits))
+		}
+	})
+}
+
+// TestAskIntentModelNeedsAModel pins that an intent model stands in for the
+// answer's model in no case: a request without a Model is MODEL_REQUIRED
+// whatever else it names, and nothing is asked of the intent model.
+func TestAskIntentModelNeedsAModel(t *testing.T) {
+	loader := stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := askDocs(t, e)
+	loads := loader.count()
+
+	intent := enginetest.NewModel().Default("unused")
+	req := askRequest(kb, nil)
+	req.IntentModel = intent
+	out, err := e.Ask(context.Background(), req, Hooks{})
+	assertNoOutcome(t, out, err)
+	got := assertError(t, err, CodeModelRequired, "")
+	if got.Stage != "" || got.Cause == nil {
+		t.Errorf("Ask without a Model returned %v, want MODEL_REQUIRED with no stage, nothing having run, and a cause", err)
+	}
+	if n := loader.count() - loads; n != 0 {
+		t.Errorf("the loader was called %d times, want 0: a request without its model loads nothing", n)
+	}
+	if calls := intent.Calls(); len(calls) != 0 {
+		t.Errorf("the intent model was called %d times, want none: nothing runs", len(calls))
 	}
 }
 

@@ -18,15 +18,16 @@ import (
 // options carry what the request would index with only through the profile:
 // an ask never builds anything.
 type AskRequest struct {
-	KBs        []KB // one or more
-	Question   string
-	History    []Turn
-	Context    string             // optional text the host supplies from its own conversation memory; placed before the evidence
-	ActiveLang Lang               // the answer language carried from the previous turn; "" = none
-	Model      language.ChatModel // required
-	Profile    Profile
-	Options    QueryOptions
-	Policy     Policy
+	KBs         []KB // one or more
+	Question    string
+	History     []Turn
+	Context     string             // optional text the host supplies from its own conversation memory; placed before the evidence
+	ActiveLang  Lang               // the answer language carried from the previous turn; "" = none
+	Model       language.ChatModel // required
+	IntentModel language.ChatModel // optional; nil = Model. The intent classifier and the direct answer use it (spec §19 ruling 13)
+	Profile     Profile
+	Options     QueryOptions
+	Policy      Policy
 }
 
 // The tools an answer can call, as OnTool names them, and the phases a tool
@@ -105,15 +106,17 @@ type Outcome struct {
 // than one, is INVALID_ARGUMENT, as an ask over several arrives with task 4.4
 // (ruling P78). So are a blank Question, an unknown Profile or Policy, and a
 // value of an Options field the contract does not list; a nil Model is
-// MODEL_REQUIRED. None of them resolves or loads anything. PolicyStrict is
-// refused the same way until the phase 2 task that brings strict asking
-// (ruling P80).
+// MODEL_REQUIRED, which an IntentModel does not stand in for. None of them
+// resolves or loads anything. PolicyStrict is refused the same way until the
+// phase 2 task that brings strict asking (ruling P80).
 //
 // The index is loaded as a Search loads it: with the embedder recorded in its
 // file, never downloaded, and with the same errors naming the knowledge base
 // and the index stage. The ask's options reach the retrieval pipeline of the
 // answer's own retrieval and of every kb_search call; the request's Model
-// serves them as it serves the classifier and the agent.
+// serves them as it serves the agent, and the intent classifier and the direct
+// answer to a greeting run on IntentModel when the request names one, and on
+// Model otherwise (spec §19 ruling 13).
 //
 // Under PolicyLenient, which is the only policy served, a stage that cannot
 // run falls back and its StageReport says why, and so does the answer: when
@@ -167,9 +170,13 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		}
 	}
 	run, err := agent.NewAnswer(agent.AnswerOptions{
-		Model:                req.Model,
-		Retriever:            retriever,
-		Classifier:           intent.New(string(options.IntentMode), string(options.Language), intent.CompleteFunc(completeWith(req.Model))),
+		Model:       req.Model,
+		IntentModel: req.IntentModel,
+		Retriever:   retriever,
+		// The classifier runs on the request's IntentModel when it names one,
+		// and on its Model otherwise, as the direct answer does (spec §19
+		// ruling 13).
+		Classifier:           intent.New(string(options.IntentMode), string(options.Language), intent.CompleteFunc(completeWith(intentModelOf(req)))),
 		Root:                 kb.Root,
 		FSDeny:               options.FSDeny,
 		Agent:                options.Agent,
@@ -230,6 +237,16 @@ func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
 		}
 		return nil
 	})
+}
+
+// intentModelOf is the model the intent stages of an ask run on: the request's
+// IntentModel, and its Model when it names none (spec §19 ruling 13). The
+// answer's model, the retrieval stages and the agent keep Model.
+func intentModelOf(req AskRequest) language.ChatModel {
+	if req.IntentModel != nil {
+		return req.IntentModel
+	}
+	return req.Model
 }
 
 // askStatus says how an answer came about, from what the answer reports of
