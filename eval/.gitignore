@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 results/*.json
 .deepeval/
+.cache/
 
 # Downloaded corpora are fetched on demand; the smoke fixture stays tracked.
 datasets/miracl*/

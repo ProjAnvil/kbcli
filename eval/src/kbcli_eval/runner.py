@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import cache as cache_mod
 from .config import Settings
 from .dataset import Dataset, Query, materialize
 
@@ -87,28 +88,36 @@ def execute(dataset: Dataset, settings: Settings) -> RunResult:
     work, temporary = make_workdir(settings)
     config_file = work / "config.yaml"
     child_env = settings.child_env(config_file)
-    corpus_dir = work / "corpus"
-    mapping = materialize(dataset, corpus_dir)
-
-    index = (
-        Path(settings.reuse_index).resolve()
-        if settings.reuse_index
-        else work / "index.kbvec"
-    )
-    if not settings.reuse_index:
-        run_command(
-            [
-                settings.kbcli,
-                "index",
-                str(corpus_dir),
-                "--out",
-                str(index),
-                "--yes",
-            ],
-            child_env,
-        )
 
     version = run_command([settings.kbcli, "version"], child_env).strip()
+
+    if settings.reuse_index:
+        index = Path(settings.reuse_index).resolve()
+        cache_dir = index.parent
+        manifest = cache_dir / "manifest.json"
+        if manifest.is_file():
+            mapping = json.loads(manifest.read_text(encoding="utf-8"))
+        else:
+            mapping = {
+                f"{i:06d}.md": str(doc.get("id", i))
+                for i, doc in enumerate(dataset.corpus)
+            }
+            manifest.write_text(
+                json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+    else:
+        cache_dir = cache_mod.cache_root(Path(__file__).resolve().parents[2], dataset)
+        corpus_dir = cache_dir / "documents"
+        mapping = materialize(dataset, corpus_dir)
+        index = cache_dir / "index.kbvec"
+        expected = cache_mod.fingerprint(dataset, settings, version)
+        fresh = cache_mod.is_fresh(cache_dir, expected) and not settings.force_reindex
+        if not fresh:
+            run_command(
+                [settings.kbcli, "index", str(corpus_dir), "--out", str(index), "--yes"],
+                child_env,
+            )
+            cache_mod.write_fingerprint(cache_dir, expected)
     results: list[QueryResult] = []
     for query in dataset.queries:
         if query.id not in dataset.qrels:
@@ -165,7 +174,7 @@ def execute(dataset: Dataset, settings: Settings) -> RunResult:
             )
         )
 
-    (work / "manifest.json").write_text(
+    (cache_dir / "manifest.json").write_text(
         json.dumps(mapping, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     if temporary:

@@ -23,6 +23,7 @@ cd .. && go build -o /tmp/kbcli-eval-bin ./cmd/kbcli
 
 ```bash
 uv run eval run --dataset <dir> --kbcli <bin> [--top-k N] [--answers] [--semantic]
+uv run eval run --dataset <dir> --kbcli <bin> --force-reindex
 uv run eval baseline --report <report.json> --out <baseline.json>
 uv run eval gate --report <report.json> --baseline <baseline.json> [--tolerance F]
 ```
@@ -51,6 +52,22 @@ KBCLI_MODEL=qwen-plus
 `KBCLI_CONFIG_FILE` 指向隔离配置，位于临时工作目录。不写用户 `~/.kbcli/config.yaml`。
 
 可用键见 `kbcli config keys`。env 名为 `KBCLI_` + 大写键名。`api_key` → `KBCLI_API_KEY`。
+
+## 索引缓存
+
+索引缓存在 `.cache/<dataset>/`，含固定路径的 `documents/`、`index.kbvec`、`fingerprint.json`。
+
+指纹覆盖 corpus 内容、`KBCLI_EMBEDDER` / `EMBED_MODEL` / `CHUNK_SIZE` / `CHUNK_OVERLAP` / `SECTION_SIZE` / `CHUNK_STRATEGY`、kbcli 版本。命中则跳过 index。
+
+```bash
+uv run eval run --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin
+# 第二次运行不重建索引
+uv run eval run --dataset datasets/smoke --kbcli /tmp/kbcli-eval-bin --force-reindex
+```
+
+`--reuse-index <path>` 直接指定已有 `.kbvec`，跳过构建和指纹校验。
+
+`.cache/` 已 gitignore。下载语料放 `datasets/<name>/documents/`，同样忽略。
 
 ## 数据集格式
 

@@ -24,6 +24,7 @@ class Settings:
     intent: str
     workdir: Path | None
     reuse_index: str | None
+    force_reindex: bool
     source_is_docid: bool
     baseline: Path | None
     tolerance: float

@@ -110,6 +110,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         intent=args.intent,
         workdir=Path(args.workdir).resolve() if args.workdir else None,
         reuse_index=args.reuse_index,
+        force_reindex=args.force_reindex,
         source_is_docid=args.source_is_docid,
         baseline=Path(args.baseline).resolve() if args.baseline else None,
         tolerance=args.tolerance,
@@ -209,6 +210,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--semantic", action="store_true", help="run DeepEval semantic metrics")
     run.add_argument("--workdir")
     run.add_argument("--reuse-index")
+    run.add_argument("--force-reindex", action="store_true",
+                     help="rebuild the cached index even if the fingerprint matches")
     run.add_argument("--source-is-docid", action="store_true")
     run.add_argument("--baseline")
     run.add_argument("--tolerance", type=float, default=0.0)
