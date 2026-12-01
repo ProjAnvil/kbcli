@@ -224,25 +224,6 @@ func TestSearchSeveralKBsWaitForPhase4(t *testing.T) {
 	}
 }
 
-func TestStrictIsRejectedUntilPhase2(t *testing.T) {
-	// remove in task 2.1
-	stubLoader(t, nil)
-	e := mustOpen(t, Options{})
-	kb := KB{ID: kbID, Root: searchDocs(t)}
-	indexed(t, e, kb.Root, "v1")
-
-	req := lenient(kb, "retry policy")
-	req.Policy = PolicyStrict
-	out, err := e.Search(context.Background(), req)
-	if out.Hits != nil || out.KBs != nil || out.Stages != nil {
-		t.Errorf("Search under strict returned %+v, want no outcome until task 2.1", out)
-	}
-	got := assertError(t, err, CodeInvalidArgument, "")
-	if got.Cause == nil || !strings.Contains(got.Cause.Error(), "strict") {
-		t.Errorf("the cause is %v, want one that says the strict policy is not served yet", got.Cause)
-	}
-}
-
 func TestSearchWithAnEmptyPolicyRunsLenient(t *testing.T) {
 	// Ruling P73: an empty Policy reads as PolicyLenient, as an empty Profile
 	// reads as ProfileLite. A host that fills nothing gets kbcli's defaults.

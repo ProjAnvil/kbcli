@@ -273,6 +273,15 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 // Model, refused once the policy is known and before the options are read.
 func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
 	return checkRequest("AskRequest", len(req.KBs), "Question", req.Question, req.Profile, req.Policy, req.Options, func() error {
+		// Task 2.3 brings strict asking with the generation stage report. A
+		// strict search already runs (task 2.1), but an Ask must not take a
+		// route that cannot yet judge generation.
+		if req.Policy == PolicyStrict {
+			return &Error{
+				Code:  CodeInvalidArgument,
+				Cause: errors.New("Policy \"strict\" is not available for Ask in this version"),
+			}
+		}
 		if req.Model == nil {
 			return &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
 		}

@@ -84,7 +84,7 @@ type SearchOutcome struct {
 // one, is INVALID_ARGUMENT, as one search over several arrives with task 4.2.
 // So are a blank Query, an unknown Profile or Policy, and a value of an
 // Options field the contract does not list. None of them resolves or loads
-// anything. PolicyStrict is refused the same way until task 2.1.
+// anything.
 //
 // The knowledge base is searched with the embedder recorded in its file,
 // whatever the Profile, which never chooses it (spec §19 ruling 3). So the
@@ -103,6 +103,13 @@ type SearchOutcome struct {
 // hits is a normal return (ruling 1). A recorded embedder or ingest setting
 // that differs from what the profile would index with is no error either: the
 // knowledge base's IndexInfo names it in StaleFields.
+//
+// Under PolicyStrict the first stage that did not run as configured fails the
+// call with no outcome: a stale ingest setting is INDEX_INCOMPATIBLE in the
+// index stage, and a stage that fell back is STAGE_FAILED, or MODEL_REQUIRED
+// when the request had no Model. An embedder that differs from the request's
+// is a warning under either policy (ruling 3), and zero hits is still a
+// normal return (ruling 1).
 //
 // SearchOutcome.Stages holds the index stage and then condense, translation,
 // transform, retrieval and rerank, in the order they ran: never generation,
@@ -133,6 +140,10 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchOutcome, 
 	if err != nil {
 		return SearchOutcome{}, err
 	}
+	if got, _ := policyOf(req.Policy); got == PolicyStrict && staleIngestFields(stale) {
+		return SearchOutcome{}, indexRefused(CodeIndexIncompatible, res.ID,
+			fmt.Errorf("the index of %s was built with other ingest settings: %s", res.IndexPath, strings.Join(stale, ", ")))
+	}
 
 	// The pipeline, with the request's settings and model.
 	turns := make([]retrieval.Turn, len(req.History))
@@ -147,6 +158,14 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchOutcome, 
 	}
 	if err := canceled(ctx, res.ID); err != nil {
 		return SearchOutcome{}, err
+	}
+	if got, _ := policyOf(req.Policy); got == PolicyStrict {
+		if strictErr := strictSearchError(result.Runs, req.Model == nil); strictErr != nil {
+			for _, run := range result.Runs {
+				reportStage(req.OnStage, stageFrom(run))
+			}
+			return SearchOutcome{}, strictErr
+		}
 	}
 
 	out := SearchOutcome{
@@ -190,9 +209,9 @@ func checkSearchRequest(req SearchRequest) (QueryOptions, []PolicyNote, error) {
 //
 // It refuses, in this order: a request that holds other than exactly one
 // knowledge base; one whose field holds no text; a policy that is neither of
-// the two, and the strict one, which this version does not serve; what extra
-// refuses, when it is not nil; and a value of an Options field the contract
-// does not list. Every error is INVALID_ARGUMENT but what extra returns.
+// the two; what extra refuses, when it is not nil; and a value of an Options
+// field the contract does not list. Every error is INVALID_ARGUMENT but what
+// extra returns.
 //
 // request names the request's type in an error, as its declaration does;
 // kbs is how many knowledge bases the request holds; field is the name of the
@@ -209,15 +228,8 @@ func checkRequest(request string, kbs int, field, text string, profile Profile, 
 	if strings.TrimSpace(text) == "" {
 		return QueryOptions{}, nil, &Error{Code: CodeInvalidArgument, Cause: errors.New(request + "." + field + " is blank")}
 	}
-	got, err := policyOf(policy)
-	if err != nil {
+	if _, err := policyOf(policy); err != nil {
 		return QueryOptions{}, nil, err
-	}
-	if got == PolicyStrict {
-		return QueryOptions{}, nil, &Error{
-			Code:  CodeInvalidArgument,
-			Cause: errors.New("Policy \"strict\" is not available in this version"),
-		}
 	}
 	if extra != nil {
 		if err := extra(); err != nil {
