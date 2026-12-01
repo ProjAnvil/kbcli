@@ -32,11 +32,13 @@ const (
 	agentDeep  = "deep"
 )
 
-// The phases of a tool event: a tool call starts, and then ends or fails.
+// The phases of a tool event: a tool call starts, and then ends, fails or is
+// denied by FSDeny.
 const (
-	toolStart = "start"
-	toolEnd   = "end"
-	toolError = "error"
+	toolStart  = "start"
+	toolEnd    = "end"
+	toolError  = "error"
+	toolDenied = "denied"
 )
 
 // invoker is the narrow slice of *agents.Agent the answer needs. Keeping it a
@@ -80,10 +82,10 @@ type AnswerOptions struct {
 	// written <ID>/<Source>. With one root the tools keep bare paths.
 	Root  string
 	Roots []Root
-	// FSDeny names path fragments, slash-separated and relative to Root, that
-	// the file tools must not read. Nothing enforces it in this release: an
-	// empty list keeps today's fixed skip lists, and no tool ever reports
-	// "denied". Task 4.4 enforces it in the file tools (ledger ruling P84).
+	// FSDeny names path fragments, slash-separated and relative to each root,
+	// that the file tools must not read. A denied call reports "denied" and
+	// returns an error result to the model; an empty list keeps today's fixed
+	// skip lists (ledger ruling P84).
 	FSDeny []string
 	// Agent is "react" or "deep"; "" is "react".
 	Agent string
@@ -307,12 +309,12 @@ func (a *answer) publish(hits []index.Hit) {
 // Root is empty or is no folder.
 func (a *answer) fsTools() []coretools.Tool {
 	if len(a.opts.Roots) > 0 {
-		return fsToolsMulti(a.opts.Roots)
+		return fsToolsMulti(a.opts.Roots, a.opts.FSDeny...)
 	}
 	if a.opts.Root == "" {
 		return nil
 	}
-	return fsTools(a.opts.Root)
+	return fsTools(a.opts.Root, a.opts.FSDeny...)
 }
 
 // reportedTools wraps simple tools so that each call is reported under the
@@ -325,7 +327,11 @@ func reportedTools(tools []coretools.Tool, report func(name, input, phase string
 			report(name, input, toolStart, nil)
 			res, err := inner.Invoke(ctx, map[string]any{"tool_input": input})
 			if err != nil {
-				report(name, input, toolError, err)
+				if errors.Is(err, errFSDenied) {
+					report(name, input, toolDenied, err)
+				} else {
+					report(name, input, toolError, err)
+				}
 				return coretools.Result{}, err
 			}
 			report(name, input, toolEnd, nil)

@@ -40,8 +40,8 @@ type AskRequest struct {
 }
 
 // The tools an answer can call, as OnTool names them, and the phases a tool
-// call is reported in: it starts, and then ends or fails. "denied" is never
-// reported in this release (ledger ruling P84).
+// call is reported in: it starts, and then ends, fails or is denied by FSDeny
+// (ledger ruling P84).
 const (
 	ToolKbSearch = "kb_search"
 	ToolLS       = "ls"

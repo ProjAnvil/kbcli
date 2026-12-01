@@ -3,10 +3,12 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -38,18 +40,128 @@ type fsRoot struct {
 	path string // resolved, absolute
 }
 
+// errFSDenied marks a file tool call rejected by FSDeny. reportedTools turns
+// it into a "denied" tool event; the error itself becomes the error result
+// the model receives in place of the file's content.
+var errFSDenied = errors.New("path is denied by FSDeny")
+
+// fsDenyFragments normalizes FSDeny entries to slash-separated paths relative
+// to a root. Empty entries are dropped; "." names the root itself.
+func fsDenyFragments(deny []string) []string {
+	var out []string
+	for _, f := range deny {
+		f = strings.ReplaceAll(strings.TrimSpace(f), "\\", "/")
+		if f == "" {
+			continue
+		}
+		clean := strings.TrimPrefix(path.Clean(f), "/")
+		if clean == "." {
+			clean = ""
+		}
+		out = append(out, clean)
+	}
+	return out
+}
+
+// fsSlashRel cleans a path into the slash-separated form the fragments use.
+func fsSlashRel(rel string) string {
+	rel = filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
+	for strings.HasPrefix(rel, "./") {
+		rel = strings.TrimPrefix(rel, "./")
+	}
+	return rel
+}
+
+// fsDenyMatches reports whether rel equals a fragment or lies under one. The
+// match is on whole path segments, so "secret" does not deny "secretary.md".
+func fsDenyMatches(fragments []string, rel string) bool {
+	rel = fsSlashRel(rel)
+	for _, f := range fragments {
+		if f == "" || rel == f || strings.HasPrefix(rel, f+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// fsDenyResolvedRel is the symlink-resolved path of rel under root, in the
+// slash-separated form used by the deny fragments. fsResolve rejects links
+// that leave the root; this is best-effort for walking tools, which do not
+// otherwise resolve the files they visit.
+func fsDenyResolvedRel(root, rel string) string {
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if target, err := filepath.EvalSymlinks(p); err == nil {
+		if r, err := filepath.Rel(root, target); err == nil {
+			return filepath.ToSlash(r)
+		}
+	}
+	return filepath.ToSlash(filepath.Clean(rel))
+}
+
+// fsDenyTouches reports whether a path, as supplied or as resolved through
+// symlinks, is denied.
+func fsDenyTouches(fragments []string, root, rel string) bool {
+	if len(fragments) == 0 {
+		return false
+	}
+	return fsDenyMatches(fragments, rel) || fsDenyMatches(fragments, fsDenyResolvedRel(root, rel))
+}
+
+// fsDenyResolved matches the resolved path fsResolve already returned.
+func fsDenyResolved(fragments []string, root, rel, resolved string) bool {
+	if len(fragments) == 0 {
+		return false
+	}
+	if fsDenyMatches(fragments, rel) {
+		return true
+	}
+	r, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return false
+	}
+	return fsDenyMatches(fragments, r)
+}
+
+// fsDenyError is the error a denied tool returns. The denial is reported as a
+// "denied" event by reportedTools, not as an ordinary tool error.
+func fsDenyError(tool, input string) error {
+	return fmt.Errorf("%s %q: %w", tool, input, errFSDenied)
+}
+
+// fsDenyGlob reports whether a pattern's fixed directory prefix is denied,
+// even when no file in it matches the pattern.
+func fsDenyGlob(fragments []string, pattern string) bool {
+	if len(fragments) == 0 {
+		return false
+	}
+	prefix := fsSlashRel(pattern)
+	if i := strings.IndexAny(prefix, "*?"); i >= 0 {
+		prefix = prefix[:i]
+	}
+	if i := strings.LastIndex(prefix, "/"); i >= 0 {
+		prefix = prefix[:i]
+	} else {
+		prefix = ""
+	}
+	return prefix != "" && fsDenyMatches(fragments, prefix)
+}
+
 // fsTools builds read-only tools scoped to one root. Every path is resolved
 // inside the root, including through symlinks, so the agent cannot read
-// outside the indexed workspace. A root that does not exist or is not a
-// directory yields no tools; the kb_search tool still works.
-func fsTools(root string) []coretools.Tool {
-	return fsToolsMulti([]Root{{Path: root}})
+// outside the indexed workspace. deny holds FSDeny fragments relative to the
+// root. A root that does not exist or is not a directory yields no tools; the
+// kb_search tool still works.
+func fsTools(root string, deny ...string) []coretools.Tool {
+	return fsToolsMulti([]Root{{Path: root}}, deny...)
 }
 
 // fsToolsMulti builds the same tools across several roots. With more than one
 // root every path must name one of them (`docs/README.md`); `ls` with an empty
 // input lists the root IDs. With one root the tools keep taking bare paths.
-func fsToolsMulti(roots []Root) []coretools.Tool {
+// Deny fragments are relative to each root, whatever the form of the tool's
+// path. An empty deny keeps the fixed skip lists below.
+func fsToolsMulti(roots []Root, deny ...string) []coretools.Tool {
+	fragments := fsDenyFragments(deny)
 	var valid []fsRoot
 	for _, r := range roots {
 		abs, err := filepath.Abs(r.Path)
@@ -114,6 +226,9 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 			if err != nil {
 				return coretools.Result{}, err
 			}
+			if fsDenyResolved(fragments, root.path, rel, dir) {
+				return coretools.Result{}, fsDenyError("ls", input)
+			}
 			return fsList(dir, input)
 		})
 
@@ -127,6 +242,9 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 			p, err := fsResolve(root.path, rel)
 			if err != nil {
 				return coretools.Result{}, err
+			}
+			if fsDenyResolved(fragments, root.path, rel, p) {
+				return coretools.Result{}, fsDenyError("read_file", input)
 			}
 			return fsRead(p, input)
 		})
@@ -149,12 +267,16 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 			if err != nil {
 				return coretools.Result{}, err
 			}
+			if fsDenyGlob(fragments, rel) {
+				return coretools.Result{}, fsDenyError("glob", input)
+			}
 			prefix := ""
 			if multi {
 				prefix = root.id + "/"
 			}
 			var out []string
 			seen := 0
+			denied := false
 			_ = filepath.WalkDir(root.path, func(p string, d fs.DirEntry, err error) error {
 				if err != nil {
 					return nil
@@ -178,10 +300,17 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 					return nil
 				}
 				if re.MatchString(relSlash) {
+					if fsDenyTouches(fragments, root.path, relPath) {
+						denied = true
+						return filepath.SkipAll
+					}
 					out = append(out, prefix+relSlash)
 				}
 				return nil
 			})
+			if denied {
+				return coretools.Result{}, fsDenyError("glob", input)
+			}
 			if len(out) == 0 {
 				return coretools.Result{Content: "(no matching files)"}, nil
 			}
@@ -212,6 +341,9 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 			if err != nil {
 				return coretools.Result{}, err
 			}
+			if fsDenyResolved(fragments, root.path, rel, base) {
+				return coretools.Result{}, fsDenyError("grep", input)
+			}
 			prefix := ""
 			if multi {
 				prefix = root.id + "/"
@@ -219,6 +351,7 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 			var b strings.Builder
 			matches := 0
 			seen := 0
+			denied := false
 			_ = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
 				if err != nil {
 					return nil
@@ -227,6 +360,10 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 					relPath, err := filepath.Rel(root.path, p)
 					if err == nil && fsSkipDir(relPath) {
 						return filepath.SkipDir
+					}
+					if err == nil && fsDenyTouches(fragments, root.path, relPath) {
+						denied = true
+						return filepath.SkipAll
 					}
 					return nil
 				}
@@ -237,6 +374,10 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 				relPath, err := filepath.Rel(root.path, p)
 				if err != nil || fsSkipFile(filepath.Base(relPath)) {
 					return nil
+				}
+				if fsDenyTouches(fragments, root.path, relPath) {
+					denied = true
+					return filepath.SkipAll
 				}
 				data, err := os.ReadFile(p)
 				if err != nil || fsIsBinary(data) {
@@ -254,6 +395,9 @@ func fsToolsMulti(roots []Root) []coretools.Tool {
 				}
 				return nil
 			})
+			if denied {
+				return coretools.Result{}, fsDenyError("grep", input)
+			}
 			if matches == 0 {
 				return coretools.Result{Content: "(no matches)"}, nil
 			}
