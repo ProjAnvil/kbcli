@@ -488,6 +488,24 @@ func (m *Model) Capabilities() language.ChatModelCapabilities
 
 func (m *Model) Default(content string) *Model
 
+func Failing(stage string) *Model
+
+const (
+	FaultIntent      = "intent"
+	FaultCondense    = "condense"
+	FaultTranslation = "translation"
+	FaultTransform   = "transform"
+	FaultRerank      = "rerank"
+	FaultGeneration  = "generation"
+	FaultGenStream   = "generation_stream"
+)
+
+type Faults struct{}
+
+func Fixture(dir string) error
+
+func History() []engine.Turn
+
 func (m *Model) InputSchema() schema.Schema
 
 func (m *Model) Invoke(ctx context.Context, input []messages.Message, opts ...runnables.Option) (messages.Message, error)
@@ -501,6 +519,8 @@ func (m *Model) On(systemSubstring string, s Script) *Model
 
 func (m *Model) OutputSchema() schema.Schema
 
+func RunStrictMatrix(t testing.TB, w Wiring)
+
 type Script struct {
 	Content string
 	Stream  []string
@@ -508,6 +528,12 @@ type Script struct {
 }
 
 func (m *Model) Stream(ctx context.Context, input []messages.Message, opts ...runnables.Option) (runnables.Stream[messages.Message], error)
+
+type Wiring struct {
+	Engine  *engine.Engine
+	KB      engine.KB
+	Options engine.QueryOptions
+}
 
 # catalog
 [

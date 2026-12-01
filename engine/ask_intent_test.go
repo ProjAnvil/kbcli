@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/engine/enginetest"
 	"github.com/ProjAnvil/kbcli/engine/intent"
+	enginetest "github.com/ProjAnvil/kbcli/engine/internal/testmodel"
 )
 
 // intentFailingModel fails only the classification prompt and answers every

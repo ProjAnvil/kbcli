@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/ProjAnvil/kbcli/engine"
-	"github.com/ProjAnvil/kbcli/engine/enginetest"
+	enginetest "github.com/ProjAnvil/kbcli/engine/internal/testmodel"
 )
 
 // TestHostOperationContract walks the operations a host performs in order:

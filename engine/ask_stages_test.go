@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/ProjAnvil/kbcli/engine/agent"
-	"github.com/ProjAnvil/kbcli/engine/enginetest"
+	enginetest "github.com/ProjAnvil/kbcli/engine/internal/testmodel"
 )
 
 const agentPrompt = "You are kbcli, a read-only research assistant"

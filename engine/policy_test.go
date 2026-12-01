@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/engine/enginetest"
 	"github.com/ProjAnvil/kbcli/engine/index"
+	enginetest "github.com/ProjAnvil/kbcli/engine/internal/testmodel"
 	"github.com/ProjAnvil/kbcli/engine/retrieval"
 )
 

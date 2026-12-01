@@ -16,8 +16,8 @@ import (
 
 	"github.com/ProjAnvil/kbcli/engine/agent"
 	"github.com/ProjAnvil/kbcli/engine/embed"
-	"github.com/ProjAnvil/kbcli/engine/enginetest"
 	"github.com/ProjAnvil/kbcli/engine/intent"
+	enginetest "github.com/ProjAnvil/kbcli/engine/internal/testmodel"
 	"github.com/ProjAnvil/kbcli/engine/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
 	"github.com/projanvil/langchain-golang/core/messages"

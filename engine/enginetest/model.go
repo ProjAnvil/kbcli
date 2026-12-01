@@ -1,5 +1,3 @@
-// Package enginetest gives a host the doubles it needs to test its own wiring
-// against the engine.
 package enginetest
 
 import (
