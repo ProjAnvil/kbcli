@@ -2,9 +2,38 @@ package cli
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/internal/config"
+	"github.com/ProjAnvil/kbcli/internal/embed"
 )
+
+// errModelMissingHint is the one hint commands give when a model is absent.
+const errModelMissingHint = "run 'kbcli model download'"
+
+// modelMissing is the exit-code-2 failure for a command that needs a model
+// which has not been downloaded. No command downloads on demand.
+func modelMissing(cfg *config.Config) error {
+	ref := strings.TrimSpace(cfg.EmbedModel)
+	if ref == "" {
+		ref = embed.DefaultRembedRef
+	}
+	return exitError(2, fmt.Errorf("model %s is not downloaded; %s", ref, errModelMissingHint))
+}
+
+// modelError maps the engine's missing-model codes onto the same hint. The
+// pre-check in each command normally catches this first; a host can still
+// change the profile while a command is running.
+func modelError(cfg *config.Config, err error) error {
+	var engineErr *engine.Error
+	if errors.As(err, &engineErr) && engineErr != nil &&
+		(engineErr.Code == engine.CodeProfileUnsupported || engineErr.Code == engine.CodeModelUnavailable) {
+		return modelMissing(cfg)
+	}
+	return err
+}
 
 // ExitError carries a stable process exit code for headless callers.
 type ExitError struct {

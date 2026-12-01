@@ -186,7 +186,7 @@ Spec §19 ruling 5: "A question never triggers a download: the user picks a prof
 
 **Files:**
 - Modify: `internal/app/host.go`, `internal/app/app.go`, `internal/cli/index.go`, `internal/cli/search.go`, `internal/cli/ask.go`, `internal/cli/errors.go`
-- Modify: `internal/embed/rembed.go` (delete the executable-directory lookup; it has lived in the host since 3.7 if not before), `internal/embed/load_test.go`
+- No change needed to `internal/embed/rembed.go` or the executable-directory lookup: that pre-split path is stale. Phase 3 already moved the lookup to `internal/app/bundledCacheDir()` and deleted it from `engine/embed`. The `internal/embed/load_test.go` name is stale too (post-split: `engine/embed/load_test.go`).
 - Test: `internal/app/models_test.go`, `internal/cli/missing_model_test.go` (new files)
 
 **Interfaces:**
@@ -234,7 +234,7 @@ Expected: FAIL, `undefined: ModelRoot`.
 - [ ] **Step 4: Run to verify they pass**
 
 Run: `make fmt vet race test && git diff --stat v0.4.1 -- 'internal/cli/*_test.go' 'internal/tui/*_test.go'`
-Expected: green; only `internal/cli/missing_model_test.go` appears as added. If an existing test under `internal/cli` or `internal/tui` asserts the old lazy download, stop and report which one.
+Expected: green; only `internal/cli/missing_model_test.go` appears as added. The two golden *fixtures* `internal/cli/testdata/golden/index.golden` and `reindex.golden` lose the stale spinner suffix; no `*_test.go` file changes. If an existing test under `internal/cli` or `internal/tui` asserts the old lazy download, stop and report which one.
 
 - [ ] **Step 5: Commit**
 

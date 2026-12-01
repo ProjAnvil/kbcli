@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
 )
 
@@ -20,6 +21,9 @@ func newSearchCmd(cfg *config.Config, g *globals) *cobra.Command {
 		Long:  "Rank the indexed chunks by vector similarity. This does not call the LLM and needs no API key.",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if app.NeedsEmbedModel(cfg) {
+				return modelMissing(cfg)
+			}
 			a, _, err := g.openExisting(cfg)
 			if err != nil {
 				return err
@@ -30,7 +34,7 @@ func newSearchCmd(cfg *config.Config, g *globals) *cobra.Command {
 			}
 			hits, err := a.Search(commandContext(cmd), strings.Join(args, " "), k)
 			if err != nil {
-				return err
+				return modelError(cfg, err)
 			}
 			w := cmd.OutOrStdout()
 			if len(hits) == 0 {

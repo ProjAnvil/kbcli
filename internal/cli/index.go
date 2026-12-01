@@ -36,7 +36,7 @@ func (p *progressPrinter) frame() string {
 func (p *progressPrinter) on(pr app.Progress) {
 	switch pr.Phase {
 	case app.ProgressLoadingModel:
-		fmt.Fprintf(p.w, "\r%s loading embedding model (first use may download weights)", p.frame())
+		fmt.Fprintf(p.w, "\r%s loading embedding model", p.frame())
 	case app.ProgressScanning:
 		fmt.Fprintf(p.w, "\r%s scanning · %d files", p.frame(), pr.FilesTotal)
 	case app.ProgressIndexing:
@@ -94,6 +94,10 @@ func newIndexCmd(cfg *config.Config, g *globals) *cobra.Command {
 				cfg.EmbedModel = model
 			}
 
+			if app.NeedsEmbedModel(cfg) {
+				return modelMissing(cfg)
+			}
+
 			resolveOut := out
 			if resolveOut == "" {
 				resolveOut = g.index
@@ -139,7 +143,7 @@ func newIndexCmd(cfg *config.Config, g *globals) *cobra.Command {
 			n, err := a.BuildWithProgress(commandContext(cmd), root, indexPath, printer.on)
 			printer.finish()
 			if err != nil {
-				return fmt.Errorf("build index: %w", err)
+				return modelError(cfg, fmt.Errorf("build index: %w", err))
 			}
 
 			fmt.Fprintf(w, "chunks indexed: %d\n", n)
@@ -203,6 +207,9 @@ func newReindexCmd(cfg *config.Config, g *globals) *cobra.Command {
 				root = resolved
 			}
 
+			if app.NeedsEmbedModel(cfg) {
+				return modelMissing(cfg)
+			}
 			a, err := app.OpenFresh(cfg, root)
 			if err != nil {
 				return fmt.Errorf("open knowledge base: %w", err)
@@ -216,7 +223,7 @@ func newReindexCmd(cfg *config.Config, g *globals) *cobra.Command {
 			n, err := a.BuildWithProgress(commandContext(cmd), root, outPath, printer.on)
 			printer.finish()
 			if err != nil {
-				return fmt.Errorf("reindex: %w", err)
+				return modelError(cfg, fmt.Errorf("reindex: %w", err))
 			}
 			fmt.Fprintf(w, "chunks indexed: %d\n", n)
 			if n == 0 {
@@ -241,6 +248,9 @@ func newUpdateCmd(cfg *config.Config, g *globals) *cobra.Command {
 		Long:  "Re-index changed files under a path (or the whole index root when omitted).",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if app.NeedsEmbedModel(cfg) {
+				return modelMissing(cfg)
+			}
 			a, _, err := g.openExisting(cfg)
 			if err != nil {
 				return err
@@ -252,7 +262,7 @@ func newUpdateCmd(cfg *config.Config, g *globals) *cobra.Command {
 			}
 			n, err := a.Update(commandContext(cmd), target)
 			if err != nil {
-				return err
+				return modelError(cfg, err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "chunks added/updated: %d\n", n)
 			return nil

@@ -32,6 +32,9 @@ import (
 // tests can inject a fake without touching the network.
 var ensureRerankModel = rerankmodel.Ensure
 
+// runTUI is the bubbletea entry point, replaceable in tests.
+var runTUI = tui.Run
+
 // App holds the state of one kbcli session.
 //
 // global is the config.yaml configuration; cfg is the effective configuration
@@ -376,7 +379,7 @@ func (a *App) LastMeta() agent.AnswerMeta {
 }
 
 // Progress phase values. LoadingModel is emitted before the embedder is
-// created; with rembed this is where model weights are downloaded.
+// created; models are provisioned on request, never by a question.
 const (
 	ProgressLoadingModel = "loading_model"
 	ProgressScanning     = "scanning"
@@ -416,6 +419,12 @@ func (a *App) BuildWithProgress(ctx context.Context, root, out string, on func(P
 }
 
 func (a *App) build(ctx context.Context, root, out string, on func(Progress)) (int, error) {
+	// A build is a command the user asked for, but it still must not fetch a
+	// model behind their back: provisioning happens on the boot screen or via
+	// `kbcli model download`.
+	if a.NeedsEmbedModel() {
+		return 0, fmt.Errorf("model %s is not downloaded; run 'kbcli model download'", embedModelRef(a.cfg))
+	}
 	report := func(p Progress) {
 		if on != nil {
 			on(p)
@@ -792,22 +801,12 @@ func (a *App) TUI() error {
 	store, runner, sink, indexPath := a.store, a.runner, a.sink, a.indexPath
 	a.mu.RUnlock()
 	var ensureModel func(func(tui.ModelProgress)) error
-	if a.NeedsRerankModel() {
+	if a.NeedsEmbedModel() || a.NeedsRerankModel() {
 		ensureModel = func(progress func(tui.ModelProgress)) error {
-			_, err := a.EnsureRerankModel(context.Background(), func(p rerankmodel.Progress) {
-				progress(tui.ModelProgress{
-					Phase:      p.Phase,
-					File:       p.File,
-					Downloaded: p.Downloaded,
-					Total:      p.Total,
-					FilesDone:  p.FilesDone,
-					FilesTotal: p.FilesTotal,
-				})
-			})
-			return err
+			return a.provisionModels(context.Background(), progress)
 		}
 	}
-	return tui.Run(tui.Options{
+	return runTUI(tui.Options{
 		Config:      a.cfg,
 		Store:       store,
 		Runner:      runner,
@@ -852,6 +851,31 @@ func (a *App) TUI() error {
 		WorkspaceRoot: a.root,
 		Version:       a.version,
 	})
+}
+
+// provisionModels runs on the boot screen. It provisions the neural embedder
+// first and the managed cross-encoder second, and blocks chat until both are
+// present. A profile that needs neither opens no boot screen.
+func (a *App) provisionModels(ctx context.Context, onProgress func(tui.ModelProgress)) error {
+	report := func(p tui.ModelProgress) {
+		if onProgress != nil {
+			onProgress(p)
+		}
+	}
+	if _, err := a.EnsureEmbedModel(ctx, report); err != nil {
+		return err
+	}
+	_, err := a.EnsureRerankModel(ctx, func(p rerankmodel.Progress) {
+		report(tui.ModelProgress{
+			Phase:      p.Phase,
+			File:       p.File,
+			Downloaded: p.Downloaded,
+			Total:      p.Total,
+			FilesDone:  p.FilesDone,
+			FilesTotal: p.FilesTotal,
+		})
+	})
+	return err
 }
 
 // HandleCommand implements the in-TUI command language.

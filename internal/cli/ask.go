@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
 )
 
@@ -21,6 +22,9 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 		Long:  "Headless grounded answer. Use --json for a stable machine-readable envelope.",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if app.NeedsEmbedModel(cfg) {
+				return modelMissing(cfg)
+			}
 			a, _, err := g.openExisting(cfg)
 			if err != nil {
 				return exitError(3, err)
@@ -29,7 +33,7 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 			answer, hits, askErr := a.Ask(commandContext(cmd), nil, question)
 			meta := a.LastMeta()
 			if askErr != nil {
-				return exitError(askExitCode(askErr), fmt.Errorf("ask: %w", askErr))
+				return exitError(askExitCode(askErr), modelError(cfg, fmt.Errorf("ask: %w", askErr)))
 			}
 			cfg := a.Config()
 			payload := askResult{

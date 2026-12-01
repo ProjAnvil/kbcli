@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,7 +10,26 @@ import (
 	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/internal/config"
+	"github.com/ProjAnvil/kbcli/internal/modelstore"
+	"github.com/ProjAnvil/kbcli/internal/tui"
 )
+
+// fetchEmbedModel is the root product's downloader, injected into the engine
+// (P92). It is a variable so tests can serve a small model without the Hub.
+var fetchEmbedModel = func(ctx context.Context, modelID, dir string, progress func(engine.ModelProgress)) error {
+	return modelstore.Fetch(ctx, modelID, dir, func(p modelstore.Progress) {
+		if progress != nil {
+			progress(engine.ModelProgress{
+				File: p.File, Downloaded: p.Downloaded, Total: p.Total,
+				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
+			})
+		}
+	})
+}
+
+// ensureEngineModel is the engine's provisioning entry point. The seam lets
+// app tests prove the boot screen provisions without loading real weights.
+var ensureEngineModel = engine.EnsureModel
 
 // executableDir is the directory holding the running binary. It is a package
 // variable so a test can point the bundled-model lookup at a synthetic
@@ -59,11 +79,113 @@ func bundledModelLeaf(ref string) string {
 	return leaf
 }
 
-// engineOptions is the host's engine configuration. A bundled model is passed
-// explicitly; without one the engine may still download a pro model lazily,
-// as kbcli has always done on first use.
+// ModelRoot is the directory kbcli owns for its models: ~/.kbcli/model.
+func ModelRoot() string {
+	dir, _ := config.Dir()
+	return filepath.Join(dir, "model")
+}
+
+// EmbedCacheDir is the cache root handed to the engine. A complete offline
+// archive beside the executable keeps today's rule; otherwise downloads go
+// under ModelRoot()/rembed.
+func EmbedCacheDir() string {
+	if bundle := bundledCacheDir(); bundle != "" {
+		return bundle
+	}
+	return filepath.Join(ModelRoot(), "rembed")
+}
+
+// engineOptions is the host's engine configuration. The cache is the model
+// directory kbcli owns; the root downloader is injected because the engine is
+// a self-contained module. AllowDownload stays true for an explicit Index:
+// no question may download, and the commands check the model first.
 func (a *App) engineOptions() engine.Options {
-	return engine.Options{CacheDir: bundledCacheDir(), AllowDownload: true}
+	return engine.Options{
+		CacheDir: EmbedCacheDir(), AllowDownload: true, Workers: 0,
+		ModelFetch: fetchEmbedModel,
+	}
+}
+
+// embedModelRef is the neural model the configuration selects.
+func embedModelRef(cfg *config.Config) string {
+	if ref := strings.TrimSpace(cfg.EmbedModel); ref != "" {
+		return ref
+	}
+	return embed.DefaultRembedRef
+}
+
+// embedModelDir is the directory of that model under the cache, or "" when
+// the reference cannot name one safely.
+func embedModelDir(cfg *config.Config) string {
+	leaf := bundledModelLeaf(embedModelRef(cfg))
+	if leaf == "" {
+		return ""
+	}
+	return filepath.Join(EmbedCacheDir(), leaf)
+}
+
+// needsEmbedder reports whether the profile and embedder selection uses a
+// downloadable model. The profile rules are the engine's own.
+func needsEmbedder(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	resolved, _, _ := engine.ApplyProfileOptions(engine.IndexOptions{
+		Profile: engine.Profile(cfg.Profile), Embedder: cfg.Embedder,
+	}, engine.QueryOptions{})
+	provider := resolved.Embedder
+	if provider == "" {
+		switch engine.Profile(cfg.Profile) {
+		case engine.ProfilePro:
+			provider = embed.ProviderRembed
+		default:
+			provider = embed.ProviderLocal
+		}
+	}
+	return provider == embed.ProviderRembed
+}
+
+// NeedsEmbedModel reports whether the selected neural model is missing or
+// incomplete. The lite profile never needs one.
+func NeedsEmbedModel(cfg *config.Config) bool {
+	if !needsEmbedder(cfg) {
+		return false
+	}
+	dir := embedModelDir(cfg)
+	return dir == "" || !modelstore.Complete(dir)
+}
+
+// NeedsEmbedModel reports whether this app's profile needs a missing model.
+func (a *App) NeedsEmbedModel() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return NeedsEmbedModel(a.cfg)
+}
+
+// EnsureEmbedModel provisions the selected neural model on request. It
+// reports whether any work was done and closes the embedder again through the
+// engine; the next build loads it on use.
+func (a *App) EnsureEmbedModel(ctx context.Context, onProgress func(tui.ModelProgress)) (bool, error) {
+	if !a.NeedsEmbedModel() {
+		return false, nil
+	}
+	a.mu.RLock()
+	cfg, opts := a.cfg, a.engineOptions()
+	a.mu.RUnlock()
+	var report func(engine.ModelProgress)
+	if onProgress != nil {
+		report = func(p engine.ModelProgress) {
+			onProgress(tui.ModelProgress{
+				Phase: "downloading", File: p.File,
+				Downloaded: p.Downloaded, Total: p.Total,
+				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
+			})
+		}
+	}
+	if _, err := ensureEngineModel(ctx, opts, engine.Profile(cfg.Profile), indexOptions(cfg), report); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // indexOptions maps the host's configuration onto what an engine build writes.

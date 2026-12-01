@@ -1,3 +1,3 @@
-⠋ loading embedding model (first use may download weights)⠙ scanning · 3 files⠹ indexing 1/3 · 1 chunks · cache-zh.md⠸ indexing 2/3 · 2 chunks · deploy.md⠼ indexing 3/3 · 3 chunks · retry.md⠴ saving 3 chunks
+⠋ loading embedding model⠙ scanning · 3 files⠹ indexing 1/3 · 1 chunks · cache-zh.md⠸ indexing 2/3 · 2 chunks · deploy.md⠼ indexing 3/3 · 3 chunks · retry.md⠴ saving 3 chunks
 chunks indexed: 3
 index: <dir>/.kbvec
