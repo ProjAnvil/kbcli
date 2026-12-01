@@ -9,6 +9,24 @@ import (
 // defaultRRFK is Porto's reciprocal-rank smoothing constant.
 const defaultRRFK = 60
 
+// hitKey is the identity of a hit: a chunk ID is unique only inside its
+// knowledge base, so the pair is needed when several are searched.
+func hitKey(h index.Hit) string {
+	return h.KB + "\x00" + h.Chunk.ID
+}
+
+// lessHit orders hits by descending score, then by knowledge base and chunk
+// ID so equal scores have one deterministic order.
+func lessHit(a, b index.Hit) bool {
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	if a.KB != b.KB {
+		return a.KB < b.KB
+	}
+	return a.Chunk.ID < b.Chunk.ID
+}
+
 type fusedHit struct {
 	hit   index.Hit
 	score float64
@@ -36,7 +54,7 @@ func fuseRRF(rankings [][]index.Hit, weights []float64, k int) []index.Hit {
 	for i, list := range rankings {
 		w := weights[i]
 		for j, h := range list {
-			id := h.Chunk.ID
+			id := hitKey(h)
 			rank := h.Rank
 			if rank <= 0 {
 				rank = j + 1
@@ -62,7 +80,7 @@ func fuseRRF(rankings [][]index.Hit, weights []float64, k int) []index.Hit {
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].score == out[j].score {
-			return out[i].hit.Chunk.ID < out[j].hit.Chunk.ID
+			return lessHit(out[i].hit, out[j].hit)
 		}
 		return out[i].score > out[j].score
 	})
@@ -96,13 +114,8 @@ func rankHits(hits []index.Hit) {
 	}
 }
 
-// sortByScore orders hits by descending score. Ties break on chunk ID so the
-// order is deterministic across runs and platforms.
+// sortByScore orders hits by descending score. Ties break on the (KB, chunk
+// ID) pair so the order is deterministic across runs and platforms.
 func sortByScore(hits []index.Hit) {
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].Score == hits[j].Score {
-			return hits[i].Chunk.ID < hits[j].Chunk.ID
-		}
-		return hits[i].Score > hits[j].Score
-	})
+	sort.SliceStable(hits, func(i, j int) bool { return lessHit(hits[i], hits[j]) })
 }

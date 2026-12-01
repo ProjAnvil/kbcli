@@ -46,6 +46,10 @@ type FileState struct {
 
 // Hit is a ranked retrieval result. Score is 1/(1+dist): higher is better.
 type Hit struct {
+	// KB names the knowledge base this hit came from when several are
+	// searched; it is empty for a single-source search. Together with the
+	// chunk ID it is the hit's identity.
+	KB    string  `json:"kb,omitempty"`
 	Rank  int     `json:"rank"`
 	Score float64 `json:"score"`
 	Dist  float64 `json:"dist"`

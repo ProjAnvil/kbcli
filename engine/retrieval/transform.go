@@ -51,10 +51,11 @@ func mergeDedupe(lists [][]index.Hit) []index.Hit {
 	var out []index.Hit
 	for _, list := range lists {
 		for _, h := range list {
-			if seen[h.Chunk.ID] {
+			key := hitKey(h)
+			if seen[key] {
 				continue
 			}
-			seen[h.Chunk.ID] = true
+			seen[key] = true
 			out = append(out, h)
 		}
 	}
