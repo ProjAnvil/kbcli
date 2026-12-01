@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
-	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/ingest"
+	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/index"
+	"github.com/ProjAnvil/kbcli/engine/ingest"
 )
 
 // The signatures v0.4.1 wrote for config.Default() under the two profiles

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/engine/embed"
 )
 
 // Profile is one of kbcli's three retrieval profiles: a named combination of

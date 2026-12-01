@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
+	"github.com/ProjAnvil/kbcli/engine/embed"
 )
 
 // Options configures an Engine. A zero Workers, MaxOpenKBs or IndexSlots takes

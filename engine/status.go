@@ -7,9 +7,9 @@ import (
 	"os"
 	"slices"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
-	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/ingest"
+	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/index"
+	"github.com/ProjAnvil/kbcli/engine/ingest"
 )
 
 // loadedRevision is the revision an index starts at when it is loaded from its

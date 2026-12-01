@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
-	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/ingest"
+	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/index"
+	"github.com/ProjAnvil/kbcli/engine/ingest"
 )
 
 func TestStatusStates(t *testing.T) {

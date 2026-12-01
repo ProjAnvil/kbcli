@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/ProjAnvil/kbcli/internal/agent"
-	"github.com/ProjAnvil/kbcli/internal/retrieval"
+	"github.com/ProjAnvil/kbcli/engine/agent"
+	"github.com/ProjAnvil/kbcli/engine/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
 )
 

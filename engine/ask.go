@@ -7,10 +7,10 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/ProjAnvil/kbcli/internal/agent"
-	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/intent"
-	"github.com/ProjAnvil/kbcli/internal/retrieval"
+	"github.com/ProjAnvil/kbcli/engine/agent"
+	"github.com/ProjAnvil/kbcli/engine/index"
+	"github.com/ProjAnvil/kbcli/engine/intent"
+	"github.com/ProjAnvil/kbcli/engine/retrieval"
 	"github.com/projanvil/langchain-golang/core/language"
 )
 
