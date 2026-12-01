@@ -21,7 +21,7 @@ type answerMsg struct {
 	answer string
 	hits   []index.Hit
 	err    error
-	meta   agent.AnswerMeta
+	meta   StatusView
 	win    int
 	gen    uint64
 }
@@ -54,7 +54,7 @@ type answerDoneMsg struct {
 	answer string
 	hits   []index.Hit
 	err    error
-	meta   agent.AnswerMeta
+	meta   StatusView
 	win    int
 	gen    uint64
 }
@@ -325,11 +325,11 @@ func askStreamCmd(opts Options, ctx context.Context, cancel context.CancelFunc, 
 		} else {
 			answer, hits, err = sa.AskStream(ctx, history, question, onDelta)
 		}
-		var meta agent.AnswerMeta
-		if reporter, ok := opts.Runner.(agent.MetaAnswerer); ok {
-			meta = reporter.LastMeta()
+		var status StatusView
+		if reporter, ok := opts.Runner.(StatusReporter); ok {
+			status = reporter.LastStatus()
 		}
-		done := answerDoneMsg{answer: answer, hits: hits, meta: meta, win: win, gen: gen}
+		done := answerDoneMsg{answer: answer, hits: hits, meta: status, win: win, gen: gen}
 		if err != nil {
 			done.err = fmt.Errorf("tui: ask: %w", err)
 		}
@@ -365,14 +365,14 @@ func askWithContext(opts Options, ctx context.Context, cancel context.CancelFunc
 			return answerMsg{err: errors.New(lang.T("chat.no_index")), win: win, gen: gen}
 		}
 		answer, hits, err := opts.Runner.Ask(ctx, history, question)
-		var meta agent.AnswerMeta
-		if reporter, ok := opts.Runner.(agent.MetaAnswerer); ok {
-			meta = reporter.LastMeta()
+		var status StatusView
+		if reporter, ok := opts.Runner.(StatusReporter); ok {
+			status = reporter.LastStatus()
 		}
 		if err != nil {
-			return answerMsg{err: fmt.Errorf("tui: ask: %w", err), meta: meta, win: win, gen: gen}
+			return answerMsg{err: fmt.Errorf("tui: ask: %w", err), meta: status, win: win, gen: gen}
 		}
-		return answerMsg{answer: answer, hits: hits, meta: meta, win: win, gen: gen}
+		return answerMsg{answer: answer, hits: hits, meta: status, win: win, gen: gen}
 	}
 	if spin != nil {
 		return tea.Batch(produce, spin)

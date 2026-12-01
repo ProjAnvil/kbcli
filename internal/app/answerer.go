@@ -9,6 +9,7 @@ import (
 	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
 	"github.com/ProjAnvil/kbcli/internal/session"
+	"github.com/ProjAnvil/kbcli/internal/tui"
 )
 
 // engineAsk is the call behind every answer. It is a package variable so the
@@ -34,6 +35,7 @@ type answerer struct {
 
 	mu         sync.RWMutex
 	meta       agent.AnswerMeta // of the latest answer that published any
+	status     tui.StatusView   // of the latest answer, for the TUI status lines
 	activeLang engine.Lang      // the language the latest answer used
 }
 
@@ -66,11 +68,19 @@ func (a *answerer) AskStreamHooked(ctx context.Context, history []agent.Turn, qu
 }
 
 // LastMeta implements agent.MetaAnswerer: the diagnostics of the latest
-// answer that published any.
+// answer that published any. It stays for `kbcli ask --json`.
 func (a *answerer) LastMeta() agent.AnswerMeta {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return a.meta
+}
+
+// LastStatus implements tui.StatusReporter: the stage reports and the text
+// details of the latest answer, read by the TUI's status lines.
+func (a *answerer) LastStatus() tui.StatusView {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.status
 }
 
 // ask runs one answer with the session memory around it, in the order the
@@ -112,12 +122,32 @@ func (a *answerer) ask(ctx context.Context, history []agent.Turn, question strin
 
 	a.mu.Lock()
 	a.activeLang = out.ActiveLang
+	a.status = statusFromOutcome(out, factsCount, hasSummary)
 	if meta != (agent.AnswerMeta{}) {
 		a.meta = meta
 	}
 	a.mu.Unlock()
 	a.memory.record(out.Answer)
 	return out.Answer, hits, nil
+}
+
+// statusFromOutcome maps what the TUI needs out of one answer: the stage
+// reports and the status from the Outcome itself, the text details from its
+// Meta, and the session counts from the host that owns them.
+func statusFromOutcome(out engine.Outcome, factsCount int, hasSummary bool) tui.StatusView {
+	return tui.StatusView{
+		Stages:       out.Stages,
+		Status:       out.Status,
+		Intent:       out.Meta.Intent,
+		IntentReason: out.Meta.IntentReason,
+		Original:     out.Meta.Original,
+		Rewritten:    out.Meta.Rewritten,
+		SearchQuery:  out.Meta.SearchQuery,
+		QueryLang:    out.Meta.QueryLang,
+		KBLang:       out.Meta.KBLang,
+		FactsCount:   factsCount,
+		HasSummary:   hasSummary,
+	}
 }
 
 // activeLanguage is the language the answer before used.

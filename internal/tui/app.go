@@ -733,27 +733,10 @@ func (m *model) onAnswer(msg answerMsg) {
 		hits = m.opts.Sink.Get()
 	}
 	m.setEvidence(hits)
-	// Show Porto's intent route alongside the other optimizations so the
-	// routing decision is observable, not silent.
-	if msg.meta.Intent != "" && msg.meta.IntentEngine != "off" {
-		m.appendChat(m.lang.Tf("chat.intent",
-			msg.meta.Intent+"/"+msg.meta.IntentEngine, msg.meta.IntentReason), lineStatus)
-	}
-	if msg.meta.Translated {
-		m.appendChat(m.lang.Tf("chat.translated", msg.meta.TranslateFrom, msg.meta.TranslateTo, msg.meta.SearchQuery), lineStatus)
-	}
-	if msg.meta.Condensed {
-		m.appendChat(m.lang.Tf("chat.condensed", msg.meta.Method, msg.meta.Original, msg.meta.Rewritten), lineStatus)
-	}
-	if msg.meta.FactsCount > 0 || msg.meta.HasSummary {
-		m.appendChat(m.lang.Tf("session.title", msg.meta.FactsCount), lineStatus)
-	}
-	if msg.meta.Degraded {
-		reason := msg.meta.Reason
-		if reason == "" {
-			reason = "degraded"
-		}
-		m.appendChat(m.lang.Tf("chat.degraded", reason), lineStatus)
+	// The diagnostics are rendered from the engine's stage reports and the
+	// text details of the answer, not from the CLI's AnswerMeta.
+	for _, line := range statusLines(msg.meta, m.lang) {
+		m.appendChat(line, lineStatus)
 	}
 	m.refreshChat()
 	m.chatVP.GotoBottom()
