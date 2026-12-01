@@ -375,6 +375,7 @@ func (a *answer) streamAnswer(ctx context.Context, msgs []messages.Message, hook
 	var round strings.Builder // text of the model round in progress
 	var final strings.Builder // text of the last round without tool calls
 	delivered := false        // round text has been pushed through OnDelta
+	seenModelEnd := false     // a model round has finished; tools can now be live
 
 	discardRound := func() {
 		if delivered && hooks.OnReset != nil {
@@ -402,7 +403,13 @@ func (a *answer) streamAnswer(ctx context.Context, msgs []messages.Message, hook
 		switch ev.Type {
 		case agents.StreamNodeStart:
 			if ev.Node == agents.ModelNodeName {
-				a.deliver()
+				// The graph can run a tool and queue its hooks before this
+				// goroutine has read the model delta of the round that asked
+				// for it. The first node_start is not a safe delivery point;
+				// tool events and later model starts are.
+				if seenModelEnd {
+					a.deliver()
+				}
 				round.Reset()
 				delivered = false
 			}
@@ -416,8 +423,10 @@ func (a *answer) streamAnswer(ctx context.Context, msgs []messages.Message, hook
 				}
 			}
 		case agents.StreamModelEnd:
+			seenModelEnd = true
 			if modelHasToolCalls(ev.Message) {
 				discardRound()
+				a.deliver()
 			} else {
 				final.Reset()
 				final.WriteString(round.String())
