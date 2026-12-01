@@ -298,7 +298,6 @@ func TestSignatureMatchesConfigSignature(t *testing.T) // package index_test; 18
 func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T)
 // stored "chunk_size=4000|...|embedder=local|embed_model=" with ExcludeHidden false -> nil;
 // with ExcludeHidden true -> []string{"exclude_hidden"}.
-func TestV2FixtureWithV041SignatureIsNotStale(t *testing.T) // Review Focus 1 in its literal form: the signature peeked from v2.kbvec, compared with config.Default(), reports no change
 func TestReadPayloadNeedsNoEmbedder(t *testing.T) // returns the two chunks and two sources of v2.kbvec
 ```
 

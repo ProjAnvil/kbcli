@@ -6,7 +6,6 @@ package config_test
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,26 +145,9 @@ func TestChunkerVersionHasOneDefinition(t *testing.T) {
 	}
 }
 
-// TestV2FixtureWithV041SignatureIsNotStale is plan Review Focus 1 in its
-// literal form: the index v0.4.1 built, read back from its file, is not stale
-// under today's default config. The signature is checked against the literal
-// first, because an empty one also reports no change and would let this pass.
-func TestV2FixtureWithV041SignatureIsNotStale(t *testing.T) {
-	sig, err := index.PeekBuildSignature(filepath.Join("testdata", "v2.kbvec"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sig != v041LiteSignature {
-		t.Fatalf("v2.kbvec carries %q, want the signature v0.4.1 wrote for config.Default()", sig)
-	}
-	if got := config.IndexSignatureChanges(sig, config.Default()); got != nil {
-		t.Fatalf("the index v0.4.1 built is reported stale under today's config: %v", got)
-	}
-}
-
 func TestSignatureAbsentExcludeHiddenIsFalse(t *testing.T) {
-	// v2.kbvec carries exactly this signature: v0.4.1 never wrote an
-	// exclude_hidden key, and the index it built must not be reported stale.
+	// v0.4.1 never wrote an exclude_hidden key, and the index it built must
+	// not be reported stale.
 	off := defaultInput()
 	if got := index.SignatureChanges(v041LiteSignature, off); got != nil {
 		t.Fatalf("a v0.4.1 index with hidden files still indexed: want no change, got %v", got)

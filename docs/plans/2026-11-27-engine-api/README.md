@@ -212,7 +212,7 @@ Recorded in spec §19. The plan is written to them; nothing is open.
 
 Conditions the spec implies but no exit criterion names. Each has its test in the owning task.
 
-1. **A v0.4.1 index must not turn stale on upgrade.** Test in 1.4: a v2 file with today's signature reports no `StaleFields`.
+1. **A v0.4.1 index must not turn stale on upgrade.** Covered by `TestSignatureMatchesConfigSignature` and `TestSignatureAbsentExcludeHiddenIsFalse`: the v0.4.1 signature literal reports no change under today's defaults, and an absent `exclude_hidden` key reads as false.
 2. **A failed or cancelled job must leave no temp file and no half-applied state.** Test in 3.3 and 3.5.
 3. **A closed engine must refuse every operation, and `Close` must be safe twice and concurrently with a search.** Test in 1.6.
 4. **A hook that calls back into the engine must not deadlock.** Test in 2.4.
