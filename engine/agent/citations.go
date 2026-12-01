@@ -20,6 +20,12 @@ type citationLedger struct {
 	numbers map[string]int
 }
 
+// ledgerKey is the identity of a passage: a chunk ID is unique only inside
+// its knowledge base, so README.md in two bases must get two numbers.
+func ledgerKey(h index.Hit) string {
+	return h.KB + "\x00" + h.Chunk.ID
+}
+
 func newCitationLedger() *citationLedger {
 	return &citationLedger{numbers: make(map[string]int)}
 }
@@ -39,7 +45,7 @@ func (l *citationLedger) Register(hits []index.Hit) ([]int, []index.Hit) {
 	defer l.mu.Unlock()
 	out := make([]int, len(hits))
 	for i, h := range hits {
-		id := h.Chunk.ID
+		id := ledgerKey(h)
 		n, ok := l.numbers[id]
 		if !ok {
 			l.order = append(l.order, h)

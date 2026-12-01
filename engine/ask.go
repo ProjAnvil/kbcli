@@ -191,6 +191,9 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		return Outcome{}, err
 	}
 	policy, _ := policyOf(req.Policy)
+	if len(req.KBs) > 1 {
+		return e.askMany(ctx, req, hooks, options, notes, policy)
+	}
 	kb, err := e.resolveKB(req.KBs[0])
 	if err != nil {
 		return Outcome{}, err
@@ -204,11 +207,54 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	if err != nil {
 		return Outcome{}, err
 	}
+	setup := askSetup{
+		ret:         opened.ret,
+		settings:    retrievalSettings(options, embedder),
+		indexReport: indexReport,
+		infos:       []IndexInfo{searchedInfo(kb, opened, stale, options, notes)},
+		warnings:    staleWarning(kb.ID, stale, policy),
+		roots:       []agent.Root{{ID: kb.ID, Path: kb.Root}},
+		id:          kb.ID,
+	}
+	return e.runAsk(ctx, req, hooks, options, policy, setup)
+}
 
-	// The answer, created for this ask alone, with its evidence and tools
-	// reported to the hooks. The request's model reaches the retrieval
-	// stages and the kb_search tool through the context of the run.
-	retriever := newAskRetriever(opened.ret, retrievalSettings(options, embedder), hooks.OnStage)
+// askSetup is what an ask needs after its index stage: the one retriever
+// (which may search several knowledge bases), the stages it will report, the
+// knowledge bases in request order, the file roots and the warnings from the
+// indexes it searched.
+type askSetup struct {
+	ret         retrieval.TracedRetriever
+	settings    retrieval.Settings
+	indexReport StageReport
+	infos       []IndexInfo
+	warnings    []Warning
+	roots       []agent.Root
+	id          string
+}
+
+// staleWarning is the under-PolicyLenient warning for an index whose ingest
+// settings drifted.
+func staleWarning(id string, stale []string, policy Policy) []Warning {
+	if len(stale) == 0 || policy == PolicyStrict {
+		return nil
+	}
+	return []Warning{{
+		Kind: WarningStaleIndex,
+		KB:   id,
+		Err: &Error{
+			Code:  CodeIndexIncompatible,
+			Stage: StageIndex,
+			KB:    id,
+			Cause: fmt.Errorf("the index is stale: %s", strings.Join(stale, ", ")),
+		},
+	}}
+}
+
+// runAsk makes the answer over setup. It is shared by the one-KB and the
+// several-KB paths: only the index stage and the retriever differ.
+func (e *Engine) runAsk(ctx context.Context, req AskRequest, hooks Hooks, options QueryOptions, policy Policy, setup askSetup) (Outcome, error) {
+	retriever := newAskRetriever(setup.ret, setup.settings, hooks.OnStage)
 
 	// A deep RAG ask builds no classifier at all: the answer pins itself to
 	// the full pipeline. Other modes build one on the request's IntentModel
@@ -231,7 +277,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	// change what the call returns.
 	var evidence []Hit
 	publish := func(hits []index.Hit) {
-		evidence = hitsFrom(kb.ID, hits, kb.Root)
+		evidence = hitsFromRoots(setup.roots, hits)
 		if hooks.OnEvidence != nil {
 			hooks.OnEvidence(slices.Clone(evidence))
 		}
@@ -247,7 +293,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		IntentMode: string(options.IntentMode),
 		// A strict ask does not re-run a failed stream through Invoke.
 		RetryStream:          policy != PolicyStrict,
-		Root:                 kb.Root,
+		Roots:                setup.roots,
 		FSDeny:               options.FSDeny,
 		Agent:                options.Agent,
 		MaxIterations:        options.MaxToolRounds,
@@ -266,7 +312,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		},
 	})
 	if err != nil {
-		return Outcome{}, &Error{Code: CodeStageFailed, Stage: StageGeneration, KB: kb.ID, Cause: fmt.Errorf("build the answer: %w", err)}
+		return Outcome{}, &Error{Code: CodeStageFailed, Stage: StageGeneration, KB: setup.id, Cause: fmt.Errorf("build the answer: %w", err)}
 	}
 	history := make([]agent.Turn, len(req.History))
 	for i, t := range req.History {
@@ -276,9 +322,9 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		agent.StreamHooks{OnDelta: hooks.OnDelta, OnReset: hooks.OnReset})
 	if err != nil {
 		if ctx.Err() != nil {
-			return Outcome{}, canceled(ctx, kb.ID)
+			return Outcome{}, canceled(ctx, setup.id)
 		}
-		return Outcome{}, &Error{Code: CodeStageFailed, Stage: StageGeneration, KB: kb.ID, Cause: err}
+		return Outcome{}, &Error{Code: CodeStageFailed, Stage: StageGeneration, KB: setup.id, Cause: err}
 	}
 
 	// A rule route that took over from a failing model says why in the
@@ -300,22 +346,9 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 			return Outcome{}, strictErr
 		}
 	}
-	stages := append([]StageReport{indexReport, intentReport}, retriever.stages()...)
+	stages := append([]StageReport{setup.indexReport, intentReport}, retriever.stages()...)
 	if answer.Generation.Ran != "" {
 		stages = append(stages, stageFrom(answer.Generation))
-	}
-	var warnings []Warning
-	if len(stale) > 0 && policy != PolicyStrict {
-		warnings = []Warning{{
-			Kind: WarningStaleIndex,
-			KB:   kb.ID,
-			Err: &Error{
-				Code:  CodeIndexIncompatible,
-				Stage: StageIndex,
-				KB:    kb.ID,
-				Cause: fmt.Errorf("the index is stale: %s", strings.Join(stale, ", ")),
-			},
-		}}
 	}
 	if evidence == nil {
 		evidence = []Hit{}
@@ -325,8 +358,8 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 		Answer:     answer.Answer,
 		Hits:       evidence,
 		Stages:     stages,
-		KBs:        []IndexInfo{searchedInfo(kb, opened, stale, options, notes)},
-		Warnings:   warnings,
+		KBs:        setup.infos,
+		Warnings:   setup.warnings,
 		ActiveLang: Lang(answer.ActiveLang),
 		Meta:       answerMetaFrom(answer.Meta),
 	}
@@ -340,10 +373,6 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 // Model, refused once the policy is known and before the options are read.
 func checkAskRequest(req AskRequest) (QueryOptions, []PolicyNote, error) {
 	return checkRequest("AskRequest", len(req.KBs), "Question", req.Question, req.Profile, req.Policy, req.Options, func() error {
-		// Until task 4.4, an ask still takes one knowledge base.
-		if len(req.KBs) != 1 {
-			return &Error{Code: CodeInvalidArgument, Cause: fmt.Errorf("AskRequest.KBs holds %d knowledge bases, want exactly 1", len(req.KBs))}
-		}
 		if req.Model == nil {
 			return &Error{Code: CodeModelRequired, Cause: errors.New("AskRequest.Model is nil")}
 		}
@@ -366,6 +395,26 @@ func intentModelOf(req AskRequest) language.ChatModel {
 func hitsFrom(kb string, hits []index.Hit, root string) []Hit {
 	out := make([]Hit, len(hits))
 	for i, h := range hits {
+		out[i] = hitFrom(kb, h, root)
+	}
+	return out
+}
+
+// hitsFromRoots maps the KB tag of every hit from a fused search to the root
+// of that knowledge base. With one root, an untagged hit belongs to it.
+func hitsFromRoots(roots []agent.Root, hits []index.Hit) []Hit {
+	out := make([]Hit, len(hits))
+	for i, h := range hits {
+		kb, root := h.KB, ""
+		for _, r := range roots {
+			if r.ID == kb {
+				root = r.Path
+				break
+			}
+		}
+		if root == "" && len(roots) == 1 {
+			kb, root = roots[0].ID, roots[0].Path
+		}
 		out[i] = hitFrom(kb, h, root)
 	}
 	return out

@@ -830,28 +830,6 @@ func TestAskCanceledWhileTheModelAnswers(t *testing.T) {
 	}
 }
 
-func TestAskSeveralKBsWaitForPhase4(t *testing.T) {
-	// AskRequest carries every knowledge base of a request. Asking over
-	// several arrives with task 4.4; until then the engine refuses more than
-	// one (ruling P78), and this test goes.
-	loader := stubLoader(t, nil)
-	e := mustOpen(t, Options{})
-	first := KB{ID: "first", Root: docsDir(t, t.TempDir(), map[string]string{"a.md": oneSection})}
-	second := KB{ID: "second", Root: docsDir(t, t.TempDir(), map[string]string{"b.md": oneSection})}
-	indexed(t, e, first.Root, "v1")
-	indexed(t, e, second.Root, "v1")
-	loads := loader.count()
-
-	req := askRequest(first, &askModel{rounds: []askRound{say("ok")}})
-	req.KBs = []KB{first, second}
-	out, err := e.Ask(context.Background(), req, Hooks{})
-	assertNoOutcome(t, out, err)
-	assertError(t, err, CodeInvalidArgument, "")
-	if got := loader.count(); got != loads {
-		t.Errorf("the loader was called %d times in all, want the %d of the builds: nothing was asked", got, loads)
-	}
-}
-
 func TestAskRefusesWhatItCannotTake(t *testing.T) {
 	// Every Search rule about the request holds for an Ask: nothing is
 	// resolved or loaded for a request the engine refuses.

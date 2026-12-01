@@ -76,7 +76,10 @@ type AnswerOptions struct {
 	// retrieval path.
 	Classifier *intent.Classifier
 	// Root is the folder the file tools may read; "" means no file tools.
-	Root string
+	// Roots is the several-knowledge-base form: every file path is then
+	// written <ID>/<Source>. With one root the tools keep bare paths.
+	Root  string
+	Roots []Root
 	// FSDeny names path fragments, slash-separated and relative to Root, that
 	// the file tools must not read. Nothing enforces it in this release: an
 	// empty list keeps today's fixed skip lists, and no tool ever reports
@@ -303,6 +306,9 @@ func (a *answer) publish(hits []index.Hit) {
 // fsTools are the read-only file tools of the answer, over Root; none when
 // Root is empty or is no folder.
 func (a *answer) fsTools() []coretools.Tool {
+	if len(a.opts.Roots) > 0 {
+		return fsToolsMulti(a.opts.Roots)
+	}
 	if a.opts.Root == "" {
 		return nil
 	}

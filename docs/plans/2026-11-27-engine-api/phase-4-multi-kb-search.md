@@ -8,6 +8,14 @@ Spec §7 "Several knowledge bases are searched together" and §14 "Several knowl
 
 The exceptions to "CLI behaviour is unchanged" live here, all ruled in spec §19: `search --json` is one object; `ask`, `search` and `reindex` take several `--dir`. The TUI and the other commands stay on one directory.
 
+Implementation note (after ruling 16's module split): this plan's `internal/*`
+paths name the pre-split packages. The implementations live in the public
+support packages `engine/index`, `engine/retrieval`, `engine/agent` and
+`engine/*`; the root `internal/*` packages are thin aliases. Task 4.4 keeps
+`fsTools(root string)` for the existing single-root tests and adds
+`fsToolsMulti(roots []Root)` for the rooted form; `AnswerOptions` gains `Roots`
+alongside `Root`.
+
 ### Task 4.1: A hit names its knowledge base; fusion keys on the pair
 
 Spec §7: "Evidence identity is the pair (`KB.ID`, chunk ID)."

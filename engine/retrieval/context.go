@@ -81,7 +81,13 @@ func formatCitationParts(hits []index.Hit, numbers []int, perChunk int) []string
 			n = numbers[i]
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "[%d] %s score=%.3f\n", n, h.Chunk.Source, h.Score)
+		source := h.Chunk.Source
+		if h.KB != "" {
+			// A chunk ID is unique only inside its knowledge base, so a
+			// hit from a multi-source search must name both in the prompt.
+			source = h.KB + "/" + source
+		}
+		fmt.Fprintf(&b, "[%d] %s score=%.3f\n", n, source, h.Score)
 		body := h.Chunk.Body
 		if body == "" {
 			body = h.Chunk.Text
