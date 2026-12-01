@@ -276,7 +276,7 @@ func newKBCache() *kbCache {
 type loadedKB struct {
 	res   resolvedKB
 	mu    sync.Mutex
-	store index.Store
+	store index.Source
 	ret   retrieval.TracedRetriever
 	rev   uint64
 	emb   embed.Embedder
@@ -285,7 +285,7 @@ type loadedKB struct {
 // openIndex is what a search runs over: the knowledge base's index in
 // memory, a retriever over it, and the revision that index is at.
 type openIndex struct {
-	store index.Store
+	store index.Source
 	ret   retrieval.TracedRetriever
 	rev   uint64
 }
@@ -327,7 +327,7 @@ func (c *kbCache) live(kb *loadedKB) index.Store {
 // disk, and a search once it has loaded the file, so the index in memory is
 // never ahead of the file. The retriever over the index that was there before
 // is dropped: the next search builds one over the new index.
-func (c *kbCache) setLive(kb *loadedKB, store index.Store, emb embed.Embedder) {
+func (c *kbCache) setLive(kb *loadedKB, store index.Source, emb embed.Embedder) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	kb.store, kb.emb = store, emb

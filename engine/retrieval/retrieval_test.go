@@ -79,6 +79,15 @@ func (s *fakeStore) Chunks() []index.Chunk {
 	copy(out, s.chunks)
 	return out
 }
+
+// Published exposes the fake store's chunks as a published revision, so a
+// Run reads one snapshot just as it does over a real index store.
+func (s *fakeStore) Published() *index.Revision {
+	s.mu.Lock()
+	chunks := append([]index.Chunk(nil), s.chunks...)
+	s.mu.Unlock()
+	return index.NewRevision(chunks)
+}
 func (s *fakeStore) Revision() uint64           { return s.rev }
 func (s *fakeStore) BuildSignature() string     { return s.sig }
 func (s *fakeStore) SetBuildSignature(v string) { s.sig = v }
@@ -116,31 +125,6 @@ func TestTokenize(t *testing.T) {
 	}
 	if got := tokenize(""); len(got) != 0 {
 		t.Fatalf("empty text produced %d tokens", len(got))
-	}
-}
-
-func TestBM25RanksLexicalMatch(t *testing.T) {
-	idx := newBM25Index([]index.Chunk{
-		mkChunk("a", "a.md", "the client retries requests with exponential backoff", 0),
-		mkChunk("b", "b.md", "tokens expire after one hour and must be refreshed", 1),
-		mkChunk("c", "c.md", "caching layer stores compiled templates on disk", 2),
-	}, 1.5, 0.75, 1)
-	hits := idx.search("exponential backoff retry", 3)
-	if len(hits) == 0 {
-		t.Fatal("BM25 returned no hits")
-	}
-	if hits[0].Chunk.ID != "a" {
-		t.Fatalf("BM25 top hit = %q, want a", hits[0].Chunk.ID)
-	}
-	if hits[0].Score <= 0 || hits[0].Score > 1 {
-		t.Fatalf("BM25 score = %f, want (0,1]", hits[0].Score)
-	}
-	if hits[0].Rank != 1 {
-		t.Fatalf("BM25 rank = %d, want 1", hits[0].Rank)
-	}
-	empty := newBM25Index(nil, 1.5, 0.75, 1).search("anything", 3)
-	if empty == nil || len(empty) != 0 {
-		t.Fatal("empty corpus must return a non-nil empty slice")
 	}
 }
 

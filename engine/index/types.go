@@ -90,12 +90,20 @@ type Store interface {
 	SetSourceTag(tag string)
 }
 
+// Source is what a retriever reads: the Store contract plus the published
+// immutable revision. A Run takes that revision once and never touches the
+// store's mutable state.
+type Source interface {
+	Store
+	Published() *Revision
+}
+
 // New creates an empty index rooted at root. Implemented in store.go.
-func New(emb embed.Embedder, root string) Store {
+func New(emb embed.Embedder, root string) Source {
 	return newStore(emb, root)
 }
 
 // Load reads a kbcli vector file. Implemented in store.go.
-func Load(path string, emb embed.Embedder) (Store, error) {
+func Load(path string, emb embed.Embedder) (Source, error) {
 	return loadStore(path, emb)
 }

@@ -301,10 +301,16 @@ func TestStoreAddDeduplicatesAndReplaces(t *testing.T) {
 		t.Fatalf("want 3 after replace+add, got %d", s.Len())
 	}
 
+	// Replacements keep their old, now removed slots in the published
+	// revision; only live slots belong to the current chunk set.
+	rev := s.Published()
 	byBody := map[string]string{}
-	for i, c := range s.chunks {
+	for i, c := range rev.chunks {
+		if rev.removed[i] {
+			continue
+		}
 		byBody[c.ID] = c.Body
-		if pos, ok := s.byID[c.ID]; !ok || pos != i || s.chunks[pos].ID != c.ID {
+		if pos, ok := rev.byID[c.ID]; !ok || pos != i || rev.chunks[pos].ID != c.ID {
 			t.Fatalf("byID inconsistent for %q (pos=%d ok=%v)", c.ID, pos, ok)
 		}
 	}
@@ -327,8 +333,9 @@ func TestStoreDropSource(t *testing.T) {
 
 	s.DropSource("x.md")
 
-	if s.Len() != 1 || s.chunks[0].ID != "y1" {
-		t.Fatalf("after drop: want only y1, got %+v", s.chunks)
+	live := s.Published().Chunks()
+	if s.Len() != 1 || len(live) != 1 || live[0].ID != "y1" {
+		t.Fatalf("after drop: want only y1, got %+v", live)
 	}
 	srcs := s.Sources()
 	if _, ok := srcs["x.md"]; ok {
@@ -347,10 +354,12 @@ func TestStoreDropSource(t *testing.T) {
 	if err := s.Add([]Chunk{{ID: "y1", Text: "t2b", Body: "replaced", Source: "y.md"}}); err != nil {
 		t.Fatal(err)
 	}
-	if s.Len() != 1 || s.chunks[0].Body != "replaced" {
-		t.Fatalf("replacement after DropSource failed: %+v", s.chunks)
+	live = s.Published().Chunks()
+	if s.Len() != 1 || len(live) != 1 || live[0].Body != "replaced" {
+		t.Fatalf("replacement after DropSource failed: %+v", live)
 	}
-	if pos, ok := s.byID["y1"]; !ok || pos != 0 {
+	rev := s.Published()
+	if pos, ok := rev.byID["y1"]; !ok || rev.removed[pos] {
 		t.Error("byID wrong after rebuild + replace")
 	}
 }

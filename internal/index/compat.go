@@ -16,7 +16,10 @@ type Chunk = engineIndex.Chunk
 type FileState = engineIndex.FileState
 type Header = engineIndex.Header
 type Hit = engineIndex.Hit
+type Revision = engineIndex.Revision
 type SignatureInput = engineIndex.SignatureInput
+type Source = engineIndex.Source
+type Staged = engineIndex.Staged
 type Store = engineIndex.Store
 
 var Load = engineIndex.Load

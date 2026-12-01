@@ -610,20 +610,21 @@ func TestRunHonoursTheSettingsOfTheCall(t *testing.T) {
 		t.Errorf("with KBLanguage en the translation ran %q, want same_language", got)
 	}
 
-	// The sparse index is built with the BM25 parameters of the call.
+	// BM25 parameters are applied by the call: the published revision's
+	// postings are shared and no index is rebuilt or cached on a retriever.
 	tuned := cfg
 	tuned.RetrievalMethod, tuned.BM25K1, tuned.BM25B = RetrievalBM25, 1.2, 0.5
-	if _, err := r.Run(context.Background(), tuned, Input{Query: query}); err != nil {
+	res, err = r.Run(context.Background(), tuned, Input{Query: query})
+	if err != nil {
 		t.Fatalf("Run with tuned BM25: %v", err)
 	}
-	if idx := r.(*retriever).idx; idx.k1 != 1.2 || idx.b != 0.5 {
-		t.Errorf("the sparse index was built with k1 %g and b %g, want the 1.2 and 0.5 of the call", idx.k1, idx.b)
+	want := r.(*retriever).store.Published().Sparse(query, 40, 1.2, 0.5)
+	if len(res.Hits) != len(want) {
+		t.Fatalf("tuned BM25 returned %d hits, want %d", len(res.Hits), len(want))
 	}
-	// And with those of the next call.
-	if _, err := r.Run(context.Background(), cfg, Input{Query: query}); err != nil {
-		t.Fatalf("Run with the built-with BM25: %v", err)
-	}
-	if idx := r.(*retriever).idx; idx.k1 != cfg.BM25K1 || idx.b != cfg.BM25B {
-		t.Errorf("the sparse index was built with k1 %g and b %g, want the %g and %g of the call", idx.k1, idx.b, cfg.BM25K1, cfg.BM25B)
+	for i := range want {
+		if res.Hits[i].Chunk.ID != want[i].Chunk.ID || res.Hits[i].Score != want[i].Score {
+			t.Fatalf("hit %d with tuned params = %+v, want %+v", i, res.Hits[i], want[i])
+		}
 	}
 }

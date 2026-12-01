@@ -13,18 +13,12 @@ import (
 
 type retriever struct {
 	cfg      Settings
-	store    index.Store
+	store    index.Source
 	complete CompleteFunc
 	embedder embed.Embedder
 
-	mu     sync.Mutex
-	idx    *bm25Index
 	metaMu sync.RWMutex
 	meta   CondenseMeta
-
-	langMu  sync.RWMutex
-	langRev uint64
-	lang    string
 }
 
 // LastCondense reports the anaphora-resolution result of the last search.
@@ -44,46 +38,6 @@ func newRetriever(opts Options) (TracedRetriever, error) {
 		complete: opts.Complete,
 		embedder: opts.Embedder,
 	}, nil
-}
-
-// ensureBM25 returns the sparse index, rebuilt when the store revision or the
-// BM25 parameters changed since it was built.
-func (r *retriever) ensureBM25(k1, b float64) *bm25Index {
-	rev := r.store.Revision()
-	k1, b = bm25Params(k1, b)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.idx != nil && r.idx.rev == rev && r.idx.k1 == k1 && r.idx.b == b {
-		return r.idx
-	}
-	r.idx = newBM25Index(r.store.Chunks(), k1, b, rev)
-	return r.idx
-}
-
-// corpusLanguage is the language of the corpus: kbLanguage when it names one,
-// and otherwise the dominant language of the chunks, inferred once per
-// revision.
-func (r *retriever) corpusLanguage(kbLanguage string) string {
-	if r.store == nil {
-		return ""
-	}
-	if kbLanguage != KBLanguageAuto {
-		return kbLanguage
-	}
-	rev := r.store.Revision()
-	r.langMu.RLock()
-	if r.langRev == rev {
-		lang := r.lang
-		r.langMu.RUnlock()
-		return lang
-	}
-	r.langMu.RUnlock()
-
-	lang := corpusLanguage(r.store.Chunks())
-	r.langMu.Lock()
-	r.langRev, r.lang = rev, lang
-	r.langMu.Unlock()
-	return lang
 }
 
 // Search implements Retriever.Search with the settings the retriever was built
@@ -112,6 +66,10 @@ func (r *retriever) SearchWithHistory(ctx context.Context, query string, k int, 
 // did; the fallback is in its Run, never in the error.
 func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, error) {
 	s = s.WithDefaults()
+	// One published revision for the whole run: a commit in the middle of a
+	// search cannot change what the search sees. The BM25 postings and the
+	// corpus language already belong to that revision.
+	rev := r.store.Published()
 	query, history, quick := in.Query, in.History, in.Quick
 	k := in.K
 	if k <= 0 {
@@ -135,18 +93,27 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 	// Every raw search is timed. Their total is the retrieval stage, and what
 	// the search phase spends outside them is the transform.
 	var searchTime time.Duration
+	// The revision holds the vectors; a retriever with an embedder searches
+	// that snapshot. A retriever built without one keeps the store's vector
+	// lane, which is how fake stores supply fixed vector hits in tests.
+	vectorSearch := func(q string) ([]index.Hit, error) {
+		if r.embedder == nil {
+			return r.store.Search(q, candK)
+		}
+		return rev.Vector(r.embedder, q, candK)
+	}
 	rawSearch := func(ctx context.Context, q string) ([]index.Hit, error) {
 		start := time.Now()
 		defer func() { searchTime += time.Since(start) }()
 		switch s.RetrievalMethod {
 		case RetrievalBM25:
-			return r.ensureBM25(s.BM25K1, s.BM25B).search(q, candK), nil
+			return rev.Sparse(q, candK, s.BM25K1, s.BM25B), nil
 		case RetrievalHybrid:
-			vectorHits, err := r.store.Search(q, candK)
+			vectorHits, err := vectorSearch(q)
 			if err != nil {
 				return nil, fmt.Errorf("retrieval: vector search: %w", err)
 			}
-			sparseHits := r.ensureBM25(s.BM25K1, s.BM25B).search(q, candK)
+			sparseHits := rev.Sparse(q, candK, s.BM25K1, s.BM25B)
 			w := s.HybridVectorWeight
 			fused := fuseRRF(
 				[][]index.Hit{vectorHits, sparseHits},
@@ -155,7 +122,7 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 			)
 			return take(fused, candK), nil
 		default:
-			hits, err := r.store.Search(q, candK)
+			hits, err := vectorSearch(q)
 			if err != nil {
 				return nil, fmt.Errorf("retrieval: vector search: %w", err)
 			}
@@ -198,7 +165,10 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 	} else {
 		start := time.Now()
 		from := textLanguage(q)
-		to := r.corpusLanguage(s.KBLanguage)
+		to := rev.CorpusLanguage()
+		if s.KBLanguage != KBLanguageAuto {
+			to = s.KBLanguage
+		}
 		meta.QueryLang, meta.KBLang = from, to
 		r.metaMu.Lock()
 		r.meta.QueryLang, r.meta.KBLang = from, to
@@ -294,7 +264,7 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 	// straight back to k, discarding every neighbour it had just added.
 	hits = take(hits, k)
 	if s.ContextExpand > 0 {
-		hits = r.expand(hits, s.ContextExpand)
+		hits = rev.Neighbours(hits, s.ContextExpand)
 		sortByScore(hits)
 		if cap := k * (2*s.ContextExpand + 1); cap > k {
 			hits = take(hits, cap)
@@ -302,42 +272,4 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 	}
 	rankHits(hits)
 	return Result{Hits: nonNil(hits), Runs: runs, Meta: meta}, nil
-}
-
-// expand appends the chunks within window places of each hit in its own
-// source. Porto does not do this; it is a kbcli extension that restores
-// context around a narrow hit.
-func (r *retriever) expand(hits []index.Hit, window int) []index.Hit {
-	if len(hits) == 0 {
-		return hits
-	}
-	all := r.store.Chunks()
-	bySource := make(map[string][]index.Chunk)
-	for _, c := range all {
-		bySource[c.Source] = append(bySource[c.Source], c)
-	}
-
-	seen := make(map[string]bool, len(hits))
-	for _, h := range hits {
-		seen[h.Chunk.ID] = true
-	}
-	out := append([]index.Hit{}, hits...)
-	for _, h := range hits {
-		for _, c := range bySource[h.Chunk.Source] {
-			if seen[c.ID] {
-				continue
-			}
-			delta := c.Ordinal - h.Chunk.Ordinal
-			if delta < -window || delta > window {
-				continue
-			}
-			seen[c.ID] = true
-			out = append(out, index.Hit{
-				Score: h.Score * 0.5,
-				Dist:  h.Dist,
-				Chunk: c,
-			})
-		}
-	}
-	return out
 }

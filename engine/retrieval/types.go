@@ -19,7 +19,7 @@ type Options struct {
 	// Settings drives the pipeline. New fills the fields that are left unset
 	// (see WithDefaults).
 	Settings Settings
-	Store    index.Store
+	Store    index.Source
 	Complete CompleteFunc
 	// Embedder is optional. When it supports token embeddings, the local
 	// MaxSim reranker can reuse it instead of loading a second model.

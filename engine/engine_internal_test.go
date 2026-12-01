@@ -1040,7 +1040,7 @@ func (r failingRetriever) Run(context.Context, retrieval.Settings, retrieval.Inp
 func stubRetriever(t *testing.T, build func(inner retrieval.TracedRetriever) (retrieval.TracedRetriever, error)) {
 	t.Helper()
 	real := newSearchRetriever
-	newSearchRetriever = func(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
+	newSearchRetriever = func(store index.Source, emb embed.Embedder) (retrieval.TracedRetriever, error) {
 		inner, err := real(store, emb)
 		if err != nil {
 			return nil, err

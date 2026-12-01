@@ -479,7 +479,7 @@ func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
 // records. Its settings come with each run, and so does its completion
 // function, through the context of the run (withComplete). A variable, as
 // loadEmbedder is, so a test can stand another retriever behind the engine.
-var newSearchRetriever = func(store index.Store, emb embed.Embedder) (retrieval.TracedRetriever, error) {
+var newSearchRetriever = func(store index.Source, emb embed.Embedder) (retrieval.TracedRetriever, error) {
 	return retrieval.New(retrieval.Options{Store: store, Complete: completeFromContext, Embedder: emb})
 }
 

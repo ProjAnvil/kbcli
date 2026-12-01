@@ -10,19 +10,29 @@ import (
 	"sync/atomic"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/sparse"
 )
 
 // tmpSeq makes each atomic-write temp file unique across concurrent saves.
 var tmpSeq atomic.Uint64
 
+// beforeRename is a test seam called with the temp path just before the
+// rename. It is nil in production.
+var beforeRename func(string)
+
 // addBatchSize is the number of texts passed to EmbedBatch at a time.
 const addBatchSize = 32
 
-// store is the in-memory vector index. All mutable state is guarded by mu.
-// The embedder is never called while mu is held: Add embeds before locking and
-// Search snapshots before embedding (see search.go).
+// store is the in-memory vector index. mu guards the published pointer and
+// the mirrors of its state kept for the historical Store contract. The
+// embedder is never called while mu is held.
 type store struct {
-	mu              sync.RWMutex
+	mu        sync.RWMutex
+	published *Revision
+	emb       embed.Embedder
+
+	// Mirrors of the published revision, kept for callers inside this package
+	// that read the fields directly. All are immutable after a publish.
 	chunks          []Chunk
 	byID            map[string]int
 	sources         map[string]FileState
@@ -31,20 +41,30 @@ type store struct {
 	buildSignature  string
 	sourceTag       string
 	revision        uint64
-	emb             embed.Embedder
 }
 
-func newStore(emb embed.Embedder, root string) Store {
-	return &store{
+func newStore(emb embed.Embedder, root string) Source {
+	s := &store{
+		emb:             emb,
 		byID:            make(map[string]int),
 		sources:         make(map[string]FileState),
 		root:            root,
 		embedderVersion: emb.Version(),
-		emb:             emb,
 	}
+	s.mirror(&Revision{
+		num:             0,
+		chunks:          []Chunk{},
+		byID:            s.byID,
+		sources:         s.sources,
+		removed:         []bool{},
+		sparse:          sparse.New(),
+		root:            root,
+		embedderVersion: emb.Version(),
+	})
+	return s
 }
 
-func loadStore(path string, emb embed.Embedder) (Store, error) {
+func loadStore(path string, emb embed.Embedder) (Source, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("index: open %s: %w", path, err)
@@ -59,8 +79,6 @@ func loadStore(path string, emb embed.Embedder) (Store, error) {
 		return nil, fmt.Errorf("index: read header of %s: %w", path, err)
 	}
 
-	// Sentia retrieval-domain isolation: vectors from a different embedder
-	// version or width are meaningless under L2 distance and must be rebuilt.
 	// A differing build signature is intentionally NOT rejected here: whether
 	// a stale index needs rebuilding is decided at the app layer.
 	if h.Dim != uint32(emb.Dim()) {
@@ -74,114 +92,120 @@ func loadStore(path string, emb embed.Embedder) (Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("index: decode %s: %w", path, err)
 	}
-
-	// A loaded store already holds a populated snapshot. Starting the revision
-	// at 1 (rather than the zero value) ensures consumers whose cached revision
-	// starts at 0 rebuild their initial snapshot from these chunks.
-	s := &store{
-		chunks:          payload.Chunks,
-		byID:            make(map[string]int, len(payload.Chunks)),
-		sources:         make(map[string]FileState, len(payload.Sources)),
+	chunks := payload.Chunks
+	if chunks == nil {
+		chunks = []Chunk{}
+	}
+	byID := make(map[string]int, len(chunks))
+	for i := range chunks {
+		byID[chunks[i].ID] = i
+	}
+	sources := make(map[string]FileState, len(payload.Sources))
+	for _, st := range payload.Sources {
+		sources[st.Path] = st
+	}
+	removed := make([]bool, len(chunks))
+	texts := make([]string, len(chunks))
+	totalLen := 0
+	for i, c := range chunks {
+		texts[i] = chunkText(c)
+		totalLen += len(sparse.Tokenize(texts[i]))
+	}
+	// A loaded store starts at revision 1 so a consumer whose snapshot starts
+	// at 0 rebuilds its initial view from these chunks.
+	rev := &Revision{
+		num:             1,
+		chunks:          chunks,
+		byID:            byID,
+		sources:         sources,
+		removed:         removed,
+		live:            len(chunks),
+		totalLen:        totalLen,
+		sparse:          sparse.New().Add(texts),
 		root:            h.Root,
 		embedderVersion: h.EmbedderVersion,
 		buildSignature:  h.BuildSignature,
 		sourceTag:       h.SourceTag,
-		revision:        1,
-		emb:             emb,
 	}
-	if s.chunks == nil {
-		s.chunks = []Chunk{}
-	}
-	for i := range s.chunks {
-		s.byID[s.chunks[i].ID] = i
-	}
-	for _, st := range payload.Sources {
-		s.sources[st.Path] = st
-	}
+	s := &store{emb: emb}
+	s.mirror(rev)
 	return s, nil
 }
 
-// Add embeds chunk.Text in batches and replaces chunks that share an ID. The
-// embedder is called before the lock is taken so slow embedding never blocks
-// concurrent readers.
+// mirror installs rev as the published revision and refreshes the mirrors.
+// The caller must hold no reader that observes a half-updated state: the
+// assignment is made under mu by publish.
+func (s *store) mirror(rev *Revision) {
+	s.published = rev
+	// The mirrors point at the revision's own append-only slots, so a
+	// replacement keeps earlier slots for readers that still hold them.
+	s.chunks, s.byID, s.sources = rev.chunks, rev.byID, rev.sources
+	s.root, s.embedderVersion = rev.root, rev.embedderVersion
+	s.buildSignature, s.sourceTag = rev.buildSignature, rev.sourceTag
+	s.revision = rev.num
+}
+
+// Published returns the immutable revision a search must read.
+func (s *store) Published() *Revision {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.published
+}
+
+// Stage builds the next revision off to the side. The embedder is not called
+// while the store lock is held.
+func (s *store) Stage() *Staged {
+	rev := s.Published()
+	return newStaged(rev, s.emb)
+}
+
+// publish swaps a staged copy in without writing it to disk.
+func (s *store) publish(st *Staged) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mirror(st.freeze())
+}
+
+// Commit writes the staged revision to path and only then swaps it in. A
+// failed write leaves the published revision and the file untouched.
+func (s *store) Commit(st *Staged, path string) error {
+	rev := st.freeze()
+	if err := writeRevision(path, rev, s.emb); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mirror(rev)
+	return nil
+}
+
+// Add embeds chunks in batches, without a lock, and publishes the patched
+// revision in memory. Duplicate IDs replace the document at that slot.
 func (s *store) Add(chunks []Chunk) error {
 	if len(chunks) == 0 {
 		return nil
 	}
-
-	texts := make([]string, len(chunks))
-	for i := range chunks {
-		texts[i] = chunks[i].Text
+	st := s.Stage()
+	if err := st.Add(chunks); err != nil {
+		return err
 	}
-	dim := s.emb.Dim()
-
-	vectors := make([][]float32, len(chunks))
-	for start := 0; start < len(texts); start += addBatchSize {
-		end := start + addBatchSize
-		if end > len(texts) {
-			end = len(texts)
-		}
-		batch, err := embed.EmbedDocuments(s.emb, texts[start:end])
-		if err != nil {
-			return fmt.Errorf("index: embed batch [%d:%d]: %w", start, end, err)
-		}
-		if len(batch) != end-start {
-			return fmt.Errorf("index: embed batch [%d:%d]: got %d vectors, want %d", start, end, len(batch), end-start)
-		}
-		for i, v := range batch {
-			if len(v) != dim {
-				return fmt.Errorf("index: embed batch [%d:%d]: vector %d has dim %d, want %d", start, end, i, len(v), dim)
-			}
-			// Own a private copy: some embedders reuse an internal buffer.
-			vectors[start+i] = append([]float32(nil), v...)
-		}
-	}
-
-	// Build the replacement records (with defensive metadata copies) before
-	// taking the lock.
-	prepared := make([]Chunk, len(chunks))
-	for i := range chunks {
-		prepared[i] = cloneChunk(chunks[i])
-		prepared[i].Vector = vectors[i]
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, c := range prepared {
-		if pos, ok := s.byID[c.ID]; ok {
-			s.chunks[pos] = c // replace in place, ID map stays valid
-		} else {
-			s.byID[c.ID] = len(s.chunks)
-			s.chunks = append(s.chunks, c)
-		}
-	}
-	// len(prepared) > 0 (empty adds returned earlier), so every call adds or
-	// replaces at least one chunk: the chunk set changed.
-	s.revision++
+	s.publish(st)
 	return nil
 }
 
-// Save atomically writes the whole index to path. It writes to a temp file in
-// the same directory, syncs and closes it, then renames over path. On any
-// error the temp file is removed.
+// Save atomically writes the published revision to path.
 func (s *store) Save(path string) error {
-	dim := s.emb.Dim()
-	s.mu.RLock()
-	// Vector backing arrays are immutable once stored, so a shallow copy of
-	// each Chunk is enough for a consistent snapshot without holding the lock
-	// during disk I/O.
-	chunks := make([]Chunk, len(s.chunks))
-	copy(chunks, s.chunks)
-	sources := make([]FileState, 0, len(s.sources))
-	for _, st := range s.sources {
+	return writeRevision(path, s.Published(), s.emb)
+}
+
+// writeRevision writes one immutable revision to path through a hidden temp
+// file in the same directory, syncing it before the rename.
+func writeRevision(path string, rev *Revision, emb embed.Embedder) error {
+	dim := emb.Dim()
+	sources := make([]FileState, 0, len(rev.sources))
+	for _, st := range rev.sources {
 		sources = append(sources, st)
 	}
-	root := s.root
-	ev := s.embedderVersion
-	sig := s.buildSignature
-	tag := s.sourceTag
-	s.mu.RUnlock()
-
 	// Map iteration is randomized; sort for byte-stable output across saves.
 	sort.Slice(sources, func(i, j int) bool { return sources[i].Path < sources[j].Path })
 
@@ -189,14 +213,19 @@ func (s *store) Save(path string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("index: create directory %s: %w", dir, err)
 	}
-
 	h := Header{
 		Version:         FileVersion,
 		Dim:             uint32(dim),
-		EmbedderVersion: ev,
-		Root:            root,
-		BuildSignature:  sig,
-		SourceTag:       tag,
+		EmbedderVersion: rev.embedderVersion,
+		Root:            rev.root,
+		BuildSignature:  rev.buildSignature,
+		SourceTag:       rev.sourceTag,
+	}
+	chunks := make([]Chunk, 0, rev.live)
+	for i, c := range rev.chunks {
+		if !rev.removed[i] {
+			chunks = append(chunks, c)
+		}
 	}
 	payload := diskPayload{Chunks: chunks, Sources: sources}
 
@@ -204,6 +233,9 @@ func (s *store) Save(path string) error {
 	if err := writeTemp(tmp, h, payload); err != nil {
 		os.Remove(tmp)
 		return err
+	}
+	if beforeRename != nil {
+		beforeRename(tmp)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
@@ -213,7 +245,7 @@ func (s *store) Save(path string) error {
 }
 
 // writeTemp creates a fresh 0600 file, writes header + payload, syncs and
-// closes it. It fully owns the file lifecycle so Save only handles rename.
+// closes it. It fully owns the file lifecycle so the caller only renames.
 func writeTemp(tmp string, h Header, p diskPayload) error {
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -234,121 +266,63 @@ func writeTemp(tmp string, h Header, p diskPayload) error {
 }
 
 func (s *store) Sources() map[string]FileState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make(map[string]FileState, len(s.sources))
-	for k, v := range s.sources {
-		out[k] = v
-	}
-	return out
+	return s.Published().Sources()
 }
 
 func (s *store) SetSource(state FileState) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sources[state.Path] = state // FileState is a value: stored as a copy
+	st := s.Stage()
+	st.SetSource(state)
+	s.publish(st)
 }
 
-// DropSource removes every chunk belonging to path and its state. The
-// revision is bumped only when at least one chunk was actually removed; a
-// no-op drop (path had no chunks) leaves the chunk set unchanged.
+// DropSource removes every chunk belonging to path and its state. A no-op
+// drop leaves the revision number unchanged.
 func (s *store) DropSource(path string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.sources, path)
-	kept := make([]Chunk, 0, len(s.chunks))
-	changed := false
-	for _, c := range s.chunks {
-		if c.Source == path {
-			changed = true
-			continue
-		}
-		kept = append(kept, c)
-	}
-	if !changed {
-		return
-	}
-	s.chunks = kept
-	// Positions shifted, so rebuild the id -> position map from scratch.
-	s.byID = make(map[string]int, len(s.chunks))
-	for i := range s.chunks {
-		s.byID[s.chunks[i].ID] = i
-	}
-	s.revision++
+	st := s.Stage()
+	st.DropSource(path)
+	s.publish(st)
 }
 
 func (s *store) Len() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return len(s.chunks)
+	return s.Published().Len()
 }
 
 func (s *store) EmbedderVersion() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.embedderVersion
+	return s.Published().embedderVersion
 }
 
 func (s *store) Root() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.root
+	return s.Published().root
 }
 
-// Chunks returns a defensive deep copy of every indexed chunk. Sparse
-// retrieval builds its BM25 index from this snapshot. Cloning each Vector
-// slice and Metadata map under the read lock means callers can freely mutate
-// the result without racing with or corrupting the store.
+// Chunks returns a defensive deep copy of every live indexed chunk.
 func (s *store) Chunks() []Chunk {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]Chunk, len(s.chunks))
-	for i := range s.chunks {
-		out[i] = cloneChunk(s.chunks[i])
-	}
-	return out
+	return s.Published().Chunks()
 }
 
-// Revision reports how many times the chunk set has changed, allowing
-// snapshot consumers (e.g. a BM25 index) to detect staleness cheaply.
+// Revision is the published revision's number.
 func (s *store) Revision() uint64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.revision
+	return s.Published().Num()
 }
 
-// BuildSignature returns the build signature (see Signature) recorded for this
-// index. Legacy version-1 files yield an empty string.
 func (s *store) BuildSignature() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.buildSignature
+	return s.Published().buildSignature
 }
 
-// SetBuildSignature records the signature written by Save. It deliberately
-// does NOT bump the revision: the signature is build metadata, not a change
-// to the chunk set, so snapshot consumers need not rebuild because of it.
 func (s *store) SetBuildSignature(sig string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.buildSignature = sig
+	st := s.Stage()
+	st.SetBuildSignature(sig)
+	s.publish(st)
 }
 
-// SourceTag returns the host's fingerprint of the folder recorded for this
-// index. Version-1 and version-2 files yield an empty string.
 func (s *store) SourceTag() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.sourceTag
+	return s.Published().sourceTag
 }
 
-// SetSourceTag records the tag written by Save. Like SetBuildSignature it does
-// NOT bump the revision: the tag is build metadata, not a change to the chunk
-// set.
 func (s *store) SetSourceTag(tag string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sourceTag = tag
+	st := s.Stage()
+	st.SetSourceTag(tag)
+	s.publish(st)
 }
 
 // cloneChunk returns a defensive deep copy of c, including its metadata map
