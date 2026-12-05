@@ -26,7 +26,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 
 | Project | Role in `kbcli` |
 | --- | --- |
-| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.14.4`. `internal/agent` uses its model adapters, message types, tools, `deepagents`, and `langgraph/prebuilt` to build and run the chat agent. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
+| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.15.0`. `internal/agent` uses its model adapters, message types, tools, `deepagents`, and `langgraph/prebuilt` to build and run the chat agent. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto is a Python project, not a Go dependency. `kbcli` ports its RAG algorithms into Go. `internal/retrieval` covers BM25, weighted RRF, query transforms, reranking and citations. `internal/intent` holds the intent router. `internal/session` holds per-workspace facts and summary memory. |
 
 No other ProjAnvil repository is imported at build time or at run time. See `go.mod` for external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.

@@ -6,8 +6,8 @@ github.com/dlclark/regexp2/v2 v2.5.1 h1:E5Ug7Dh264W1ymdySmiHNcDG7fmsR307APCE5R07
 github.com/dlclark/regexp2/v2 v2.5.1/go.mod h1:avUrQvPaLz2DrFNHJF0taWAFFX2C1GMSSoeiqFjcBmU=
 github.com/ledongthuc/pdf v0.0.0-20260907135840-6c8c28e0e8a0 h1:7Q+xNAZFmnfYOMweHN3c/PDFUKKfY1pVJ26K++QvVfU=
 github.com/ledongthuc/pdf v0.0.0-20260907135840-6c8c28e0e8a0/go.mod h1:1fEHWurg7pvf5SG6XNE5Q8UZmOwex51Mkx3SLhrW5B4=
-github.com/projanvil/langchain-golang v0.14.4 h1:BoJq4fPBBTcnFDxLesx4rdRYbKrb+SsRKDI52JiXYMs=
-github.com/projanvil/langchain-golang v0.14.4/go.mod h1:JGzZlwer2R1kcM5Ll6TFNbc5Z0txLBg1m/EEKmF0C/I=
+github.com/projanvil/langchain-golang v0.15.0 h1:1710hvi/9q/Spn2BSqHaa2+8CGGB9Xb6QLICmta93AU=
+github.com/projanvil/langchain-golang v0.15.0/go.mod h1:JGzZlwer2R1kcM5Ll6TFNbc5Z0txLBg1m/EEKmF0C/I=
 github.com/rostamlabs/rembed v0.3.0 h1:V0KjiI69fgks2xZWj3TSTuPpAgvH2JMqsjB5UG0y8zY=
 github.com/rostamlabs/rembed v0.3.0/go.mod h1:eZcykwOQ80C5GI//n3O3J1DZwGkOuDU2iSEgSMoMViA=
 github.com/tiktoken-go/tokenizer v0.8.1 h1:4obDoB6/dhdBt9xMweX4nww5cjdOq/nYF4ecwPq2+mg=

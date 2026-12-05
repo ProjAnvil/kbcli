@@ -22,7 +22,7 @@ func TestReadmePositionsTheEngine(t *testing.T) {
 				"One engine, a TUI and a CLI on top of it.",
 				"github.com/ProjAnvil/kbcli/engine",
 				"No other ProjAnvil repository is imported at build time or at run time.",
-				"github.com/projanvil/langchain-golang v0.14.4",
+				"github.com/projanvil/langchain-golang v0.15.0",
 			},
 			forbidden: []string{"The TUI is the whole product.", "v0.14.3"},
 		},
@@ -31,7 +31,7 @@ func TestReadmePositionsTheEngine(t *testing.T) {
 			wanted: []string{
 				"一个引擎，上面是 TUI 和 CLI。",
 				"github.com/ProjAnvil/kbcli/engine",
-				"github.com/projanvil/langchain-golang v0.14.4",
+				"github.com/projanvil/langchain-golang v0.15.0",
 			},
 			forbidden: []string{"TUI 就是整个产品。", "v0.14.3"},
 		},

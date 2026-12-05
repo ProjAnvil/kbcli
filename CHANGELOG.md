@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-No unreleased changes yet.
+### Changed
+
+- `langchain-golang` is upgraded to `v0.15.0` in the root and engine modules.
 
 ## [0.5.0] - 2026-12-01
 
