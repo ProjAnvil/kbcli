@@ -109,8 +109,8 @@ func TestDownloadFailureReportsErrorAndDropsQuestion(t *testing.T) {
 	m.submitWithInput("retry policy")
 	next, _ := m.Update(bootDoneMsg{err: errors.New("offline")})
 	done := next.(*model)
-	if !done.booting {
-		t.Fatal("failed download must keep the modal open")
+	if done.booting {
+		t.Fatal("failed download must clear the progress state")
 	}
 	if done.pendingQuestion != "" {
 		t.Fatal("a failed download must not replay the question")
@@ -148,6 +148,70 @@ func TestDownloadFailureCanOpenSettings(t *testing.T) {
 	}
 	if !chatHas(after, "offline") {
 		t.Fatal("the failure was not recorded in chat")
+	}
+}
+
+func TestSettingsSaveTriggersDownload(t *testing.T) {
+	opts := demandOpts()
+	opts.NeedsModel = func() bool { return true }
+	called := 0
+	opts.EnsureModel = func(func(ModelProgress)) error { called++; return nil }
+	opts.SaveSettings = func(*config.Config, string, map[string]bool) (ApplyResult, error) {
+		return ApplyResult{Message: "settings saved"}, nil
+	}
+	m := testModel(t, opts)
+	m.applySize(120, 40)
+	m.screen = screenSettings
+	m.draft = &config.Config{Language: "en"}
+	m.info.Mode = "global"
+
+	keyCmd := m.saveSettings()
+	saved, ok := keyCmd().(settingsSavedMsg)
+	if !ok {
+		t.Fatalf("save command = %T", keyCmd())
+	}
+	next, cmd := m.Update(saved)
+	after := next.(*model)
+	if !after.booting {
+		t.Fatal("settings save did not start the model download")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("post-save command = %T", cmd())
+	}
+	for _, c := range batch {
+		if nested, ok := c().(tea.BatchMsg); ok {
+			if len(nested) > 0 {
+				nested[len(nested)-1]()
+			}
+		}
+	}
+	if called != 1 {
+		t.Fatalf("EnsureModel called %d times, want 1", called)
+	}
+}
+
+func TestSettingsShowsDownloadSizeHint(t *testing.T) {
+	opts := demandOpts()
+	opts.ModelDownloadBytes = func(_ *config.Config, field string) (int64, bool) {
+		if field == "rerank_model" {
+			return 91805626, true
+		}
+		return 0, false
+	}
+	m := testModel(t, opts)
+	m.applySize(120, 40)
+	m.screen = screenSettings
+	m.Update(settingsLoadedMsg{draft: &config.Config{Language: "en"}, info: SettingsInfo{Mode: "global"}})
+	m.pane = paneDetail
+	for i, f := range config.Fields() {
+		if f.Key == "rerank_model" {
+			m.cursor = i
+			break
+		}
+	}
+	if !strings.Contains(m.View(), "downloads about 88 MB") {
+		t.Fatalf("download size hint missing: %q", m.View())
 	}
 }
 

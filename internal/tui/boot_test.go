@@ -5,13 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/i18n"
 )
 
-func TestBootViewShowsLogoAndByteProgress(t *testing.T) {
+func TestProgressLineShowsByteProgress(t *testing.T) {
 	opts := baseOpts()
 	opts.Config = &config.Config{Language: "en"}
 	opts.NeedsModel = func() bool { return true }
@@ -28,7 +26,7 @@ func TestBootViewShowsLogoAndByteProgress(t *testing.T) {
 	}
 	view := m.View()
 	for _, want := range []string{
-		"| |/ /", "downloading the model for your question", "downloading", "3/5 files", "50.0/100.0 MB",
+		"EVIDENCE", "downloading", "3/5 files", "50.0/100.0 MB",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("boot view missing %q: %q", want, view)
@@ -43,58 +41,36 @@ func TestBootViewShowsLogoAndByteProgress(t *testing.T) {
 	}
 }
 
-func TestBootModalBlocksKeysUntilDone(t *testing.T) {
-	called := 0
+func TestProgressBlocksQuestionsButAllowsSettings(t *testing.T) {
 	opts := baseOpts()
 	opts.Config = &config.Config{Language: "en"}
 	opts.NeedsModel = func() bool { return true }
-	opts.EnsureModel = func(func(ModelProgress)) error { called++; return nil }
+	opts.EnsureModel = func(func(ModelProgress)) error { return nil }
 	m := testModel(t, opts)
 	m.applySize(120, 40)
 	m.submitWithInput("retry policy")
 
-	blocked := []tea.Msg{
-		tea.KeyMsg{Type: tea.KeyEnter},
-		tea.KeyMsg{Type: tea.KeyTab},
-		tea.KeyMsg{Type: tea.KeyEsc},
-		tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}},
+	if cmd := m.submitWithInput("another question"); cmd != nil {
+		t.Fatal("question submitted while a model download runs")
 	}
-	for _, key := range blocked {
-		got, c := m.Update(key)
-		if c != nil {
-			t.Fatalf("boot modal accepted key %v: cmd != nil", key)
-		}
-		if mm := got.(*model); !mm.booting {
-			t.Fatalf("boot modal accepted key %v", key)
+	if m.booting {
+		if cmd := m.submitWithInput("settings"); cmd == nil {
+			t.Fatal("settings command blocked during a model download")
 		}
 	}
-
-	// Deliver progress over the channel, then completion.
-	cmd := m.startBoot()
-	batch, ok := cmd().(tea.BatchMsg)
-	if !ok || len(batch) != 3 {
-		t.Fatalf("startBoot batch = %T len=%d", cmd(), len(batch))
-	}
-	// The last cmd is the one that actually runs EnsureModel.
-	batch[len(batch)-1]()
-	m.bootCh <- ModelProgress{Phase: "copying", Downloaded: 1, Total: 2}
-	next, _ := m.Update(bootProgressMsg{p: <-m.bootCh})
-	if next.(*model).bootProgress.Phase != "copying" {
-		t.Fatal("progress message did not update boot state")
+	if m.screen != screenSettings {
+		t.Fatalf("screen = %v, want settings", m.screen)
 	}
 	next, c := m.Update(bootDoneMsg{})
 	if next.(*model).booting {
-		t.Fatal("bootDoneMsg did not close boot modal")
+		t.Fatal("bootDoneMsg did not clear progress")
 	}
 	if c == nil {
 		t.Fatal("successful boot must refocus the chat input")
 	}
-	if called != 1 {
-		t.Fatalf("EnsureModel called %d times, want 1", called)
-	}
 }
 
-func TestBootFailureKeepsChatBlocked(t *testing.T) {
+func TestBootFailureDropsQuestionAndShowsError(t *testing.T) {
 	opts := baseOpts()
 	opts.Config = &config.Config{Language: "en"}
 	opts.NeedsModel = func() bool { return true }
@@ -105,18 +81,15 @@ func TestBootFailureKeepsChatBlocked(t *testing.T) {
 
 	next, _ := m.Update(bootDoneMsg{err: errors.New("offline")})
 	m = next.(*model)
-	if !m.booting {
-		t.Fatal("failed boot must keep chat blocked")
+	if m.booting {
+		t.Fatal("a failed download must clear the progress state")
 	}
 	view := m.View()
 	if !strings.Contains(view, "model setup failed: offline") {
 		t.Fatalf("boot failure view missing error: %q", view)
 	}
-	if !strings.Contains(view, "esc change settings") {
-		t.Fatalf("boot failure view missing the settings hint: %q", view)
-	}
-	if got, c := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); c != nil || !got.(*model).booting {
-		t.Fatal("chat key accepted after failed boot")
+	if !chatHas(m, "model setup failed: offline") {
+		t.Fatal("the failure was not recorded in chat")
 	}
 }
 

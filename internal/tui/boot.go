@@ -96,6 +96,20 @@ func (m *model) bootView() string {
 	return b.String()
 }
 
+// modelProgressLine is the shared footer shown in settings and chat while a
+// save or a question provisions models. It keeps the rest of the screen usable.
+func (m *model) modelProgressLine() string {
+	if m.bootErr != nil {
+		return truncate(m.lang.Tf("boot.failed", m.bootErr.Error()), m.width)
+	}
+	p := m.bootProgress
+	frame := spinnerFrames[m.bootFrame%len(spinnerFrames)]
+	line := m.lang.Tf("boot.progress",
+		frame, bootPhaseLabel(m.lang, p.Phase), p.FilesDone, p.FilesTotal,
+		float64(p.Downloaded)/(1<<20), float64(p.Total)/(1<<20))
+	return truncate(line+" "+bootBar(p), m.width)
+}
+
 // bootPercent returns the downloaded fraction as a whole percent, clamped to
 // 0..100. Exposed for tests that assert progress never exceeds the bar.
 func bootPercent(p ModelProgress) int {

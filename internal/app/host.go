@@ -341,6 +341,29 @@ func (a *App) ModelStatus(cfg *config.Config) ([]ModelStatus, error) {
 	return out, nil
 }
 
+// ModelDownloadBytes reports the known size of the missing model a settings
+// field selects. It returns false when the field needs no download or when the
+// reference is custom and kbcli has no published size.
+func ModelDownloadBytes(cfg *config.Config, field string) (int64, bool) {
+	if cfg == nil {
+		return 0, false
+	}
+	switch field {
+	case "embed_model":
+		if !NeedsEmbedModel(cfg) {
+			return 0, false
+		}
+		return model.KnownDownloadBytes(model.Embedder, embedModelRef(cfg))
+	case "rerank_model":
+		name, dir := managedRerankModelFor(cfg)
+		if name == "" || model.Complete(model.Spec{Kind: model.Reranker, Ref: name, Dir: dir}) {
+			return 0, false
+		}
+		return model.KnownDownloadBytes(model.Reranker, name)
+	}
+	return 0, false
+}
+
 // downloadStateWriter throttles state writes to one every 200 ms, so a
 // byte-level progress stream does not turn into a byte-level disk write.
 type downloadStateWriter struct {

@@ -829,17 +829,18 @@ func (a *App) TUI() error {
 		return a.provisionModels(context.Background(), progress)
 	}
 	return runTUI(tui.Options{
-		NeedsModel:  needsModel,
-		EnsureModel: ensureModel,
-		Config:      a.cfg,
-		Store:       store,
-		Runner:      runner,
-		Sink:        sink,
-		IndexPath:   indexPath,
-		OnCommand:   a.HandleCommand,
-		NewWindow:   a.NewWindow,
-		SetupNeeded: a.NeedsSetup(),
-		SetupApply:  a.SetupApply,
+		NeedsModel:         needsModel,
+		EnsureModel:        ensureModel,
+		ModelDownloadBytes: ModelDownloadBytes,
+		Config:             a.cfg,
+		Store:              store,
+		Runner:             runner,
+		Sink:               sink,
+		IndexPath:          indexPath,
+		OnCommand:          a.HandleCommand,
+		NewWindow:          a.NewWindow,
+		SetupNeeded:        a.NeedsSetup(),
+		SetupApply:         a.SetupApply,
 		Refresh: func() (index.Store, agent.Answerer) {
 			a.mu.RLock()
 			defer a.mu.RUnlock()

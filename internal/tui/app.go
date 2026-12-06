@@ -161,10 +161,10 @@ type model struct {
 	reindexFrom     screen
 	reindexErr      error
 
-	// On-demand model provisioning. The boot view shows an ASCII logo and a
-	// byte-level progress bar. It is modal: only ctrl+c is accepted until the
-	// download ends. A submitted question waits in pendingQuestion and is
-	// replayed after success; a failure drops it and leaves the error visible.
+	// Model provisioning. A byte-level progress line replaces the help row in
+	// both settings and chat. The rest of the UI stays usable; questions wait
+	// in pendingQuestion and replay after success. A failure drops the question
+	// and leaves the error in the footer.
 	booting         bool
 	bootProgress    ModelProgress
 	bootFrame       int
@@ -272,20 +272,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.setupActive {
 			return m, m.updateSetup(msg)
 		}
-		// Boot owns every key while a model downloads. After a failure, esc
-		// records the error in chat and opens settings so the user can change
-		// the model without restarting.
-		if m.booting {
-			if key.Matches(msg, m.keys.Quit) {
-				return m, tea.Quit
-			}
-			if m.bootErr != nil && msg.String() == "esc" {
-				m.appendChat(m.lang.Tf("boot.failed", m.bootErr.Error()), lineError)
-				m.booting = false
-				m.bootErr = nil
-				return m, m.openSettings()
-			}
-			return m, nil
+		// A failed model download keeps the error in the footer. Esc opens
+		// settings so the user can change the model without restarting.
+		if m.bootErr != nil && msg.String() == "esc" {
+			m.bootErr = nil
+			return m, m.openSettings()
 		}
 		// Reindex is modal on every screen. This must precede confirm/settings
 		// routing so no key (not even settings' r) can start a second build.
@@ -535,8 +526,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // a tea.Cmd so Update never blocks. Enter is ignored while an answer runs.
 func (m *model) submit() tea.Cmd {
 	line := strings.TrimSpace(m.input.Value())
+	if m.booting && !bootCommandAllowed(line) {
+		return nil
+	}
 	m.input.SetValue("")
 	return m.submitWithInput(line)
+}
+
+// bootCommandAllowed lists the lines accepted while a model download runs.
+// Questions and rebuild commands wait; navigation and quit stay available.
+func bootCommandAllowed(line string) bool {
+	l := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), ":")))
+	switch l {
+	case "q", "quit", "exit", "settings", "config", "help", "clear":
+		return true
+	}
+	return false
 }
 
 // submitWithInput routes one submitted line. Questions wait for a missing
@@ -553,6 +558,9 @@ func (m *model) submitWithInput(line string) tea.Cmd {
 	// the confirmation screen's preflight state.
 	if settingsCommand(line) {
 		return m.openSettings()
+	}
+	if m.booting {
+		return nil
 	}
 	if reindexCommand(line) {
 		m.appendChat("> "+line, lineStatus)
@@ -776,17 +784,20 @@ func (m *model) onCommandResult(msg commandResultMsg) {
 	}
 }
 
-// onBootDone closes the boot modal only on success. A failure keeps the modal
-// and shows the error; the held question is dropped, so no answer is produced
-// from an incomplete model. Esc then moves the user to settings. On success
-// the question is replayed.
+// onBootDone clears the progress state on success and replay. A failure keeps
+// the error in the footer, drops the held question and produces no answer.
+// Esc then moves the user to settings. On success the question is replayed.
 func (m *model) onBootDone(msg bootDoneMsg) tea.Cmd {
 	if msg.err != nil {
+		m.booting = false
+		m.bootCh = nil
 		m.bootErr = msg.err
 		m.pendingQuestion = ""
+		m.appendChat(m.lang.Tf("boot.failed", msg.err.Error()), lineError)
 		return nil
 	}
 	m.booting = false
+	m.bootCh = nil
 	m.bootProgress.Phase = "done"
 	if m.bootProgress.Total > 0 {
 		m.bootProgress.Downloaded = m.bootProgress.Total
@@ -1161,6 +1172,15 @@ func (m *model) profileSummary() string {
 	return m.lang.Tf("app.profile", cfg.Profile, cfg.Embedder, rerank)
 }
 
+// chatHelpRow shows model progress in place of the shortcut line. The row
+// count stays fixed, so the pinned bottom layout does not move.
+func (m *model) chatHelpRow(key string) string {
+	if m.booting || m.bootErr != nil {
+		return settingsStatusStyle.Render(m.modelProgressLine())
+	}
+	return helpStyle.Render(truncate(m.lang.T(key), m.width))
+}
+
 func (m *model) evidenceHeader() string {
 	return m.lang.T("evidence.header")
 }
@@ -1174,9 +1194,6 @@ func (m *model) View() string {
 	}
 	if m.setupActive {
 		return m.setupView()
-	}
-	if m.booting {
-		return m.bootView()
 	}
 	if m.reindexing {
 		return m.reindexView()
@@ -1204,7 +1221,7 @@ func (m *model) View() string {
 	var view string
 	if m.evidenceCollapsed {
 		inputRow := inputStyle.Render(m.input.View())
-		helpRow := helpStyle.Render(truncate(m.lang.T("chat.help_collapsed"), m.width))
+		helpRow := m.chatHelpRow("chat.help_collapsed")
 		view = lipgloss.JoinVertical(lipgloss.Left, headerRow, panesRow, inputRow, m.tabBarView(), helpRow)
 	} else {
 		rightW := m.rightInner + 2
@@ -1214,7 +1231,7 @@ func (m *model) View() string {
 		panesRow = lipgloss.JoinHorizontal(lipgloss.Top, leftBox, rightBox)
 
 		inputRow := inputStyle.Render(m.input.View())
-		helpRow := helpStyle.Render(truncate(m.lang.T("chat.help"), m.width))
+		helpRow := m.chatHelpRow("chat.help")
 		view = lipgloss.JoinVertical(lipgloss.Left, headerRow, panesRow, inputRow, m.tabBarView(), helpRow)
 	}
 	if m.pickerOpen {

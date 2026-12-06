@@ -109,10 +109,14 @@ type Options struct {
 	// not on disk. It is checked when a question is submitted, never at
 	// startup, so a host can still reach settings without a download.
 	NeedsModel func() bool
-	// EnsureModel provisions the models a question needs. It is called only
-	// when NeedsModel returns true, on submit. The TUI shows a byte-level
-	// progress modal and replays the question after a successful download.
+	// EnsureModel provisions the models the current settings need. It runs
+	// after a settings save and, as a fallback, when a question is submitted
+	// with a model still missing. The TUI shows byte-level progress in both
+	// the settings and chat views.
 	EnsureModel func(progress func(ModelProgress)) error
+	// ModelDownloadBytes reports the size of the missing model selected by a
+	// settings field. The settings view shows it as a small hint.
+	ModelDownloadBytes func(draft *config.Config, field string) (int64, bool)
 	// NewWindow builds a fresh runner and evidence sink for a new window.
 	// Each window needs its own session memory; sharing one runner makes
 	// conversations overwrite each other. When nil, the first runner is reused.

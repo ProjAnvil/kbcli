@@ -228,9 +228,9 @@ func (m *model) startReindex(from screen) tea.Cmd {
 	)
 }
 
-// Startup model provisioning messages. A buffered channel carries byte-level
-// progress out of the EnsureModel goroutine; a tick drives the spinner. The
-// modal is closed by bootDoneMsg on both success and error.
+// Model provisioning messages. A buffered channel carries byte-level progress
+// out of the EnsureModel goroutine; a tick drives the spinner. bootDoneMsg
+// clears the shared footer on both success and error.
 type bootProgressMsg struct{ p ModelProgress }
 type bootSpinTickMsg struct{}
 type bootDoneMsg struct{ err error }
@@ -252,9 +252,8 @@ func bootSpinTick() tea.Cmd {
 	})
 }
 
-// startBoot switches the model into the modal boot view immediately. Only
-// ctrl+c is accepted until bootDoneMsg, so chat cannot open with a missing
-// model.
+// startBoot starts provisioning without hiding the screen. The footer shows
+// progress until bootDoneMsg; question submission stays blocked while it runs.
 func (m *model) startBoot() tea.Cmd {
 	m.booting = true
 	m.bootErr = nil
@@ -268,6 +267,7 @@ func (m *model) startBoot() tea.Cmd {
 		bootSpinTick(),
 		m.waitBootProgress(),
 		func() tea.Msg {
+			defer close(ch)
 			if run == nil {
 				return bootDoneMsg{err: fmt.Errorf("tui: model setup unavailable")}
 			}

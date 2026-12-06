@@ -211,10 +211,13 @@ directory passed in `Spec.Dir`. The engine never resolves `config.ModelDir`.
   open, as today.
 - `EnsureModels`: the only entry point that provisions both kinds. Hosts call
   it on a question or on explicit request, never during startup.
-- The TUI checks models when a question is submitted. It holds the question
-  and replays it after success. Startup never opens a download modal, so the
-  user can change settings to avoid a download. A failure drops the question
-  and reports the error without a degraded answer. `esc` opens settings.
+- The TUI checks models after a settings save. The focused model field shows
+  the known download size first. `Save and download` starts provisioning.
+  Progress stays visible in settings and chat, and question submission stays
+  blocked until the download ends. Startup never downloads, so the user can
+  change settings to avoid a download. A question with a model still missing
+  retries provisioning as a fallback. A failure drops the held question and
+  reports the error without a degraded answer. `esc` opens settings.
 
 Add `CodeDownloadFailed = "DOWNLOAD_FAILED"` for a fetch that starts but fails.
 A missing model with downloads refused keeps `CodeProfileUnsupported`.

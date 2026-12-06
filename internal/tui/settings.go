@@ -16,7 +16,7 @@ import (
 )
 
 // settingsHelpLine is the footer shown on the settings screen.
-const settingsHelpLine = "up/down select · left/right adjust · enter toggle enum/bool · e edit text · x clear override · m switch Global/Workspace · s save · r reindex · esc back"
+const settingsHelpLine = "up/down select · left/right adjust · enter toggle enum/bool · e edit text · x clear override · m switch Global/Workspace · s save and download · r reindex · esc back"
 
 // settingsSplitMinWidth is the terminal width below which the rail is dropped
 // and the original single-column list is used.
@@ -76,6 +76,9 @@ func (m *model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.String()
+	if m.booting && (key == "s" || key == "r") {
+		return m, nil
+	}
 	// Commands are global: they work from either pane.
 	switch key {
 	case "s":
@@ -131,7 +134,11 @@ func (m *model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // updateSettingsNarrow is the <80-column fallback: one scrolling list with
 // the original key map, so narrow terminals lose no functionality.
 func (m *model) updateSettingsNarrow(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
+	key := msg.String()
+	if m.booting && (key == "s" || key == "r") {
+		return m, nil
+	}
+	switch key {
 	case "esc", "q", "backspace":
 		m.requestExit()
 	case "up", "k":
@@ -544,6 +551,48 @@ func (m *model) markDirty(key string) {
 	}
 }
 
+// downloadHint returns the size note shown under a model field. It stays
+// empty for custom models, whose size kbcli does not know in advance.
+func (m *model) downloadHint(f config.Field) string {
+	if m.opts.ModelDownloadBytes == nil || m.draft == nil {
+		return ""
+	}
+	if f.Key != "embed_model" && f.Key != "rerank_model" {
+		return ""
+	}
+	n, ok := m.opts.ModelDownloadBytes(m.draft, f.Key)
+	if !ok {
+		return ""
+	}
+	return m.lang.Tf("settings.download_hint", formatDownloadSize(n))
+}
+
+func (m *model) settingsStatusWithHint() string {
+	status := m.status
+	if !m.narrow {
+		return status
+	}
+	f, ok := m.currentField()
+	if !ok {
+		return status
+	}
+	note := m.downloadHint(f)
+	if note == "" {
+		return status
+	}
+	if status != "" {
+		return status + " · " + note
+	}
+	return note
+}
+
+func formatDownloadSize(n int64) string {
+	if n >= 1<<20 {
+		return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%d KB", n/1024)
+}
+
 func (m *model) saveSettings() tea.Cmd {
 	draft := m.draft.Clone()
 	overrides := copyOverrides(m.overrideMark)
@@ -611,8 +660,14 @@ func (m *model) onSettingsSaved(msg settingsSavedMsg) tea.Cmd {
 		m.opts.Store = store
 		m.opts.Runner = runner
 	}
+	// Saving a model selection starts its download now. The user asked to use
+	// the saved settings, so waiting for the first question adds no value.
+	reload := settingsLoadCmd(m.opts, m.loadGen)
+	if !m.booting && m.opts.NeedsModel != nil && m.opts.NeedsModel() && m.opts.EnsureModel != nil {
+		return tea.Batch(reload, m.startBoot())
+	}
 	// Reload asynchronously so the draft reflects exactly what was persisted.
-	return settingsLoadCmd(m.opts, m.loadGen)
+	return reload
 }
 
 func (m *model) settingsStale() (bool, []string) {
@@ -673,12 +728,15 @@ func (m *model) settingsView() string {
 	if m.statusErr != nil {
 		b.WriteString(settingsErrorStyle.Render(m.lang.Tf("chat.error", m.statusErr.Error())))
 		b.WriteRune('\n')
-	} else if m.status != "" {
-		b.WriteString(settingsStatusStyle.Render(m.status))
+	} else if status := m.settingsStatusWithHint(); status != "" {
+		b.WriteString(settingsStatusStyle.Render(status))
 		b.WriteRune('\n')
 	}
 
 	help := m.settingsHelp()
+	if m.booting || m.bootErr != nil {
+		help = m.modelProgressLine()
+	}
 	if m.lang == i18n.LangZh {
 		// CJK glyphs occupy two terminal cells.
 		help = truncate(help, m.width/2)
@@ -824,6 +882,12 @@ func (m *model) renderDetail(h int) string {
 		hint := f.Help
 		if hint == "" && (f.Kind == config.FieldInt || f.Kind == config.FieldFloat) {
 			hint = fmt.Sprintf("%g..%g step %g", f.Min, f.Max, f.Step)
+		}
+		if note := m.downloadHint(f); note != "" {
+			if hint != "" {
+				hint += " · "
+			}
+			hint += note
 		}
 		hint = truncate(hint, m.detailW-4)
 		b.WriteString(settingsFocusHelpStyle.Render(hint))

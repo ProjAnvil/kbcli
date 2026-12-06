@@ -197,7 +197,7 @@ kbcli 把自己使用的模型文件放在 `~/.kbcli/model/` 下。`pro` 的嵌�
 
 `kbcli status` 显示配置文件路径、当前 profile、聊天接口，以及每个模型的目录与状态。状态有四种：`installed` 表示所有文件齐全，`missing` 表示尚未下载，`downloading` 表示另一个进程正在下载（从 `~/.kbcli/model/download-state.json` 读取百分比、字节数和当前文件），`incomplete` 表示上次下载失败。`kbcli status --json` 输出一个对象，包含 `config`、`profile`、`chat`、`models` 和 `knowledge_base`，供上游工具消费。API key 只显示为 `set` 或 `empty`，绝不会打印明文。
 
-kbcli 的 engine `Search` 与 `Ask` 不会下载模型。`index`、`reindex`、`update`、`search` 和 `ask` 遇到缺失的模型会停止并提示 `run 'kbcli model download'`。TUI 在提交提问时检查模型。它会暂存问题，下载缺失模型，成功后重放问题。启动阶段不下载，用户可先修改设置。下载失败会报错并丢弃该问题，不生成降级答案。失败界面按 `esc` 打开设置。
+engine 不会因为提问而下载模型。`index`、`reindex`、`update`、`search` 和 `ask` 遇到缺失的模型会停止并提示 `run 'kbcli model download'`。TUI 在保存需要模型的设置时开始下载。选中的模型字段先显示下载大小。`s` 表示“保存并下载”。设置页和问答页都会显示进度。下载期间不能提交问题。启动阶段不下载，用户可先修改设置。下载失败会报错，不生成降级答案。失败后按 `esc` 打开设置。
 
 只导入 `github.com/ProjAnvil/kbcli/engine` 的 Go 宿主通过 `engine/model` 获得同一个下载器。`Options.ModelSpecs` 列出某个阶段需要的模型，`engine.EnsureModels` 负责预置，`Engine.ModelStatus` 从共享状态文件读取进度。`Options.AllowDownload` 决定是否允许下载缺失模型；search 与 ask 永远不会触发下载。
 
