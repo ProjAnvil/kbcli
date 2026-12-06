@@ -161,14 +161,16 @@ type model struct {
 	reindexFrom     screen
 	reindexErr      error
 
-	// Startup model provisioning. The boot view shows an ASCII logo and a
+	// On-demand model provisioning. The boot view shows an ASCII logo and a
 	// byte-level progress bar. It is modal: only ctrl+c is accepted until the
-	// model is present, so chat cannot start with a missing reranker.
-	booting      bool
-	bootProgress ModelProgress
-	bootFrame    int
-	bootCh       chan ModelProgress
-	bootErr      error
+	// download ends. A submitted question waits in pendingQuestion and is
+	// replayed after success; a failure drops it and leaves the error visible.
+	booting         bool
+	bootProgress    ModelProgress
+	bootFrame       int
+	bootCh          chan ModelProgress
+	bootErr         error
+	pendingQuestion string
 
 	// First-run API key wizard. It is modal: while setupActive is true the
 	// wizard owns every key, so chat, settings, confirm and boot never see a
@@ -229,12 +231,8 @@ func newModel(opts Options) *model {
 	m.confirm.pathInput = pi
 	m.confirm.dirInput = di
 	m.confirm.ch = make(chan IndexProgress, 64)
-	if opts.EnsureModel != nil {
-		// Model provisioning is modal and starts on the first tick. Screen
-		// state underneath is untouched; bootView covers it until done.
-		m.booting = true
-		m.bootProgress = ModelProgress{Phase: "checking", Total: 1, FilesTotal: 1}
-	}
+	// Model provisioning is on demand. Startup never opens the boot modal:
+	// the host must always be able to reach settings to change the model.
 	if opts.IndexReport != nil {
 		m.screen = screenConfirm
 		m.confirm.report = *opts.IndexReport
@@ -259,9 +257,6 @@ func (m *model) Init() tea.Cmd {
 	if m.setupActive {
 		return m.setupFocus()
 	}
-	if m.booting {
-		return m.startBoot()
-	}
 	return m.input.Focus()
 }
 
@@ -277,11 +272,18 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.setupActive {
 			return m, m.updateSetup(msg)
 		}
-		// Boot is the first modal of the session. Only ctrl+c is accepted
-		// while the model downloads, so no key can reach chat or settings.
+		// Boot owns every key while a model downloads. After a failure, esc
+		// records the error in chat and opens settings so the user can change
+		// the model without restarting.
 		if m.booting {
 			if key.Matches(msg, m.keys.Quit) {
 				return m, tea.Quit
+			}
+			if m.bootErr != nil && msg.String() == "esc" {
+				m.appendChat(m.lang.Tf("boot.failed", m.bootErr.Error()), lineError)
+				m.booting = false
+				m.bootErr = nil
+				return m, m.openSettings()
 			}
 			return m, nil
 		}
@@ -534,6 +536,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) submit() tea.Cmd {
 	line := strings.TrimSpace(m.input.Value())
 	m.input.SetValue("")
+	return m.submitWithInput(line)
+}
+
+// submitWithInput routes one submitted line. Questions wait for a missing
+// model; commands such as :settings always run so the user can change the
+// model without downloading it first.
+func (m *model) submitWithInput(line string) tea.Cmd {
 	if line == "" {
 		return nil
 	}
@@ -577,6 +586,14 @@ func (m *model) submit() tea.Cmd {
 	}
 	if m.busy {
 		return nil
+	}
+	// A missing model is provisioned on the first question, not at startup.
+	// The question is held and replayed once the download succeeds.
+	if m.opts.NeedsModel != nil && m.opts.NeedsModel() && m.opts.EnsureModel != nil {
+		m.pendingQuestion = line
+		m.bootErr = nil
+		m.bootProgress = ModelProgress{Phase: "checking", Total: 1, FilesTotal: 1}
+		return m.startBoot()
 	}
 	return m.ask(line)
 }
@@ -759,11 +776,14 @@ func (m *model) onCommandResult(msg commandResultMsg) {
 	}
 }
 
-// onBootDone closes the boot modal only on success. A failure keeps chat
-// blocked and shows the error, so the user can retry after fixing the model.
+// onBootDone closes the boot modal only on success. A failure keeps the modal
+// and shows the error; the held question is dropped, so no answer is produced
+// from an incomplete model. Esc then moves the user to settings. On success
+// the question is replayed.
 func (m *model) onBootDone(msg bootDoneMsg) tea.Cmd {
 	if msg.err != nil {
 		m.bootErr = msg.err
+		m.pendingQuestion = ""
 		return nil
 	}
 	m.booting = false
@@ -772,6 +792,10 @@ func (m *model) onBootDone(msg bootDoneMsg) tea.Cmd {
 		m.bootProgress.Downloaded = m.bootProgress.Total
 	}
 	m.bootProgress.FilesDone = m.bootProgress.FilesTotal
+	if question := m.pendingQuestion; question != "" {
+		m.pendingQuestion = ""
+		return m.ask(question)
+	}
 	return m.input.Focus()
 }
 

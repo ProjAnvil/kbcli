@@ -65,10 +65,11 @@ var catalogZh = map[string]string{
 
 	"index.loading_model": "正在加载 embedding 模型（首次使用可能下载权重）",
 
-	"boot.title":             "kbcli · 正在准备本地重排模型",
+	"boot.title":             "kbcli · 正在下载本问题所需的模型",
 	"boot.progress":          "%s %s · %d/%d 个文件 · %.1f/%.1f MB",
 	"boot.failed":            "模型准备失败：%s",
-	"boot.hint":              "模型就绪后即可对话 · ctrl+c 退出",
+	"boot.hint":              "下载完成后将回答你的问题 · ctrl+c 退出",
+	"boot.hint_failed":       "esc 修改设置 · ctrl+c 退出",
 	"boot.phase_checking":    "检查中",
 	"boot.phase_copying":     "复制中",
 	"boot.phase_downloading": "下载中",

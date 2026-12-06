@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/config"
@@ -101,17 +100,8 @@ func TestEnsureEmbedModelDownloads(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { FetchEmbedModel = oldFetch })
-	oldEnsure := ensureEngineModel
-	ensureEngineModel = func(ctx context.Context, opts engine.Options, profile engine.Profile, idx engine.IndexOptions, progress func(engine.ModelProgress)) (engine.ModelInfo, error) {
-		if err := opts.ModelFetch(ctx, model.Spec{Kind: model.Embedder, Ref: embed.DefaultRembedRef, Dir: wantDir}, progress); err != nil {
-			return engine.ModelInfo{}, err
-		}
-		return engine.ModelInfo{Provider: embed.ProviderRembed, Model: embed.DefaultRembedRef}, nil
-	}
-	t.Cleanup(func() { ensureEngineModel = oldEnsure })
-
 	a := &App{cfg: cfg}
-	worked, err := a.EnsureEmbedModel(context.Background(), nil)
+	worked, err := a.EnsureEmbedModel(t.Context(), nil)
 	if err != nil || !worked {
 		t.Fatalf("EnsureEmbedModel = %t, %v, want true, nil", worked, err)
 	}
@@ -143,12 +133,13 @@ func TestTUIBootProvisionsBothModels(t *testing.T) {
 		return opts.EnsureModel(func(tui.ModelProgress) {})
 	}
 	t.Cleanup(func() { runTUI = oldRun })
-	oldEnsureEmbed := ensureEngineModel
-	ensureEngineModel = func(context.Context, engine.Options, engine.Profile, engine.IndexOptions, func(engine.ModelProgress)) (engine.ModelInfo, error) {
+	oldFetch := FetchEmbedModel
+	FetchEmbedModel = func(_ context.Context, spec model.Spec, _ func(model.Progress)) error {
 		order = append(order, "embed")
-		return engine.ModelInfo{}, nil
+		plantEmbedModel(t, spec.Dir)
+		return nil
 	}
-	t.Cleanup(func() { ensureEngineModel = oldEnsureEmbed })
+	t.Cleanup(func() { FetchEmbedModel = oldFetch })
 	oldEnsureRerank := ensureRerankModel
 	ensureRerankModel = func(context.Context, string, string, func(model.Progress)) (bool, error) {
 		order = append(order, "rerank")

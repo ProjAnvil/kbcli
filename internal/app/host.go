@@ -27,10 +27,6 @@ var FetchEmbedModel = func(ctx context.Context, spec model.Spec, progress func(m
 	return model.Fetch(ctx, spec, progress)
 }
 
-// ensureEngineModel is the engine's provisioning entry point. The seam lets
-// app tests prove the boot screen provisions without loading real weights.
-var ensureEngineModel = engine.EnsureModel
-
 // executableDir is the directory holding the running binary. It is a package
 // variable so a test can point the bundled-model lookup at a synthetic
 // offline archive. The engine never makes this lookup: the host does.
@@ -168,8 +164,7 @@ func (a *App) NeedsEmbedModel() bool {
 }
 
 // EnsureEmbedModel provisions the selected neural model on request. It
-// reports whether any work was done and closes the embedder again through the
-// engine; the next build loads it on use.
+// reports whether any work was done; the next build loads the model on use.
 func (a *App) EnsureEmbedModel(ctx context.Context, onProgress func(tui.ModelProgress)) (bool, error) {
 	if !a.NeedsEmbedModel() {
 		return false, nil
@@ -177,17 +172,21 @@ func (a *App) EnsureEmbedModel(ctx context.Context, onProgress func(tui.ModelPro
 	a.mu.RLock()
 	cfg, opts := a.cfg, a.engineOptions()
 	a.mu.RUnlock()
-	var report func(engine.ModelProgress)
-	if onProgress != nil {
-		report = func(p engine.ModelProgress) {
-			onProgress(tui.ModelProgress{
-				Phase: "downloading", File: p.File,
-				Downloaded: p.Downloaded, Total: p.Total,
-				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
-			})
-		}
+	specs := opts.ModelSpecs(indexOptions(cfg), engine.QueryOptions{})
+	if len(specs) == 0 {
+		return false, fmt.Errorf("app: no embedder model for profile %q", cfg.Profile)
 	}
-	if _, err := ensureEngineModel(ctx, opts, engine.Profile(cfg.Profile), indexOptions(cfg), report); err != nil {
+	_, err := engine.EnsureModels(ctx, opts, specs, func(p model.Progress) {
+		if onProgress == nil {
+			return
+		}
+		onProgress(tui.ModelProgress{
+			Phase: p.Phase, File: p.File,
+			Downloaded: p.Downloaded, Total: p.Total,
+			FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
+		})
+	})
+	if err != nil {
 		return false, err
 	}
 	return true, nil
@@ -376,11 +375,7 @@ func (w *downloadStateWriter) clear() { _ = os.Remove(downloadStatePath()) }
 // configuration selects. It writes the shared state file while it runs,
 // removes it on success and marks it incomplete on failure.
 func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref string, onProgress func(ModelProgress)) error {
-	report := func(p ModelProgress) {
-		if onProgress != nil {
-			onProgress(p)
-		}
-	}
+	var spec model.Spec
 	switch kind {
 	case "embedder":
 		modelRef := strings.TrimSpace(ref)
@@ -391,27 +386,10 @@ func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref s
 		if leaf == "" {
 			return fmt.Errorf("app: unsafe model reference %q", modelRef)
 		}
-		dir := filepath.Join(EmbedCacheDir(), leaf)
-		state := &downloadStateWriter{model: modelRef}
-		err := FetchEmbedModel(ctx, model.Spec{Kind: model.Embedder, Ref: modelRef, Dir: dir}, func(p model.Progress) {
-			progress := ModelProgress{
-				Phase: p.Phase, File: p.File,
-				Downloaded: p.Downloaded, Total: p.Total,
-				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
-			}
-			if writeErr := state.progress(progress); writeErr != nil {
-				// A status-file write must not fail a successful download;
-				// the caller sees the download error instead.
-				_, _ = fmt.Fprintf(os.Stderr, "kbcli: write download state: %v\n", writeErr)
-			}
-			report(progress)
-		})
-		if err != nil {
-			_ = state.failed(ModelProgress{})
-			return err
+		spec = model.Spec{
+			Kind: model.Embedder, Ref: modelRef,
+			Dir: filepath.Join(EmbedCacheDir(), leaf),
 		}
-		state.clear()
-		return nil
 	case "reranker":
 		name := strings.TrimSpace(ref)
 		dir := ""
@@ -423,25 +401,37 @@ func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref s
 		if name == "" {
 			return fmt.Errorf("app: no managed reranker for this profile")
 		}
-		state := &downloadStateWriter{model: name}
-		_, err := ensureRerankModel(ctx, name, dir, func(p model.Progress) {
-			progress := ModelProgress{
-				Phase: p.Phase, File: p.File,
-				Downloaded: p.Downloaded, Total: p.Total,
-				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
-			}
-			if writeErr := state.progress(progress); writeErr != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "kbcli: write download state: %v\n", writeErr)
-			}
-			report(progress)
-		})
-		if err != nil {
-			_ = state.failed(ModelProgress{})
-			return err
-		}
-		state.clear()
-		return nil
+		spec = model.Spec{Kind: model.Reranker, Ref: name, Dir: dir}
 	default:
 		return fmt.Errorf("app: unknown model kind %q", kind)
 	}
+	return a.provisionModel(ctx, spec, onProgress)
+}
+
+// provisionModel is the single download path for explicit CLI requests. It
+// routes through the engine so both kinds use the same fetch seam and the
+// same completeness check.
+func (a *App) provisionModel(ctx context.Context, spec model.Spec, onProgress func(ModelProgress)) error {
+	state := &downloadStateWriter{model: spec.Ref}
+	_, err := engine.EnsureModels(ctx, a.engineOptions(), []model.Spec{spec}, func(p model.Progress) {
+		progress := ModelProgress{
+			Phase: p.Phase, File: p.File,
+			Downloaded: p.Downloaded, Total: p.Total,
+			FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
+		}
+		if writeErr := state.progress(progress); writeErr != nil {
+			// A status-file write must not fail a successful download;
+			// the caller sees the download error instead.
+			_, _ = fmt.Fprintf(os.Stderr, "kbcli: write download state: %v\n", writeErr)
+		}
+		if onProgress != nil {
+			onProgress(progress)
+		}
+	})
+	if err != nil {
+		_ = state.failed(ModelProgress{})
+		return err
+	}
+	state.clear()
+	return nil
 }

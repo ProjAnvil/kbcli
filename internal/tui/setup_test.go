@@ -183,13 +183,13 @@ func TestSetupWizardNotShownWhenNotNeeded(t *testing.T) {
 	}
 }
 
-func TestSetupWizardStartsBootAfterClose(t *testing.T) {
+func TestSetupWizardClosesWithoutBoot(t *testing.T) {
 	stub := &wizardApplyStub{status: "saved"}
 	m := newWizardModel(t, stub, func(o *Options) {
 		o.EnsureModel = func(func(ModelProgress)) error { return nil }
 	})
-	if !m.booting {
-		t.Fatal("EnsureModel must open the boot modal")
+	if m.booting {
+		t.Fatal("the wizard must not open the boot modal at startup")
 	}
 
 	m, _ = wizardUpdate(m, wizardKey(tea.KeyEnter))
@@ -203,11 +203,11 @@ func TestSetupWizardStartsBootAfterClose(t *testing.T) {
 	done := applyCmd()
 	m, bootCmd := wizardUpdate(m, done)
 
-	if !m.booting {
-		t.Fatal("boot must still be pending after the wizard closes")
+	if m.booting {
+		t.Fatal("the wizard must not start a boot modal on close")
 	}
 	if bootCmd == nil {
-		t.Fatal("closing the wizard must return the boot start command while booting")
+		t.Fatal("closing the wizard must focus the chat input")
 	}
 }
 

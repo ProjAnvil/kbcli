@@ -821,20 +821,22 @@ func (a *App) TUI() error {
 	a.mu.RLock()
 	store, runner, sink, indexPath := a.store, a.runner, a.sink, a.indexPath
 	a.mu.RUnlock()
-	var ensureModel func(func(tui.ModelProgress)) error
-	if a.NeedsEmbedModel() || a.NeedsRerankModel() {
-		ensureModel = func(progress func(tui.ModelProgress)) error {
-			return a.provisionModels(context.Background(), progress)
-		}
+	// Models are provisioned on the first question, not at startup. The TUI
+	// checks NeedsModel on submit; a missing model opens the progress modal
+	// and the question is replayed after the download succeeds.
+	needsModel := func() bool { return a.NeedsEmbedModel() || a.NeedsRerankModel() }
+	ensureModel := func(progress func(tui.ModelProgress)) error {
+		return a.provisionModels(context.Background(), progress)
 	}
 	return runTUI(tui.Options{
+		NeedsModel:  needsModel,
+		EnsureModel: ensureModel,
 		Config:      a.cfg,
 		Store:       store,
 		Runner:      runner,
 		Sink:        sink,
 		IndexPath:   indexPath,
 		OnCommand:   a.HandleCommand,
-		EnsureModel: ensureModel,
 		NewWindow:   a.NewWindow,
 		SetupNeeded: a.NeedsSetup(),
 		SetupApply:  a.SetupApply,

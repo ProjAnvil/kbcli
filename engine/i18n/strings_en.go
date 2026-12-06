@@ -65,10 +65,11 @@ var catalogEn = map[string]string{
 
 	"index.loading_model": "loading embedding model (first use may download weights)",
 
-	"boot.title":             "kbcli · preparing local reranker model",
+	"boot.title":             "kbcli · downloading the model for your question",
 	"boot.progress":          "%s %s · %d/%d files · %.1f/%.1f MB",
 	"boot.failed":            "model setup failed: %s",
-	"boot.hint":              "chat unlocks when the model is ready · ctrl+c quit",
+	"boot.hint":              "your question will be answered when the download finishes · ctrl+c quit",
+	"boot.hint_failed":       "esc change settings · ctrl+c quit",
 	"boot.phase_checking":    "checking",
 	"boot.phase_copying":     "copying",
 	"boot.phase_downloading": "downloading",

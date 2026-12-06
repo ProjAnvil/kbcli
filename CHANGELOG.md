@@ -11,11 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A unified `engine/model` component that downloads, verifies and reports both the embedder and the aikit cross-encoder, so an engine-only host can provision every model without the root product.
 - `Options.ModelSpecs`, `EnsureModels`, `Engine.ModelStatus`, and kind-aware progress and state APIs, with a built-in downloader and a host override seam.
+- On-demand TUI model provisioning. Startup stays available for settings changes. The first question downloads missing models and is replayed after success.
 
 ### Changed
 
 - `Options.ModelFetch` now takes a `model.Spec` and reports `model.Progress`; `EnsureModel` is replaced by `EnsureModels` and the new `DOWNLOAD_FAILED` code distinguishes a failed fetch from a missing model. Engine hosts must migrate.
 - The root product dropped `internal/modelstore` and `internal/rerankmodel`; the CLI and TUI now use `engine/model`.
+- A failed TUI model download reports an error and drops the question. No degraded answer is produced. `esc` opens settings on the failure screen.
 - `langchain-golang` is upgraded to `v0.15.0` in the root and engine modules.
 
 ## [0.5.0] - 2026-12-01

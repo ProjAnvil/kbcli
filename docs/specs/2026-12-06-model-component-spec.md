@@ -177,7 +177,8 @@ type Options struct {
 ```
 
 This replaces the old `ModelFetch` signature. Hosts must migrate. The old
-root-side `FetchEmbedModel` and `ensureRerankModel` seams are removed.
+root-side `FetchEmbedModel` and `ensureRerankModel` remain as test hooks. Both
+delegate to `engine/model`; no download logic stays in those hooks.
 
 New engine functions:
 
@@ -187,7 +188,7 @@ New engine functions:
 // when aikit reranking is selected without an explicit model directory.
 func (o Options) ModelSpecs(index IndexOptions, query QueryOptions) []model.Spec
 
-// EnsureModels provisions the given specs, then closes what it loaded.
+// EnsureModels provisions the given specs without loading them into memory.
 // A spec is skipped when its directory is complete. A missing spec with
 // AllowDownload false is CodeProfileUnsupported.
 func EnsureModels(ctx context.Context, opts Options, specs []model.Spec, progress func(model.Progress)) ([]model.Status, error)
@@ -209,7 +210,11 @@ directory passed in `Spec.Dir`. The engine never resolves `config.ModelDir`.
   is loaded from `RerankModelDir` only; a missing directory makes rerank fail
   open, as today.
 - `EnsureModels`: the only entry point that provisions both kinds. Hosts call
-  it on boot or on explicit request.
+  it on a question or on explicit request, never during startup.
+- The TUI checks models when a question is submitted. It holds the question
+  and replays it after success. Startup never opens a download modal, so the
+  user can change settings to avoid a download. A failure drops the question
+  and reports the error without a degraded answer. `esc` opens settings.
 
 Add `CodeDownloadFailed = "DOWNLOAD_FAILED"` for a fetch that starts but fails.
 A missing model with downloads refused keeps `CodeProfileUnsupported`.
@@ -219,7 +224,8 @@ A missing model with downloads refused keeps `CodeProfileUnsupported`.
 - `internal/modelstore` and `internal/rerankmodel` become thin compatibility
   wrappers over `engine/model`, or are deleted once their tests move. Their
   public types alias `model.Progress`, `model.State` and `model.FetchFunc`.
-- `app.FetchEmbedModel` becomes `app.FetchModel` with the unified signature.
+- `app.FetchModel` is the unified downloader seam. `FetchEmbedModel` and
+  `ensureRerankModel` stay as internal test hooks and delegate to `engine/model`.
 - `app.DownloadModel` delegates to `engine.EnsureModels`.
 - `app.ModelStatus` delegates to `model.Report`.
 - `app.EmbedCacheDir`, `rerankModelDir` and `managedRerankModelFor` keep their
@@ -238,7 +244,7 @@ Update `docs/specs/2026-11-25-engine-api-spec.md`:
   "the root keeps a thin compatibility wrapper over engine/model".
 
 Update `docs/plans/2026-11-27-engine-api/contract.md`: replace the `Options`
-and `EnsureModel` block with the signatures above. Keep the historical phase
+and model provisioning block with the signatures above. Keep the historical phase
 plans unchanged; add a note pointing to this document.
 
 ## Test plan

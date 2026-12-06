@@ -47,9 +47,9 @@ type IndexProgress struct {
 	Current    string
 }
 
-// ModelProgress is one checkpoint emitted while the managed reranker model is
-// downloaded or copied at startup. It mirrors model.Progress without
-// coupling the TUI to that package.
+// ModelProgress is one checkpoint emitted while a question's models are
+// downloaded or copied. It mirrors model.Progress without coupling the TUI
+// to that package.
 type ModelProgress struct {
 	Phase      string
 	File       string
@@ -105,10 +105,13 @@ type Options struct {
 	// ReindexWithProgress rebuilds the live index and reports phase-level
 	// progress. While it runs the TUI is modal and chat input is blocked.
 	ReindexWithProgress ReindexFunc
-	// EnsureModel provisions the managed reranker model. It is non-nil only
-	// when a download or copy is actually needed. When set, the TUI opens on
-	// a boot screen with an ASCII logo and a byte-level progress bar, and
-	// blocks chat until the call returns.
+	// NeedsModel reports whether the current settings need a model that is
+	// not on disk. It is checked when a question is submitted, never at
+	// startup, so a host can still reach settings without a download.
+	NeedsModel func() bool
+	// EnsureModel provisions the models a question needs. It is called only
+	// when NeedsModel returns true, on submit. The TUI shows a byte-level
+	// progress modal and replays the question after a successful download.
 	EnsureModel func(progress func(ModelProgress)) error
 	// NewWindow builds a fresh runner and evidence sink for a new window.
 	// Each window needs its own session memory; sharing one runner makes

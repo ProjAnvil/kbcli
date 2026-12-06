@@ -14,10 +14,12 @@ import (
 func TestBootViewShowsLogoAndByteProgress(t *testing.T) {
 	opts := baseOpts()
 	opts.Config = &config.Config{Language: "en"}
+	opts.NeedsModel = func() bool { return true }
 	opts.EnsureModel = func(func(ModelProgress)) error { return nil }
 	m := testModel(t, opts)
+	m.submitWithInput("retry policy")
 	if !m.booting {
-		t.Fatal("EnsureModel did not open the boot modal")
+		t.Fatal("a question did not open the boot modal")
 	}
 
 	m.bootProgress = ModelProgress{
@@ -26,7 +28,7 @@ func TestBootViewShowsLogoAndByteProgress(t *testing.T) {
 	}
 	view := m.View()
 	for _, want := range []string{
-		"| |/ /", "preparing local reranker", "downloading", "3/5 files", "50.0/100.0 MB",
+		"| |/ /", "downloading the model for your question", "downloading", "3/5 files", "50.0/100.0 MB",
 	} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("boot view missing %q: %q", want, view)
@@ -45,9 +47,11 @@ func TestBootModalBlocksKeysUntilDone(t *testing.T) {
 	called := 0
 	opts := baseOpts()
 	opts.Config = &config.Config{Language: "en"}
+	opts.NeedsModel = func() bool { return true }
 	opts.EnsureModel = func(func(ModelProgress)) error { called++; return nil }
 	m := testModel(t, opts)
 	m.applySize(120, 40)
+	m.submitWithInput("retry policy")
 
 	blocked := []tea.Msg{
 		tea.KeyMsg{Type: tea.KeyEnter},
@@ -93,9 +97,11 @@ func TestBootModalBlocksKeysUntilDone(t *testing.T) {
 func TestBootFailureKeepsChatBlocked(t *testing.T) {
 	opts := baseOpts()
 	opts.Config = &config.Config{Language: "en"}
+	opts.NeedsModel = func() bool { return true }
 	opts.EnsureModel = func(func(ModelProgress)) error { return errors.New("offline") }
 	m := testModel(t, opts)
 	m.applySize(120, 40)
+	m.submitWithInput("retry policy")
 
 	next, _ := m.Update(bootDoneMsg{err: errors.New("offline")})
 	m = next.(*model)
@@ -105,6 +111,9 @@ func TestBootFailureKeepsChatBlocked(t *testing.T) {
 	view := m.View()
 	if !strings.Contains(view, "model setup failed: offline") {
 		t.Fatalf("boot failure view missing error: %q", view)
+	}
+	if !strings.Contains(view, "esc change settings") {
+		t.Fatalf("boot failure view missing the settings hint: %q", view)
 	}
 	if got, c := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); c != nil || !got.(*model).booting {
 		t.Fatal("chat key accepted after failed boot")

@@ -59,12 +59,17 @@ func bootBar(p ModelProgress) string {
 		strings.Repeat("-", bootBarWidth-filled))
 }
 
-// bootView is the full-screen modal shown until the managed reranker model is
-// present. Chat input stays blocked: on failure the view keeps the error and
-// the hint so the user can quit with ctrl+c or fix the model and retry.
+// bootView is the full-screen modal shown while a question's models are
+// provisioned. Chat input stays blocked during a download. On failure the
+// view keeps the error and offers settings, so the user can change the model
+// without restarting the app.
 func (m *model) bootView() string {
 	p := m.bootProgress
 	frame := spinnerFrames[m.bootFrame%len(spinnerFrames)]
+	hint := m.lang.T("boot.hint")
+	if m.bootErr != nil {
+		hint = m.lang.T("boot.hint_failed")
+	}
 
 	var b strings.Builder
 	b.WriteString(bootLogoStyle.Render(bootLogo))
@@ -87,7 +92,7 @@ func (m *model) bootView() string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(helpStyle.Render(m.lang.T("boot.hint")))
+	b.WriteString(helpStyle.Render(hint))
 	return b.String()
 }
 

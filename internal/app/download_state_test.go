@@ -14,20 +14,21 @@ func TestDownloadModelWritesTheStateFile(t *testing.T) {
 	cfg := proConfig(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	old := FetchEmbedModel
-	FetchEmbedModel = func(_ context.Context, _ model.Spec, progress func(model.Progress)) error {
+	FetchEmbedModel = func(_ context.Context, spec model.Spec, progress func(model.Progress)) error {
 		progress(model.Progress{
 			Kind: model.Embedder, File: "model.safetensors", Downloaded: 199229440, Total: 471000000,
 			FilesDone: 1, FilesTotal: 6,
 		})
 		close(started)
 		<-release
+		plantEmbedModel(t, spec.Dir)
 		return nil
 	}
 	t.Cleanup(func() { FetchEmbedModel = old })
 
 	a := &App{cfg: cfg}
 	done := make(chan error, 1)
-	go func() { done <- a.DownloadModel(context.Background(), cfg, "embedder", "", nil) }()
+	go func() { done <- a.DownloadModel(t.Context(), cfg, "embedder", "", nil) }()
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
