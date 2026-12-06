@@ -702,7 +702,9 @@ identity; they are not part of the stable contract. Only `engine` and
 | `NewWindow` | `Engine.Ask` with a per-window `MemoryState` |
 | `IndexStale` | `Engine.Status` (`StaleFields`) |
 
-Settings, the setup wizard and the rerank-model download stay host-side. The
+Settings and the setup wizard stay host-side. Model download lives in the
+engine's `engine/model` component so an engine-only host can provision both
+the embedder and the reranker; see `2026-12-06-model-component-spec.md`. The
 field catalog the TUI's settings screen renders from becomes the same catalog
 `SettingCatalog` exports.
 
@@ -1178,5 +1180,6 @@ It binds like the rulings above.
     that module and gets no TUI dependency. The engine module must not require
     the root module. Packages the engine needs move into public support packages
     under the engine module; the root keeps thin compatibility wrappers so the
-    existing CLI and TUI tests do not change. `internal/rerankmodel` stays in the
-    root product: model download and first-run setup are host work.
+    existing CLI and TUI tests do not change. Model download moves to
+    `engine/model`; the root product no longer keeps `internal/modelstore` or
+    `internal/rerankmodel`. First-run setup stays host work.

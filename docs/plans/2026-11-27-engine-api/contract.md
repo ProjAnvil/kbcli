@@ -18,10 +18,11 @@ type Options struct {
 	MaxOpenKBs    int    // LRU bound on loaded knowledge bases; 0 = 8
 	IndexSlots    int    // concurrent index jobs across the engine; 0 = 1
 	AllowDownload bool   // may a missing model be downloaded? Default false.
-	// ModelFetch is the host's downloader. The nested engine module is
-	// self-contained (spec §19 ruling 16), so the root product injects its
-	// modelstore.Fetch here. Nil means no download can happen.
-	ModelFetch func(ctx context.Context, modelID, dir string, progress func(ModelProgress)) error
+	// ModelFetch overrides the built-in downloader for both model kinds.
+	// nil means model.Fetch is used when AllowDownload is true.
+	ModelFetch func(ctx context.Context, spec model.Spec, progress func(model.Progress)) error
+	ModelStateFile  string // cross-process progress file; "" disables query
+	ModelBundleRoot string // root of bundled offline models; "" = none
 }
 
 func Open(opts Options) (*Engine, error)
@@ -36,18 +37,17 @@ type ModelInfo struct {
 	LoadedAt  time.Time
 }
 
-type ModelProgress struct {
-	File                   string
-	Downloaded, Total      int64
-	FilesDone, FilesTotal  int
-}
+type ModelProgress = model.Progress
 
-// EnsureModel makes the embedder the profile and options select available
-// under opts.CacheDir, loading and closing it again; it provisions, the engine
-// loads on use. A missing model is downloaded through opts.ModelFetch only
-// when opts.AllowDownload is true; otherwise it is PROFILE_UNSUPPORTED.
-// The explicit profile wins over index.Profile.
-func EnsureModel(ctx context.Context, opts Options, profile Profile, index IndexOptions, progress func(ModelProgress)) (ModelInfo, error)
+func (o Options) ModelSpecs(index IndexOptions, query QueryOptions) []model.Spec
+
+// EnsureModels provisions each spec, skipping complete ones. A missing model
+// with AllowDownload false is PROFILE_UNSUPPORTED; a failed fetch is
+// DOWNLOAD_FAILED. It returns the status of each spec.
+func EnsureModels(ctx context.Context, opts Options, specs []model.Spec, progress func(model.Progress)) ([]model.Status, error)
+
+// ModelStatus reports spec state without downloading.
+func (e *Engine) ModelStatus(specs []model.Spec) []model.Status
 
 type KB struct {
 	ID        string // the host's stable name; unique in one request

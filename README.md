@@ -205,6 +205,8 @@ Run `kbcli model download` to fetch every model the current profile needs that i
 
 kbcli never downloads a model because a question was asked. `index`, `reindex`, `update`, `search` and `ask` stop with `run 'kbcli model download'` when a required model is absent. The TUI provisions missing models on its boot screen before chat starts; provisioning is a deliberate step, not a side effect of a question.
 
+A Go host importing `github.com/ProjAnvil/kbcli/engine` gets the same downloader through `engine/model`. `Options.ModelSpecs` names the models a stage needs, `engine.EnsureModels` provisions them, and `Engine.ModelStatus` reports progress from the shared state file. `Options.AllowDownload` controls whether a missing model may be fetched; a search or an ask never fetches one.
+
 ## Configuration
 
 Global settings live in `~/.kbcli/config.yaml` (mode `0600`). Per-workspace overrides are sparse and live in `~/.kbcli/settings.json`: a workspace inherits `config.yaml` and overrides only the keys you set.

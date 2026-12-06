@@ -199,6 +199,8 @@ kbcli 把自己使用的模型文件放在 `~/.kbcli/model/` 下。`pro` 的嵌�
 
 kbcli 不会因为提问而下载模型。`index`、`reindex`、`update`、`search` 和 `ask` 遇到缺失的模型会停止并提示 `run 'kbcli model download'`。TUI 在启动屏中预置缺失的模型，进入聊天前完成；预置始终是明确的步骤，而不是提问的副作用。
 
+只导入 `github.com/ProjAnvil/kbcli/engine` 的 Go 宿主通过 `engine/model` 获得同一个下载器。`Options.ModelSpecs` 列出某个阶段需要的模型，`engine.EnsureModels` 负责预置，`Engine.ModelStatus` 从共享状态文件读取进度。`Options.AllowDownload` 决定是否允许下载缺失模型；search 与 ask 永远不会触发下载。
+
 ## 配置
 
 全局设置存放于 `~/.kbcli/config.yaml`（模式 `0600`）。工作区覆盖是稀疏的，存放于 `~/.kbcli/settings.json`：工作区继承 `config.yaml`，只覆盖你设定的键。
