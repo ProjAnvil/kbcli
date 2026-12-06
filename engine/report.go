@@ -65,6 +65,7 @@ const (
 	CodeModelRequired      Code = "MODEL_REQUIRED"
 	CodeModelUnsupported   Code = "MODEL_UNSUPPORTED"
 	CodeModelUnavailable   Code = "MODEL_UNAVAILABLE"
+	CodeDownloadFailed     Code = "DOWNLOAD_FAILED"
 	CodeStageFailed        Code = "STAGE_FAILED"
 	CodeRetrievalFailed    Code = "RETRIEVAL_FAILED"
 	CodeLimitReached       Code = "LIMIT_REACHED"

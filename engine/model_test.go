@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/model"
 )
 
 // stubEnsureLoader replaces EnsureModel's loader for one test.
@@ -40,12 +41,12 @@ func TestEnsureModelRefusesWithoutAllowDownload(t *testing.T) {
 func TestEnsureModelDownloadsWhenAllowed(t *testing.T) {
 	var reports []embed.Progress
 	var fetched int
-	opts := Options{AllowDownload: true, ModelFetch: func(_ context.Context, modelID, dir string, progress func(ModelProgress)) error {
+	opts := Options{AllowDownload: true, ModelFetch: func(_ context.Context, spec model.Spec, progress func(model.Progress)) error {
 		fetched++
-		if modelID != embed.DefaultRembedRef || dir != "/models/intfloat--multilingual-e5-small" {
-			t.Errorf("fetch = (%q, %q), want the pro model under CacheDir", modelID, dir)
+		if spec.Ref != embed.DefaultRembedRef || spec.Dir != "/models/intfloat--multilingual-e5-small" || spec.Kind != model.Embedder {
+			t.Errorf("fetch = %+v, want the pro model under CacheDir", spec)
 		}
-		progress(ModelProgress{File: "model.safetensors", Downloaded: 6, Total: 6, FilesDone: 6, FilesTotal: 6})
+		progress(model.Progress{Kind: model.Embedder, File: "model.safetensors", Downloaded: 6, Total: 6, FilesDone: 6, FilesTotal: 6})
 		return nil
 	}}
 	opts.CacheDir = "/models"
@@ -81,7 +82,7 @@ func TestEnsureModelDownloadsWhenAllowed(t *testing.T) {
 }
 
 func TestEnsureModelSkipsACompleteModel(t *testing.T) {
-	opts := Options{AllowDownload: true, CacheDir: "/models", ModelFetch: func(context.Context, string, string, func(ModelProgress)) error {
+	opts := Options{AllowDownload: true, CacheDir: "/models", ModelFetch: func(context.Context, model.Spec, func(model.Progress)) error {
 		t.Fatal("EnsureModel downloaded a model that is already present")
 		return nil
 	}}
@@ -106,7 +107,7 @@ func TestSearchNeverDownloads(t *testing.T) {
 	if _, err := mustOpen(t, Options{}).Index(context.Background(), kb, IndexOptions{}, nil); err != nil {
 		t.Fatalf("Index: %v", err)
 	}
-	e := mustOpen(t, Options{AllowDownload: true, ModelFetch: func(context.Context, string, string, func(ModelProgress)) error {
+	e := mustOpen(t, Options{AllowDownload: true, ModelFetch: func(context.Context, model.Spec, func(model.Progress)) error {
 		fetchCalls++
 		return nil
 	}})
@@ -133,7 +134,7 @@ func TestAskNeverDownloads(t *testing.T) {
 	if _, err := mustOpen(t, Options{}).Index(context.Background(), kb, IndexOptions{}, nil); err != nil {
 		t.Fatalf("Index: %v", err)
 	}
-	e := mustOpen(t, Options{AllowDownload: true, ModelFetch: func(context.Context, string, string, func(ModelProgress)) error {
+	e := mustOpen(t, Options{AllowDownload: true, ModelFetch: func(context.Context, model.Spec, func(model.Progress)) error {
 		fetchCalls++
 		return nil
 	}})
@@ -157,7 +158,7 @@ func TestIndexDownloadsWhenAllowed(t *testing.T) {
 		}
 		return newTestEmbedder(embed.DomainVersion(call.provider, call.model)), nil
 	})
-	e := mustOpen(t, Options{AllowDownload: true, ModelFetch: func(context.Context, string, string, func(ModelProgress)) error {
+	e := mustOpen(t, Options{AllowDownload: true, ModelFetch: func(context.Context, model.Spec, func(model.Progress)) error {
 		return nil
 	}})
 	kb := KB{ID: kbID, Root: searchDocs(t)}

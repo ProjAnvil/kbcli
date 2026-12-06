@@ -7,15 +7,12 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/model"
 )
 
-// ModelProgress is one download checkpoint. It mirrors the host's model-store
-// progress without carrying a host path or depending on the root product.
-type ModelProgress struct {
-	File                  string
-	Downloaded, Total     int64
-	FilesDone, FilesTotal int
-}
+// ModelProgress is one download checkpoint. It is an alias to the model
+// package's Progress so hosts see one shape for both model kinds.
+type ModelProgress = model.Progress
 
 // loadEmbedderWith is the loader EnsureModel uses: unlike the narrower
 // loadEmbedder seam, it passes the caller's context and progress callback.
@@ -32,7 +29,9 @@ func (o Options) fetchFor() embed.FetchFunc {
 		return nil
 	}
 	return func(ctx context.Context, modelID, dir string, report func(embed.Progress)) error {
-		return o.ModelFetch(ctx, modelID, dir, func(p ModelProgress) {
+		return o.ModelFetch(ctx, model.Spec{
+			Kind: model.Embedder, Ref: modelID, Dir: dir, BundleRoot: o.ModelBundleRoot,
+		}, func(p model.Progress) {
 			if report == nil {
 				return
 			}
@@ -44,9 +43,9 @@ func (o Options) fetchFor() embed.FetchFunc {
 	}
 }
 
-func modelProgressFrom(p embed.Progress) ModelProgress {
-	return ModelProgress{
-		File: p.File, Downloaded: p.Downloaded, Total: p.Total,
+func modelProgressFrom(p embed.Progress) model.Progress {
+	return model.Progress{
+		Kind: model.Embedder, File: p.File, Downloaded: p.Downloaded, Total: p.Total,
 		FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
 	}
 }

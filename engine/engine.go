@@ -13,6 +13,7 @@ import (
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/engine/index"
+	"github.com/ProjAnvil/kbcli/engine/model"
 )
 
 // Options configures an Engine. A zero Workers, MaxOpenKBs or IndexSlots takes
@@ -23,10 +24,15 @@ type Options struct {
 	MaxOpenKBs    int    // LRU bound on loaded knowledge bases; 0 = 8
 	IndexSlots    int    // concurrent index jobs across the engine; 0 = 1
 	AllowDownload bool   // may a missing model be downloaded? Default false.
-	// ModelFetch is the host's downloader, injected because this module is
-	// self-contained and cannot import the root product. It is called only
-	// when AllowDownload is true; nil means no model can be downloaded.
-	ModelFetch func(ctx context.Context, modelID, dir string, progress func(ModelProgress)) error
+	// ModelFetch overrides the built-in downloader for both model kinds. nil
+	// means model.Fetch is used when AllowDownload is true. It is called only
+	// when a model is missing.
+	ModelFetch func(ctx context.Context, spec model.Spec, progress func(model.Progress)) error
+	// ModelStateFile is the file cross-process progress is read from. "" disables
+	// progress query.
+	ModelStateFile string
+	// ModelBundleRoot is the root of bundled offline models. "" = none.
+	ModelBundleRoot string
 }
 
 // ModelInfo describes one embedder the engine has loaded, as Models reports it.
