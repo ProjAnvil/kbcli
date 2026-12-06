@@ -7,19 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
+A minor release with a breaking Go API. One `engine/model` component now
+provisions both the embedder and the cross-encoder. The TUI starts a download
+when settings are saved, and the full offline archive supplies every local
+model without a second download.
+
 ### Added
 
 - A unified `engine/model` component that downloads, verifies and reports both the embedder and the aikit cross-encoder, so an engine-only host can provision every model without the root product.
 - `Options.ModelSpecs`, `EnsureModels`, `Engine.ModelStatus`, and kind-aware progress and state APIs, with a built-in downloader and a host override seam.
 - TUI model provisioning on settings save. Startup stays available for settings changes. The focused model field shows the download size, `Save and download` starts provisioning, and progress stays visible in settings and chat.
 - Full offline archives make both bundled model trees available without user selection, download, or copy. The bundled cross-encoder is used directly for `custom`+`aikit`; the `pro` profile rules are unchanged.
+- `engine/model.KnownDownloadBytes` reports the approximate size of a selectable model, so the settings screen can show a download hint.
+- `DOWNLOAD_FAILED` distinguishes a failed fetch from a missing model.
 
 ### Changed
 
-- `Options.ModelFetch` now takes a `model.Spec` and reports `model.Progress`; `EnsureModel` is replaced by `EnsureModels` and the new `DOWNLOAD_FAILED` code distinguishes a failed fetch from a missing model. Engine hosts must migrate.
+- `Options.ModelFetch` now takes a `model.Spec` and reports `model.Progress`; `EnsureModel` is replaced by `EnsureModels`. Engine hosts must migrate.
 - The root product dropped `internal/modelstore` and `internal/rerankmodel`; the CLI and TUI now use `engine/model`.
 - Question submission stays blocked while a TUI model download runs. A failed download reports an error and produces no degraded answer. `esc` opens settings after a failure.
 - `langchain-golang` is upgraded to `v0.15.0` in the root and engine modules.
+
+### Upgrade notes
+
+1. **Go hosts must update `ModelFetch`.** The new signature is
+   `func(context.Context, model.Spec, func(model.Progress)) error`.
+   `model.Spec.Kind` selects `model.Embedder` or `model.Reranker`.
+2. **Replace `engine.EnsureModel` with `engine.EnsureModels`.** Build specs
+   with `Options.ModelSpecs`, then call `EnsureModels`. `ModelProgress` is an
+   alias of `model.Progress`.
+3. **Handle `DOWNLOAD_FAILED`.** A fetch that starts and fails now has its own
+   error code. A missing model keeps the previous code.
+4. **No index rebuild is needed.** No embedding-domain version changed. A
+   `.kbvec` file valid on v0.5.0 stays valid.
+5. **CLI and TUI users see a new save label.** `s` in settings now means
+   `Save and download`. If the selected model is missing, the download starts
+   immediately. A failed download leaves the config saved and reports the error.
+6. **Full archive users need no model download.** Both model trees are found
+   beside the executable and used directly, independent of the active profile.
+
+### Known limitations
+
+- The embedder size hint is approximate. The downloader resolves its file list
+  from the model manifest, so no fixed byte total exists before inspection.
+- A failed TUI download drops the pending question. No degraded answer is
+  produced. The user must retry or change the model.
+- The bundled cross-encoder is `ms-marco-MiniLM-L-6-v2`, trained on English.
+  `local_maxsim` needs an embedder with token vectors; the `lite` hash embedder
+  does not provide them.
+- `embed.Dim` remains fixed at 384. Models with 768 or 1024 dimensions are
+  unusable.
 
 ## [0.5.0] - 2026-12-01
 
