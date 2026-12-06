@@ -386,3 +386,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## ProjAnvil
+
+`kbcli` is part of the [ProjAnvil](https://github.com/ProjAnvil) family:
+
+- [langchain-golang](https://github.com/ProjAnvil/langchain-golang) — Go LLM toolkit: model adapters, agents, LangGraph prebuilt. kbcli's direct dependency.
+- [Porto](https://github.com/ProjAnvil/Porto) — RAG algorithms (BM25, RRF, reranking, intent routing) that kbcli ports to Go.

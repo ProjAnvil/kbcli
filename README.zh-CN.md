@@ -360,3 +360,10 @@ make vet
 ## 许可证
 
 MIT。参见 [LICENSE](LICENSE)。
+
+## ProjAnvil
+
+`kbcli` 是 [ProjAnvil](https://github.com/ProjAnvil) 家族的一员：
+
+- [langchain-golang](https://github.com/ProjAnvil/langchain-golang) — Go LLM 工具库：模型适配器、agent、LangGraph prebuilt，kbcli 的直接依赖。
+- [Porto](https://github.com/ProjAnvil/Porto) — RAG 算法库（BM25、RRF、重排、意图路由），kbcli 将其移植到 Go。
