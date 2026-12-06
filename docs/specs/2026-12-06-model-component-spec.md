@@ -211,6 +211,12 @@ directory passed in `Spec.Dir`. The engine never resolves `config.ModelDir`.
   open, as today.
 - `EnsureModels`: the only entry point that provisions both kinds. Hosts call
   it on a question or on explicit request, never during startup.
+
+The root host passes the executable directory as `ModelBundleRoot`. A full
+offline archive bundles both model trees there. The host resolves a complete
+bundled tree directly, for either kind, without a copy, a user selection, or
+regard for the active profile. The profile still decides whether a model is
+needed at all. The `pro` profile rules stay unchanged.
 - The TUI checks models after a settings save. The focused model field shows
   the known download size first. `Save and download` starts provisioning.
   Progress stays visible in settings and chat, and question submission stays

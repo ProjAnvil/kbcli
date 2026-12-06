@@ -112,10 +112,10 @@ model/
     vocab.txt
 ```
 
-The two trees are found automatically, with no configuration and no network:
+The two trees are found automatically, with no configuration, no user selection and no network. The bundle is independent of the active profile:
 
 - The `pro` weights sit at `model/rembed/<org>--<name>/`, the exact layout rembed uses below its cache root. kbcli detects that directory next to the executable and passes it to the model loader directly, so every weight file is already present and `pro` indexing and querying work air-gapped.
-- When `custom`+`aikit` is enabled, the TUI boot screen copies the cross-encoder files from `model/ms-marco-MiniLM-L-6-v2/` into `~/.kbcli/model/`; headless commands use `kbcli model download` instead.
+- The cross-encoder sits at `model/ms-marco-MiniLM-L-6-v2/`. When `custom`+`aikit` is enabled, kbcli uses that directory directly. No copy into `~/.kbcli/model/` and no `kbcli model download` call is needed.
 
 The `pro` weights are ~450 MB, so a full archive is substantially larger than a normal binary. Both model sets are pinned to Hugging Face revisions and verified against `assets/model.sha256` during the release build. Each release also uploads `checksums.txt`; verify a download with:
 
@@ -197,7 +197,7 @@ Answers stream into the chat pane as the model produces them. The thinking indic
 
 ## Models
 
-kbcli owns its model files under `~/.kbcli/model/`. The `pro` embedder lives at `~/.kbcli/model/rembed/<org>--<name>/` (the rembed hub layout), and a managed cross-encoder lives at `~/.kbcli/model/<name>/`. A [full offline archive](#prebuilt-binaries) ships both trees beside the executable; kbcli passes those directories to the loader directly.
+kbcli owns its model files under `~/.kbcli/model/`. The `pro` embedder lives at `~/.kbcli/model/rembed/<org>--<name>/` (the rembed hub layout), and a managed cross-encoder lives at `~/.kbcli/model/<name>/`. A [full offline archive](#prebuilt-binaries) ships both trees beside the executable. kbcli uses the bundled directories directly, regardless of the selected profile. No download or copy is needed.
 
 Run `kbcli model download` to fetch every model the current profile needs that is missing; `--embed-model` and `--rerank-model` name one model to fetch. Progress goes to stderr one line per update, `--json` prints the final model list to stdout, and a second run skips complete models. An interrupted download leaves no file under its final name and resumes on the next run.
 
@@ -261,15 +261,13 @@ v1.78.0. It needs no HTTP service, Python, ONNX Runtime, or cgo; the API is
 Experimental, so kbcli pins the dependency version.
 
 **Managed model (aikit only).** With `rerank_model_path` empty, kbcli uses
-`~/.kbcli/model/<rerank_model>` — by default
-`~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`. The TUI boot screen checks for five
-files there; if any is missing it provisions them (~92 MB, Hugging Face
-revision `233902d25c440f23af6f7d6e94d2946bac0bee0a`) with an ASCII wordmark
-and a byte-level progress bar before chat. Headless commands stop with the
-`kbcli model download` hint instead of downloading. A [full offline release](#prebuilt-binaries) ships the same five
-files, which are copied into the managed directory without a network request.
-The same archive also ships the `pro` multilingual weights under
-`model/rembed/`, which kbcli consumes directly without a copy step.
+a bundled cross-encoder from a [full offline release](#prebuilt-binaries),
+or `~/.kbcli/model/<rerank_model>` otherwise. The default is
+`ms-marco-MiniLM-L-6-v2`. A missing model is provisioned on TUI settings save
+or by `kbcli model download` (~92 MB, Hugging Face revision
+`233902d25c440f23af6f7d6e94d2946bac0bee0a`). The bundled tree is used
+directly, with no copy, no user selection and no network request. The same
+archive also ships the `pro` multilingual weights under `model/rembed/`.
 
 **External local model.** Set `rerank_model_path` to a directory containing
 `config.json`, `model.safetensors`, and tokenizer files; kbcli treats it as

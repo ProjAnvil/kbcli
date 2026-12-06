@@ -112,10 +112,10 @@ model/
     vocab.txt
 ```
 
-两套模型都会被自动发现，无需配置、无需网络：
+两套模型都会被自动发现，无需配置、无需用户选择、无需网络。归档内容与用户选择的 profile 无关：
 
 - `pro` 的权重放在 `model/rembed/<org>--<name>/`，与 rembed 缓存根目录下的布局完全一致。kbcli 会检测可执行文件旁的这个目录，并直接把它交给模型加载器，于是所有权重文件都已就位，`pro` 的建索引与查询都能在气隙环境中运行。
-- 启用 `custom`+`aikit` 时，TUI 启动屏会把 cross-encoder 的五个文件从 `model/ms-marco-MiniLM-L-6-v2/` 复制到 `~/.kbcli/model/`；无界面命令改用 `kbcli model download`。
+- cross-encoder 放在 `model/ms-marco-MiniLM-L-6-v2/`。启用 `custom`+`aikit` 时，kbcli 直接使用该目录，不复制到 `~/.kbcli/model/`，也无需运行 `kbcli model download`。
 
 `pro` 权重约 450 MB，因此完整档明显大于普通二进制。两套模型都固定到 Hugging Face 修订版，并在发布构建时用 `assets/model.sha256` 校验。每个 release 还会上传 `checksums.txt`，可用它校验下载：
 
@@ -191,7 +191,7 @@ CLI 子命令：`index`、`reindex`、`update`、`config`、`settings`、`search
 
 ## 模型
 
-kbcli 把自己使用的模型文件放在 `~/.kbcli/model/` 下。`pro` 的嵌入模型位于 `~/.kbcli/model/rembed/<org>--<name>/`（rembed hub 目录布局），受管的 cross-encoder 位于 `~/.kbcli/model/<name>/`。[完整离线档](#预编译二进制)会在可执行文件旁附带这两套模型目录，kbcli 直接把它们传给加载器。
+kbcli 把自己使用的模型文件放在 `~/.kbcli/model/` 下。`pro` 的嵌入模型位于 `~/.kbcli/model/rembed/<org>--<name>/`（rembed hub 目录布局），受管的 cross-encoder 位于 `~/.kbcli/model/<name>/`。[完整离线档](#预编译二进制)会在可执行文件旁附带这两套模型目录。kbcli 直接读取归档目录，与用户选择的 profile 无关，无需下载或复制。
 
 运行 `kbcli model download` 会下载当前 profile 需要且尚未安装的全部模型；`--embed-model` 与 `--rerank-model` 可指定单个模型。进度信息按更新逐行写到 stderr，`--json` 把最终模型列表输出为 stdout 上的一个 JSON 对象；重复运行会跳过已完整的模型。下载中断不会留下看似完整的最终文件，下次运行会从中断处继续。
 
@@ -250,7 +250,7 @@ kbcli settings set top_k 9     # 一个稀疏的工作区覆盖
 [`github.com/townsendmerino/aikit`](https://github.com/townsendmerino/aikit)
 v1.78.0 在进程内运行 cross-encoder。它不需要 HTTP 服务、Python、ONNX Runtime 或 cgo；该 API 属于 Experimental，因此 kbcli 固定依赖版本。
 
-**受管模型（仅 aikit）。** 当 `rerank_model_path` 为空时，kbcli 使用 `~/.kbcli/model/<rerank_model>`，默认为 `~/.kbcli/model/ms-marco-MiniLM-L-6-v2/`。TUI 启动屏会检查该目录下的五个文件；若缺少任意一个，就会用带 ASCII 标志和字节级进度条的方式预置（约 92 MB，Hugging Face 修订版 `233902d25c440f23af6f7d6e94d2946bac0bee0a`），完成前无法开始聊天。无界面命令遇到缺失模型会停止并提示 `kbcli model download`，而不是自行下载。[完整离线发行档](#预编译二进制)附带同样的五个文件，会复制到受管目录——无需网络。同一完整档还在 `model/rembed/` 下附带 `pro` 的多语言权重，kbcli 会直接读取，不需要复制步骤。
+**受管模型（仅 aikit）。** 当 `rerank_model_path` 为空时，kbcli 优先使用[完整离线发行档](#预编译二进制)附带的 cross-encoder，否则使用 `~/.kbcli/model/<rerank_model>`，默认为 `ms-marco-MiniLM-L-6-v2`。缺失的模型会在 TUI 保存设置时预置，或通过 `kbcli model download` 下载（约 92 MB，Hugging Face 修订版 `233902d25c440f23af6f7d6e94d2946bac0bee0a`）。归档中的模型目录会被直接读取，无需复制、无需用户选择、无需网络。同一完整档还在 `model/rembed/` 下附带 `pro` 的多语言权重。
 
 **外部本地模型。** 将 `rerank_model_path` 设为包含 `config.json`、`model.safetensors` 和 tokenizer 文件的目录；kbcli 会将其视为外部管理并跳过下载：
 

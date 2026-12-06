@@ -51,11 +51,9 @@ func bundledCacheDir() string {
 		return ""
 	}
 	dir := filepath.Join(root, "model", "rembed", leaf)
-	for _, name := range []string{"config.json", "model.safetensors"} {
-		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || !info.Mode().IsRegular() {
-			return ""
-		}
+	spec := model.Spec{Kind: model.Embedder, Ref: embed.DefaultRembedRef, Dir: dir}
+	if !model.Complete(spec) {
+		return ""
 	}
 	return filepath.Join(root, "model", "rembed")
 }
@@ -73,6 +71,33 @@ func bundledModelLeaf(ref string) string {
 		return ""
 	}
 	return leaf
+}
+
+// bundledRerankerModelDir returns the complete reranker tree of a full offline
+// archive beside the executable, or "" when there is none. The directory is
+// used directly: a bundled model needs no copy, no user selection and no
+// profile-specific setup.
+func bundledRerankerModelDir(name string) string {
+	root := executableDir()
+	if root == "" {
+		return ""
+	}
+	clean := strings.TrimSpace(strings.ReplaceAll(name, `\`, "/"))
+	if clean == "" || filepath.IsAbs(clean) {
+		return ""
+	}
+	for _, segment := range strings.Split(clean, "/") {
+		if segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, "\x00:") {
+			return ""
+		}
+	}
+	leaf := filepath.Base(clean)
+	dir := filepath.Join(root, "model", leaf)
+	spec := model.Spec{Kind: model.Reranker, Ref: name, Dir: dir}
+	if !model.Complete(spec) {
+		return ""
+	}
+	return dir
 }
 
 // ModelRoot is the directory kbcli owns for its models: ~/.kbcli/model.
@@ -102,8 +127,9 @@ func (a *App) engineOptions() engine.Options { return sharedEngineOptions() }
 func sharedEngineOptions() engine.Options {
 	return engine.Options{
 		CacheDir: EmbedCacheDir(), AllowDownload: true, Workers: 0,
-		ModelFetch:     FetchModel,
-		ModelStateFile: downloadStatePath(),
+		ModelFetch:      FetchModel,
+		ModelStateFile:  downloadStatePath(),
+		ModelBundleRoot: executableDir(),
 	}
 }
 
@@ -260,6 +286,9 @@ func rerankModelDir(cfg *config.Config) string {
 	if strings.TrimSpace(cfg.RerankModelPath) != "" {
 		return cfg.RerankModelPath
 	}
+	if dir := bundledRerankerModelDir(cfg.RerankModel); dir != "" {
+		return dir
+	}
 	return config.ModelDir(cfg.RerankModel)
 }
 
@@ -291,7 +320,7 @@ func managedRerankModelFor(cfg *config.Config) (string, string) {
 	if cfg == nil || !cfg.RerankEnabled || cfg.RerankType != config.RerankAikit || strings.TrimSpace(cfg.RerankModelPath) != "" {
 		return "", ""
 	}
-	return cfg.RerankModel, config.ModelDir(cfg.RerankModel)
+	return cfg.RerankModel, rerankModelDir(cfg)
 }
 
 // ModelStatus reports every model the profile needs. A state file written by
@@ -423,6 +452,9 @@ func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref s
 		}
 		if name == "" {
 			return fmt.Errorf("app: no managed reranker for this profile")
+		}
+		if bundle := bundledRerankerModelDir(name); bundle != "" {
+			dir = bundle
 		}
 		spec = model.Spec{Kind: model.Reranker, Ref: name, Dir: dir}
 	default:

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A unified `engine/model` component that downloads, verifies and reports both the embedder and the aikit cross-encoder, so an engine-only host can provision every model without the root product.
 - `Options.ModelSpecs`, `EnsureModels`, `Engine.ModelStatus`, and kind-aware progress and state APIs, with a built-in downloader and a host override seam.
 - TUI model provisioning on settings save. Startup stays available for settings changes. The focused model field shows the download size, `Save and download` starts provisioning, and progress stays visible in settings and chat.
+- Full offline archives make both bundled model trees available without user selection, download, or copy. The bundled cross-encoder is used directly for `custom`+`aikit`; the `pro` profile rules are unchanged.
 
 ### Changed
 

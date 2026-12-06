@@ -247,11 +247,7 @@ func (a *App) Session() *session.Store {
 // managedRerankModel reports the model name and directory when the managed
 // cross-encoder is in use, or two empty strings when it is not.
 func (a *App) managedRerankModel() (string, string) {
-	cfg := a.cfg
-	if cfg == nil || !cfg.RerankEnabled || cfg.RerankType != config.RerankAikit || strings.TrimSpace(cfg.RerankModelPath) != "" {
-		return "", ""
-	}
-	return cfg.RerankModel, config.ModelDir(cfg.RerankModel)
+	return managedRerankModelFor(a.cfg)
 }
 
 // NeedsRerankModel reports whether the managed cross-encoder is missing files.

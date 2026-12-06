@@ -19,9 +19,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      # The full archive must contain the weight files used by BOTH model
-      # dependent configurations: the legacy custom+aikit English cross-encoder,
-      # and the pro tier's multilingual e5 embedder (which also powers local
+      # The full archive contains every local model, independent of the
+      # selected profile: the legacy custom+aikit English cross-encoder, and
+      # the pro tier's multilingual e5 embedder (which also powers local
       # MaxSim reranking). Layout under model/rembed/ matches rembed's cache so
       # the bundled directory can be used with zero network access.
       - name: Download offline models
