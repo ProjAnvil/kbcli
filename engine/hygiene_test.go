@@ -83,8 +83,14 @@ func TestClosureHasNoForbiddenCall(t *testing.T) {
 				t.Fatalf("parse %s: %v", path, err)
 			}
 			for _, imp := range file.Imports {
-				if strings.Trim(imp.Path.Value, `"`) == "net/http" && importPath != "github.com/ProjAnvil/kbcli/engine/retrieval" {
-					t.Errorf("%s imports net/http outside retrieval", path)
+				// Network access is allowed in the retrieval layer's remote
+				// cross-encoder and in the model downloader component.
+				if strings.Trim(imp.Path.Value, `"`) != "net/http" {
+					continue
+				}
+				if importPath != "github.com/ProjAnvil/kbcli/engine/retrieval" &&
+					importPath != "github.com/ProjAnvil/kbcli/engine/model" {
+					t.Errorf("%s imports net/http outside retrieval and model", path)
 				}
 			}
 			for _, decl := range file.Decls {
@@ -97,10 +103,12 @@ func TestClosureHasNoForbiddenCall(t *testing.T) {
 					if !ok {
 						return true
 					}
-					// A network request is allowed only in the host-passed
-					// cross-encoder reranker.
+					// A network request is allowed in the host-passed
+					// cross-encoder reranker and in the model downloader.
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" && sel.Sel.Name == "NewRequestWithContext" && fn.Name.Name != "crossEncoderRerank" {
+						allowed := fn.Name.Name == "crossEncoderRerank" ||
+							importPath == "github.com/ProjAnvil/kbcli/engine/model"
+						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" && sel.Sel.Name == "NewRequestWithContext" && !allowed {
 							t.Errorf("%s: http.NewRequestWithContext in %s", path, fn.Name.Name)
 						}
 					}
