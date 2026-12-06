@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/i18n"
 	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/rerankmodel"
 	"github.com/ProjAnvil/kbcli/internal/scan"
 	"github.com/ProjAnvil/kbcli/internal/session"
 	"github.com/ProjAnvil/kbcli/internal/settings"
@@ -30,7 +30,20 @@ import (
 
 // ensureRerankModel is the download/copy hook. It is a package variable so
 // tests can inject a fake without touching the network.
-var ensureRerankModel = rerankmodel.Ensure
+var ensureRerankModel = func(ctx context.Context, name, dir string, on func(model.Progress)) (bool, error) {
+	spec := model.Spec{Kind: model.Reranker, Ref: name, Dir: dir}
+	complete := model.Complete(spec)
+	if complete {
+		if on != nil {
+			on(model.Progress{Kind: model.Reranker, Phase: "done", Total: 1, FilesDone: 1, FilesTotal: 1})
+		}
+		return false, nil
+	}
+	if err := model.Fetch(ctx, spec, on); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 
 // runTUI is the bubbletea entry point, replaceable in tests.
 var runTUI = tui.Run
@@ -248,13 +261,13 @@ func (a *App) NeedsRerankModel() bool {
 	if name == "" {
 		return false
 	}
-	return !rerankmodel.IsComplete(dir)
+	return !model.Complete(model.Spec{Kind: model.Reranker, Ref: name, Dir: dir})
 }
 
 // EnsureRerankModel provisions the managed cross-encoder model when aikit
 // reranking is enabled without an explicit model path. It reports whether any
 // work was done.
-func (a *App) EnsureRerankModel(ctx context.Context, onProgress func(rerankmodel.Progress)) (bool, error) {
+func (a *App) EnsureRerankModel(ctx context.Context, onProgress func(model.Progress)) (bool, error) {
 	name, dir := a.managedRerankModel()
 	if name == "" {
 		return false, nil
@@ -873,7 +886,7 @@ func (a *App) provisionModels(ctx context.Context, onProgress func(tui.ModelProg
 	if _, err := a.EnsureEmbedModel(ctx, report); err != nil {
 		return err
 	}
-	_, err := a.EnsureRerankModel(ctx, func(p rerankmodel.Progress) {
+	_, err := a.EnsureRerankModel(ctx, func(p model.Progress) {
 		report(tui.ModelProgress{
 			Phase:      p.Phase,
 			File:       p.File,

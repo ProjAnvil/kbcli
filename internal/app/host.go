@@ -10,23 +10,21 @@ import (
 
 	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/modelstore"
-	"github.com/ProjAnvil/kbcli/internal/rerankmodel"
 	"github.com/ProjAnvil/kbcli/internal/tui"
 )
 
-// FetchEmbedModel is the root product's downloader, injected into the engine
-// (P92). It is a variable so tests can serve a small model without the Hub.
-var FetchEmbedModel = func(ctx context.Context, modelID, dir string, progress func(engine.ModelProgress)) error {
-	return modelstore.Fetch(ctx, modelID, dir, func(p modelstore.Progress) {
-		if progress != nil {
-			progress(engine.ModelProgress{
-				File: p.File, Downloaded: p.Downloaded, Total: p.Total,
-				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
-			})
-		}
-	})
+// FetchModel is the root product's downloader seam, injected into the engine.
+// It is a variable so tests can serve a small model without the Hub.
+var FetchModel = func(ctx context.Context, spec model.Spec, progress func(model.Progress)) error {
+	return FetchEmbedModel(ctx, spec, progress)
+}
+
+// FetchEmbedModel is the download seam tests stub. FetchModel delegates to it
+// so a stubbed embedder downloader reaches the engine.
+var FetchEmbedModel = func(ctx context.Context, spec model.Spec, progress func(model.Progress)) error {
+	return model.Fetch(ctx, spec, progress)
 }
 
 // ensureEngineModel is the engine's provisioning entry point. The seam lets
@@ -108,7 +106,8 @@ func (a *App) engineOptions() engine.Options { return sharedEngineOptions() }
 func sharedEngineOptions() engine.Options {
 	return engine.Options{
 		CacheDir: EmbedCacheDir(), AllowDownload: true, Workers: 0,
-		ModelFetch: FetchEmbedModel,
+		ModelFetch:     FetchModel,
+		ModelStateFile: downloadStatePath(),
 	}
 }
 
@@ -158,7 +157,7 @@ func NeedsEmbedModel(cfg *config.Config) bool {
 		return false
 	}
 	dir := embedModelDir(cfg)
-	return dir == "" || !modelstore.Complete(dir)
+	return dir == "" || !model.Complete(model.Spec{Kind: model.Embedder, Dir: dir})
 }
 
 // NeedsEmbedModel reports whether this app's profile needs a missing model.
@@ -299,8 +298,8 @@ func managedRerankModelFor(cfg *config.Config) (string, string) {
 // ModelStatus reports every model the profile needs. A state file written by
 // another process turns a missing model into downloading or incomplete.
 func (a *App) ModelStatus(cfg *config.Config) ([]ModelStatus, error) {
-	var state modelstore.State
-	if s, err := modelstore.ReadState(downloadStatePath()); err == nil {
+	var state model.State
+	if s, err := model.ReadState(downloadStatePath()); err == nil {
 		state = s
 	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("app: read download state: %w", err)
@@ -326,7 +325,7 @@ func (a *App) ModelStatus(cfg *config.Config) ([]ModelStatus, error) {
 		ref := embedModelRef(cfg)
 		dir := embedModelDir(cfg)
 		s := ModelStatus{Kind: "embedder", Model: ref, Dir: dir, State: "missing"}
-		if dir != "" && modelstore.Complete(dir) {
+		if dir != "" && model.Complete(model.Spec{Kind: model.Embedder, Ref: ref, Dir: dir}) {
 			s.State = "installed"
 		}
 		applyState(&s)
@@ -334,7 +333,7 @@ func (a *App) ModelStatus(cfg *config.Config) ([]ModelStatus, error) {
 	}
 	if name, dir := managedRerankModelFor(cfg); name != "" {
 		s := ModelStatus{Kind: "reranker", Model: name, Dir: dir, State: "missing"}
-		if rerankmodel.IsComplete(dir) {
+		if model.Complete(model.Spec{Kind: model.Reranker, Ref: name, Dir: dir}) {
 			s.State = "installed"
 		}
 		applyState(&s)
@@ -356,7 +355,7 @@ func (w *downloadStateWriter) progress(p ModelProgress) error {
 		return nil
 	}
 	w.last = now
-	return modelstore.WriteState(downloadStatePath(), modelstore.State{
+	return model.WriteState(downloadStatePath(), model.State{
 		Model: w.model, State: "downloading",
 		Downloaded: p.Downloaded, Total: p.Total, File: p.File,
 		UpdatedAt: now.UTC(),
@@ -364,7 +363,7 @@ func (w *downloadStateWriter) progress(p ModelProgress) error {
 }
 
 func (w *downloadStateWriter) failed(p ModelProgress) error {
-	return modelstore.WriteState(downloadStatePath(), modelstore.State{
+	return model.WriteState(downloadStatePath(), model.State{
 		Model: w.model, State: "incomplete",
 		Downloaded: p.Downloaded, Total: p.Total, File: p.File,
 		UpdatedAt: time.Now().UTC(),
@@ -394,9 +393,9 @@ func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref s
 		}
 		dir := filepath.Join(EmbedCacheDir(), leaf)
 		state := &downloadStateWriter{model: modelRef}
-		err := FetchEmbedModel(ctx, modelRef, dir, func(p engine.ModelProgress) {
+		err := FetchEmbedModel(ctx, model.Spec{Kind: model.Embedder, Ref: modelRef, Dir: dir}, func(p model.Progress) {
 			progress := ModelProgress{
-				Phase: "downloading", File: p.File,
+				Phase: p.Phase, File: p.File,
 				Downloaded: p.Downloaded, Total: p.Total,
 				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
 			}
@@ -425,7 +424,7 @@ func (a *App) DownloadModel(ctx context.Context, cfg *config.Config, kind, ref s
 			return fmt.Errorf("app: no managed reranker for this profile")
 		}
 		state := &downloadStateWriter{model: name}
-		_, err := ensureRerankModel(ctx, name, dir, func(p rerankmodel.Progress) {
+		_, err := ensureRerankModel(ctx, name, dir, func(p model.Progress) {
 			progress := ModelProgress{
 				Phase: p.Phase, File: p.File,
 				Downloaded: p.Downloaded, Total: p.Total,

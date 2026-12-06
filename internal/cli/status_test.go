@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/modelstore"
 )
 
 func statusJSON(t *testing.T, raw string) map[string]any {
@@ -64,7 +64,7 @@ func TestStatusJSON(t *testing.T) {
 func TestStatusShowsDownloadProgress(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	state := modelstore.State{
+	state := model.State{
 		Model:      "intfloat/multilingual-e5-small",
 		State:      "downloading",
 		Downloaded: 199229440,
@@ -72,7 +72,7 @@ func TestStatusShowsDownloadProgress(t *testing.T) {
 		File:       "model.safetensors",
 		UpdatedAt:  time.Now().UTC(),
 	}
-	if err := modelstore.WriteState(filepath.Join(app.ModelRoot(), "download-state.json"), state); err != nil {
+	if err := model.WriteState(filepath.Join(app.ModelRoot(), "download-state.json"), state); err != nil {
 		t.Fatal(err)
 	}
 	cfg := proCLIConfig(t)

@@ -12,10 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/modelstore"
 )
 
 const testEmbedRef = "test/model"
@@ -64,13 +63,8 @@ func embedHub(t *testing.T) *httptest.Server {
 func hubFetch(t *testing.T, server *httptest.Server) {
 	t.Helper()
 	old := app.FetchEmbedModel
-	app.FetchEmbedModel = func(ctx context.Context, modelID, dir string, progress func(engine.ModelProgress)) error {
-		return modelstore.Fetch(ctx, modelID, dir, func(p modelstore.Progress) {
-			progress(engine.ModelProgress{
-				File: p.File, Downloaded: p.Downloaded, Total: p.Total,
-				FilesDone: p.FilesDone, FilesTotal: p.FilesTotal,
-			})
-		}, modelstore.WithBaseURL(server.URL))
+	app.FetchEmbedModel = func(ctx context.Context, spec model.Spec, progress func(model.Progress)) error {
+		return model.Fetch(ctx, spec, progress, model.WithBaseURL(server.URL))
 	}
 	t.Cleanup(func() { app.FetchEmbedModel = old })
 }
@@ -99,7 +93,7 @@ func TestModelDownloadFetchesTheMissingModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("model download: %v (stdout %q, stderr %q)", err, out, errOut)
 	}
-	if !modelstore.Complete(embedModelDir(t)) {
+	if !model.Complete(model.Spec{Kind: model.Embedder, Dir: embedModelDir(t)}) {
 		t.Fatal("the downloaded model is incomplete")
 	}
 	if _, statErr := os.Stat(filepath.Join(app.ModelRoot(), "download-state.json")); !os.IsNotExist(statErr) {
@@ -134,7 +128,7 @@ func TestModelDownloadNothingToDo(t *testing.T) {
 		}
 	}
 	old := app.FetchEmbedModel
-	app.FetchEmbedModel = func(context.Context, string, string, func(engine.ModelProgress)) error {
+	app.FetchEmbedModel = func(context.Context, model.Spec, func(model.Progress)) error {
 		t.Fatal("a complete model must not be fetched again")
 		return nil
 	}
@@ -151,14 +145,15 @@ func TestModelDownloadNothingToDo(t *testing.T) {
 func TestModelDownloadFailureMarksIncomplete(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	old := app.FetchEmbedModel
-	app.FetchEmbedModel = func(_ context.Context, _, dir string, progress func(engine.ModelProgress)) error {
+	app.FetchEmbedModel = func(_ context.Context, spec model.Spec, progress func(model.Progress)) error {
+		dir := spec.Dir
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"model_type":"xlm-roberta"}`), 0o600); err != nil {
 			return err
 		}
-		progress(engine.ModelProgress{File: "config.json", Downloaded: 1, Total: 2, FilesDone: 0, FilesTotal: 6})
+		progress(model.Progress{Kind: model.Embedder, File: "config.json", Downloaded: 1, Total: 2, FilesDone: 0, FilesTotal: 6})
 		return fmt.Errorf("test: hub offline")
 	}
 	t.Cleanup(func() { app.FetchEmbedModel = old })
@@ -166,7 +161,7 @@ func TestModelDownloadFailureMarksIncomplete(t *testing.T) {
 	if err == nil {
 		t.Fatal("model download succeeded although the hub failed")
 	}
-	state, readErr := modelstore.ReadState(filepath.Join(app.ModelRoot(), "download-state.json"))
+	state, readErr := model.ReadState(filepath.Join(app.ModelRoot(), "download-state.json"))
 	if readErr != nil {
 		t.Fatalf("read state: %v", readErr)
 	}

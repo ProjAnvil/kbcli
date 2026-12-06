@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/index"
-	"github.com/ProjAnvil/kbcli/internal/rerankmodel"
 	"github.com/ProjAnvil/kbcli/internal/settings"
 )
 
@@ -527,7 +527,7 @@ func TestSaveSettingsWorkspace(t *testing.T) {
 
 func TestEnsureRerankModelSkipsWhenNotManaged(t *testing.T) {
 	old := ensureRerankModel
-	ensureRerankModel = func(context.Context, string, string, func(rerankmodel.Progress)) (bool, error) {
+	ensureRerankModel = func(context.Context, string, string, func(model.Progress)) (bool, error) {
 		t.Fatal("model initializer must not run")
 		return false, nil
 	}
@@ -573,18 +573,18 @@ func TestEnsureRerankModelProvisionsManagedModel(t *testing.T) {
 
 	var gotName, gotDir string
 	old := ensureRerankModel
-	ensureRerankModel = func(ctx context.Context, name, dir string, on func(rerankmodel.Progress)) (bool, error) {
+	ensureRerankModel = func(ctx context.Context, name, dir string, on func(model.Progress)) (bool, error) {
 		gotName, gotDir = name, dir
 		if ctx == nil {
 			t.Error("nil context passed to initializer")
 		}
-		on(rerankmodel.Progress{Phase: "download", Downloaded: 1, Total: 2})
+		on(model.Progress{Phase: "download", Downloaded: 1, Total: 2})
 		return true, nil
 	}
 	t.Cleanup(func() { ensureRerankModel = old })
 
 	seen := 0
-	done, err := (&App{cfg: cfg}).EnsureRerankModel(context.Background(), func(p rerankmodel.Progress) {
+	done, err := (&App{cfg: cfg}).EnsureRerankModel(context.Background(), func(p model.Progress) {
 		if p.Phase == "download" {
 			seen++
 		}

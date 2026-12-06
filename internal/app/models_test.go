@@ -9,8 +9,8 @@ import (
 
 	"github.com/ProjAnvil/kbcli/engine"
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/model"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/rerankmodel"
 	"github.com/ProjAnvil/kbcli/internal/tui"
 )
 
@@ -95,15 +95,15 @@ func TestEnsureEmbedModelDownloads(t *testing.T) {
 	wantDir := filepath.Join(EmbedCacheDir(), "intfloat--multilingual-e5-small")
 	var fetchedID, fetchedDir string
 	oldFetch := FetchEmbedModel
-	FetchEmbedModel = func(_ context.Context, modelID, dir string, _ func(engine.ModelProgress)) error {
-		fetchedID, fetchedDir = modelID, dir
-		plantEmbedModel(t, dir)
+	FetchEmbedModel = func(_ context.Context, spec model.Spec, _ func(model.Progress)) error {
+		fetchedID, fetchedDir = spec.Ref, spec.Dir
+		plantEmbedModel(t, spec.Dir)
 		return nil
 	}
 	t.Cleanup(func() { FetchEmbedModel = oldFetch })
 	oldEnsure := ensureEngineModel
 	ensureEngineModel = func(ctx context.Context, opts engine.Options, profile engine.Profile, idx engine.IndexOptions, progress func(engine.ModelProgress)) (engine.ModelInfo, error) {
-		if err := opts.ModelFetch(ctx, embed.DefaultRembedRef, wantDir, progress); err != nil {
+		if err := opts.ModelFetch(ctx, model.Spec{Kind: model.Embedder, Ref: embed.DefaultRembedRef, Dir: wantDir}, progress); err != nil {
 			return engine.ModelInfo{}, err
 		}
 		return engine.ModelInfo{Provider: embed.ProviderRembed, Model: embed.DefaultRembedRef}, nil
@@ -150,7 +150,7 @@ func TestTUIBootProvisionsBothModels(t *testing.T) {
 	}
 	t.Cleanup(func() { ensureEngineModel = oldEnsureEmbed })
 	oldEnsureRerank := ensureRerankModel
-	ensureRerankModel = func(context.Context, string, string, func(rerankmodel.Progress)) (bool, error) {
+	ensureRerankModel = func(context.Context, string, string, func(model.Progress)) (bool, error) {
 		order = append(order, "rerank")
 		return true, nil
 	}

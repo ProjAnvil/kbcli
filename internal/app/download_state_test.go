@@ -6,8 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ProjAnvil/kbcli/engine"
-	"github.com/ProjAnvil/kbcli/internal/modelstore"
+	"github.com/ProjAnvil/kbcli/engine/model"
 )
 
 func TestDownloadModelWritesTheStateFile(t *testing.T) {
@@ -15,9 +14,9 @@ func TestDownloadModelWritesTheStateFile(t *testing.T) {
 	cfg := proConfig(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	old := FetchEmbedModel
-	FetchEmbedModel = func(_ context.Context, _ string, _ string, progress func(engine.ModelProgress)) error {
-		progress(engine.ModelProgress{
-			File: "model.safetensors", Downloaded: 199229440, Total: 471000000,
+	FetchEmbedModel = func(_ context.Context, _ model.Spec, progress func(model.Progress)) error {
+		progress(model.Progress{
+			Kind: model.Embedder, File: "model.safetensors", Downloaded: 199229440, Total: 471000000,
 			FilesDone: 1, FilesTotal: 6,
 		})
 		close(started)
@@ -34,7 +33,7 @@ func TestDownloadModelWritesTheStateFile(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the download never started")
 	}
-	state, err := modelstore.ReadState(downloadStatePath())
+	state, err := model.ReadState(downloadStatePath())
 	if err != nil {
 		t.Fatalf("read state during the download: %v", err)
 	}

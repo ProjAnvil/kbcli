@@ -48,7 +48,7 @@ type IndexProgress struct {
 }
 
 // ModelProgress is one checkpoint emitted while the managed reranker model is
-// downloaded or copied at startup. It mirrors rerankmodel.Progress without
+// downloaded or copied at startup. It mirrors model.Progress without
 // coupling the TUI to that package.
 type ModelProgress struct {
 	Phase      string
