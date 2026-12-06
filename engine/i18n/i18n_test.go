@@ -97,7 +97,7 @@ func TestPromptKeysAndChineseAnaphora(t *testing.T) {
 		}
 	}
 	if !strings.Contains(LangZh.T("condense.system_zh"), "它") {
-		t.Fatal("Chinese condense prompt does not mention 它")
+		t.Fatal("Chinese condense prompt does not mention the pronoun token")
 	}
 	if !strings.Contains(LangEn.T("condense.system_en"), "PASS") {
 		t.Fatal("English condense prompt does not define the PASS gate")
