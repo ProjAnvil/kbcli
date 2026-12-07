@@ -542,6 +542,35 @@ CLI: `newConfigCmd` (`internal/cli/config.go:67`, `AddCommand` at `:147`)
 gains `kbcli config test embed|rerank`. TUI settings gains a `t` key;
 update the help line at `internal/tui/settings.go:19`.
 
+## Remote rerank failure taxonomy
+
+`crossEncoderRerank` returns `*retrieval.RerankError` for every failure.
+`RerankFailure` is a stable `errors.As` target, so a host never parses a
+message to decide what went wrong. `Codes()` stays frozen at 17; finer detail
+lives in `Stage`, the typed cause and the message.
+
+| Failure | Trigger | `engine.Probe` Code | Message hint |
+| --- | --- | --- | --- |
+| `config` | empty `RerankBaseURL`, unknown dialect, invalid endpoint | `INVALID_ARGUMENT` | name the setting |
+| `canceled` | parent context cancelled | `CANCELED` | — |
+| `timeout` | `RerankTimeout` (default 15s) elapsed | `RETRIEVAL_FAILED` | `increase rerank_timeout_seconds` |
+| `transport` | DNS, refused connection, unreadable body | `RETRIEVAL_FAILED` | `endpoint is unreachable` |
+| `http` 4xx (not 429) | bad key, path, dialect or model | `INVALID_ARGUMENT` | `check rerank_api_key` / `check rerank_base_url` / `check rerank_dialect` |
+| `http` 429 / 5xx | rate limit or service error | `RETRIEVAL_FAILED` | `retry later` |
+| `response` | bad JSON, missing score, empty results, out-of-range index | `MODEL_UNSUPPORTED` | `invalid response` |
+
+Every probe error sets `Stage: StageRerank`. A non-2xx body is kept as a
+bounded, printable excerpt with all URLs, the configured `RerankBaseURL`, the
+`RerankAPIKey` and any `http(s)://...` token replaced by `[redacted]`. Raw
+`*url.Error` values are never wrapped, because they contain the endpoint.
+
+CLI: `ExitCode` honors the documented `5 = retrieval` for every remote probe
+failure; `kbcli config test <kind>` prefixes the error with the command name.
+TUI: the `t` key keeps the statuses of kinds that already succeeded, localizes
+the probing / no-endpoint / failure strings and shows a localized summary in
+front of the classified engine error. `lenient` fail-open and `strict`
+`STAGE_FAILED` reporting are unchanged.
+
 ## Network authorization and credential handling
 
 - §9 (`:680-681`) is the operative prohibition. §3 G9 (`:104-105`) is a
@@ -702,10 +731,12 @@ RED first for every task.
    `SearchOutcome.KBs[].Effective`, `ModelInfo`, `KBStatus`, `ProbeResult`,
    `StageReport.Err`, `Error.Cause`, `Progress` or `--json`.
 4. `engine/retrieval`: four rerank dialects; logit normalization; one
-   truncation point; independent timeout.
+   truncation point; independent timeout; every `RerankFailure` classified
+   with a scrubbed, actionable message; no URL or key in any error.
 5. `Probe`: wrong dimension fails before any write; a descriptor absent
-   from `Options.RemoteEmbedders` is refused; rerank shape check; no file
-   and no config mutation.
+   from `Options.RemoteEmbedders` is refused; rerank shape check; every
+   rerank probe error names `StageRerank`; CLI exit code 5 and TUI
+   localized summary; no file and no config mutation.
 6. Root: catalog golden 60/8; `SetField`/`GetField` round trip;
    `IndexAffectingChanges`; CLI `config test`; TUI `t` key; reindex with
    `--out` across an embedder change; `SaveSettings` flags a dim drift and

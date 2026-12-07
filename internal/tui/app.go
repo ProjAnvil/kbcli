@@ -1173,7 +1173,7 @@ func (m *model) profileSummary() string {
 	if cfg.RerankEnabled {
 		rerank = cfg.RerankType
 	}
-	return m.lang.Tf("app.profile", cfg.Profile, cfg.Embedder, rerank)
+	return m.lang.Tf("app.profile", displayProfile(cfg), cfg.Embedder, rerank)
 }
 
 // chatHelpRow shows model progress in place of the shortcut line. The row

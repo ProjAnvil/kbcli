@@ -25,7 +25,7 @@ func ProbeRerank(ctx context.Context, cfg Settings, query, first, second string)
 		return 0, err
 	}
 	if len(out) != len(hits) {
-		return 0, fmt.Errorf("retrieval: rerank probe got %d scored documents, want %d", len(out), len(hits))
+		return 0, rerankResponseError(fmt.Sprintf("got %d scored documents, want %d", len(out), len(hits)))
 	}
 	return len(out), nil
 }

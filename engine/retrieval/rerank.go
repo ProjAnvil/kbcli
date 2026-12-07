@@ -297,7 +297,7 @@ type rerankResult struct {
 func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg Settings) ([]index.Hit, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.RerankBaseURL), "/")
 	if base == "" {
-		return nil, fmt.Errorf("retrieval: rerank_base_url is empty")
+		return nil, rerankConfigError("rerank_base_url is empty")
 	}
 	dialect := cfg.RerankDialect
 	if dialect == "" {
@@ -315,15 +315,15 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 
 	payload, path, err := rerankPayload(dialect, cfg.RerankModel, query, texts)
 	if err != nil {
-		return nil, err
+		return nil, rerankConfigError(strings.TrimPrefix(err.Error(), "retrieval: "))
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("retrieval: encode rerank request: %w", err)
+		return nil, rerankConfigError("cannot encode the rerank request")
 	}
 	endpoint, err := url.JoinPath(base, path)
 	if err != nil {
-		return nil, fmt.Errorf("retrieval: build rerank endpoint: %w", err)
+		return nil, rerankConfigError("invalid rerank_base_url")
 	}
 
 	timeout := cfg.RerankTimeout
@@ -336,7 +336,7 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 	if err != nil {
 		// The request error can contain the endpoint URL. Never leak a host
 		// transport value into a stage error or a probe result.
-		return nil, fmt.Errorf("retrieval: build rerank request: invalid endpoint")
+		return nil, rerankConfigError("invalid rerank_base_url")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if cfg.RerankAPIKey != "" {
@@ -346,24 +346,30 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctxErr := reqCtx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("retrieval: call rerank endpoint: %w", ctxErr)
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				return nil, &RerankError{Failure: RerankFailureTimeout, Timeout: timeout}
+			}
+			return nil, &RerankError{Failure: RerankFailureCanceled, cause: ctxErr}
 		}
-		return nil, fmt.Errorf("retrieval: call rerank endpoint: request failed")
+		return nil, &RerankError{
+			Failure: RerankFailureTransport,
+			Detail:  transportReason(err),
+		}
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("retrieval: read rerank response: %w", err)
+		return nil, &RerankError{Failure: RerankFailureTransport, Detail: "cannot read the response"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("retrieval: rerank endpoint returned %s", resp.Status)
+		return nil, httpRerankError(resp.StatusCode, raw, cfg)
 	}
 	results, err := parseRerankResults(dialect, raw)
 	if err != nil {
-		return nil, err
+		return nil, rerankResponseError(scrubRerankDetail(strings.TrimPrefix(err.Error(), "retrieval: "), cfg))
 	}
 	if len(results) == 0 {
-		return nil, fmt.Errorf("retrieval: rerank response has no results")
+		return nil, rerankResponseError("no results")
 	}
 
 	out := make([]index.Hit, 0, len(results))
@@ -376,7 +382,7 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 		out = append(out, h)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("retrieval: rerank returned no valid indices")
+		return nil, rerankResponseError("no valid indices")
 	}
 	return out, nil
 }

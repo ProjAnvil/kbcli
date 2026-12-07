@@ -58,6 +58,9 @@ func exitError(code int, err error) error {
 
 // ExitCode maps an error to the CLI contract:
 // 0 success, 2 config, 3 no index, 4 LLM, 5 retrieval, 1 other.
+// A failed remote model probe is a retrieval failure (5) whatever its finer
+// classification: the frozen Code set distinguishes causes, the exit code
+// distinguishes the failing subsystem.
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -70,8 +73,19 @@ func ExitCode(err error) int {
 		return 3
 	}
 	var engineErr *engine.Error
-	if errors.As(err, &engineErr) && engineErr != nil && engineErr.Code == engine.CodeIndexNotFound {
-		return 3
+	if errors.As(err, &engineErr) && engineErr != nil {
+		switch engineErr.Code {
+		case engine.CodeIndexNotFound:
+			return 3
+		case engine.CodeRetrievalFailed, engine.CodeModelUnavailable, engine.CodeModelUnsupported:
+			return 5
+		}
+		switch {
+		case engineErr.Stage == engine.StageRerank:
+			return 5
+		case engineErr.Code == engine.CodeStageFailed && engineErr.Stage == engine.StageRetrieval:
+			return 5
+		}
 	}
 	return 1
 }

@@ -442,7 +442,8 @@ func settingsSaveCmd(opts Options, draft *config.Config, mode string, overrides 
 }
 
 // settingsTestCmd probes each configured remote component off the Update
-// loop. A failing component stops the run so its error stays visible.
+// loop. A failing component stops the run, but the statuses it already
+// collected travel with the error so the UI can say which endpoint failed.
 func settingsTestCmd(opts Options, kinds []string) tea.Cmd {
 	return func() tea.Msg {
 		if opts.TestRemote == nil {
@@ -452,7 +453,7 @@ func settingsTestCmd(opts Options, kinds []string) tea.Cmd {
 		for _, kind := range kinds {
 			status, err := opts.TestRemote(kind)
 			if err != nil {
-				return settingsTestedMsg{err: err}
+				return settingsTestedMsg{status: strings.Join(lines, " · "), err: err}
 			}
 			lines = append(lines, status)
 		}

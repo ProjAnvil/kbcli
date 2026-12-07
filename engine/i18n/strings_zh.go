@@ -158,6 +158,13 @@ var catalogZh = map[string]string{
 	"settings.unsaved_hint":    "有未保存的修改 — 再按一次退出，或按 s 保存并下载",
 	"settings.group_count":     "%d 项",
 
+	"settings.remote_profile_note": "远程嵌入需要 custom 模式",
+	"settings.remote_rerank_note":  "local_maxsim 需要远程嵌入无法提供的 token 向量",
+	"settings.unavailable":         "不可用",
+	"settings.testing_remote":      "正在测试远程模型…",
+	"settings.no_remote_endpoint":  "未配置远程端点",
+	"settings.remote_test_failed":  "远程测试失败",
+
 	"session.facts_header": "关键事实（用户已确认，优先参考）：",
 	"session.decision":     "[决策]",
 	"session.preference":   "[偏好]",

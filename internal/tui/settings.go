@@ -350,10 +350,14 @@ func (m *model) commitEdit() {
 	if val == "" && f.Secret {
 		m.status = m.fieldLabel(f) + " unchanged"
 		m.statusErr = nil
-	} else if err := m.draft.SetField(m.editKey, val); err != nil {
+	} else if err := m.rejectDisabledEnumEdit(m.editKey, val); err != nil {
+		m.statusErr = err
+		m.status = ""
+	} else if err := m.setDraftField(m.editKey, val); err != nil {
 		m.statusErr = err
 		m.status = ""
 	} else {
+		m.enforceRemoteDraft(true)
 		m.statusErr = nil
 		m.status = m.fieldLabel(f) + " = " + m.draft.ValueString(m.editKey)
 		m.markDirty(m.editKey)
@@ -464,25 +468,26 @@ func (m *model) toggleOrCycle() {
 		if !on {
 			value = "on"
 		}
-		if err := m.draft.SetField(f.Key, value); err != nil {
+		if err := m.setDraftField(f.Key, value); err != nil {
 			m.statusErr = err
 			m.status = ""
 			return
 		}
 	case config.FieldEnum:
-		if len(f.Options) == 0 {
+		options := selectableEnumOptions(f, m.draft)
+		if len(options) == 0 {
 			return
 		}
 		cur := m.draft.ValueString(f.Key)
 		idx := 0
-		for i, opt := range f.Options {
+		for i, opt := range options {
 			if opt == cur {
 				idx = i
 				break
 			}
 		}
-		next := f.Options[(idx+1)%len(f.Options)]
-		if err := m.draft.SetField(f.Key, next); err != nil {
+		next := options[(idx+1)%len(options)]
+		if err := m.setDraftField(f.Key, next); err != nil {
 			m.statusErr = err
 			m.status = ""
 			return
@@ -490,8 +495,11 @@ func (m *model) toggleOrCycle() {
 	default:
 		return
 	}
+	// A remote embedder cannot keep a managed profile or local_maxsim. Do
+	// this before the status line so the forced notes are visible.
+	m.enforceRemoteDraft(true)
 	m.statusErr = nil
-	m.status = m.withPolicyStatus(m.fieldLabel(f) + " = " + m.draft.ValueString(f.Key))
+	m.status = m.withPolicyStatus(m.fieldLabel(f) + " = " + m.profileValue(f))
 	m.markDirty(f.Key)
 }
 
@@ -511,13 +519,21 @@ func (m *model) clearOverride() {
 	if m.info.Global != nil && m.draft != nil {
 		v, err := m.info.Global.GetField(f.Key)
 		if err == nil {
-			if err := m.draft.SetField(f.Key, fieldValueString(v)); err != nil {
-				m.statusErr = err
-				m.status = ""
-				return
+			val := fieldValueString(v)
+			// A remote embedder cannot inherit a managed profile or
+			// local_maxsim back from global.
+			if m.rejectDisabledEnumEdit(f.Key, val) == nil {
+				if err := m.setDraftField(f.Key, val); err != nil {
+					m.statusErr = err
+					m.status = ""
+					return
+				}
 			}
 		}
 	}
+	// Restoring an inherited global value can reintroduce a managed profile
+	// or local_maxsim next to a remote embedder. Reapply the same rules.
+	m.enforceRemoteDraft(false)
 	m.statusErr = nil
 	m.status = m.fieldLabel(f) + " reset to inherited value"
 	m.dirty = true
@@ -624,18 +640,25 @@ func remoteTestKinds(draft *config.Config) []string {
 func (m *model) startRemoteTest() tea.Cmd {
 	kinds := remoteTestKinds(m.draft)
 	if len(kinds) == 0 {
-		m.status = "no remote endpoint configured"
+		m.status = m.lang.T("settings.no_remote_endpoint")
 		m.statusErr = nil
 		return nil
 	}
-	m.status = "testing remote models..."
+	m.status = m.lang.T("settings.testing_remote")
 	m.statusErr = nil
 	return settingsTestCmd(m.opts, kinds)
 }
 
 func (m *model) onSettingsTested(msg settingsTestedMsg) {
 	if msg.err != nil {
-		m.statusErr = msg.err
+		// Keep whatever the earlier kinds reported, then name the failure in
+		// the user's language. The original error stays in the chain so the
+		// footer still shows the classified, actionable engine message.
+		summary := m.lang.T("settings.remote_test_failed")
+		if msg.status != "" {
+			summary = msg.status + " · " + summary
+		}
+		m.statusErr = fmt.Errorf("%s: %w", summary, msg.err)
 		m.status = ""
 		return
 	}
@@ -667,6 +690,9 @@ func (m *model) onSettingsLoaded(msg settingsLoadedMsg) {
 	m.flat = config.Fields()
 	m.buildGroups()
 	m.overrideMark = copyOverrides(msg.info.Overrides)
+	// A loaded remote draft must already show the combination it can save.
+	// Load is a display-only normalization: no unsaved-changes guard.
+	m.enforceRemoteDraft(false)
 	if m.pane == paneRail {
 		start, _ := m.groupBounds()
 		m.cursor = start
@@ -687,9 +713,11 @@ func (m *model) onSettingsSaved(msg settingsSavedMsg) tea.Cmd {
 		m.status = msg.result.Message
 	}
 	// Language may have just changed; rebind the catalog immediately so the
-	// user sees the new language without restarting the TUI.
+	// user sees the new language without restarting the TUI. The chat header
+	// reads Options.Config, so it must see the saved profile too.
 	if m.draft != nil {
 		m.lang = i18n.Parse(m.draft.Language)
+		m.opts.Config = m.draft.Clone()
 	}
 	m.statusErr = nil
 	m.dirty = false
@@ -893,7 +921,7 @@ func (m *model) renderDetail(h int) string {
 		if m.draft.RerankEnabled {
 			rerank = m.draft.RerankType
 		}
-		effective := m.lang.Tf("settings.effective", m.draft.Profile, m.draft.Embedder, rerank)
+		effective := m.lang.Tf("settings.effective", displayProfile(m.draft), m.draft.Embedder, rerank)
 		b.WriteRune('\n')
 		b.WriteString(settingsStatusStyle.Render(truncate(effective, m.detailW)))
 		extraRows = 1
@@ -933,8 +961,14 @@ func (m *model) renderDetail(h int) string {
 			}
 			hint += note
 		}
-		hint = truncate(hint, m.detailW-4)
+		chooser := m.enumChoiceHint(f)
+		if chooser != "" {
+			hint = truncate(hint, m.detailW-4-m.enumHintPlainWidth(f))
+		} else {
+			hint = truncate(hint, m.detailW-4)
+		}
 		b.WriteString(settingsFocusHelpStyle.Render(hint))
+		b.WriteString(chooser)
 	}
 	return b.String()
 }
@@ -953,7 +987,7 @@ func (m *model) renderFieldRowCompact(i int, f config.Field, width int) string {
 	}
 	value := ""
 	if m.draft != nil {
-		value = m.draft.ValueString(f.Key)
+		value = m.profileValue(f)
 	}
 	label := f.Label
 	idxTag := " IDX"
@@ -1039,7 +1073,7 @@ func (m *model) renderFieldRow(i int, f config.Field) string {
 	}
 	value := ""
 	if m.draft != nil {
-		value = m.draft.ValueString(f.Key)
+		value = m.profileValue(f)
 	}
 	label := f.Label
 	idxTag := " IDX"
@@ -1058,6 +1092,11 @@ func (m *model) renderFieldRow(i int, f config.Field) string {
 	row := prefix + marker + "  " + bodyStyle.Render(fmt.Sprintf("%-20s %s%s", label, value, hint))
 	if f.IndexAffect {
 		row += settingsIdxStyle.Render(idxTag)
+	}
+	// Narrow mode has no focused help line, so the greyed-out option travels
+	// with the selected row instead.
+	if selected {
+		row += m.disabledOptionTag(f)
 	}
 	return row
 }

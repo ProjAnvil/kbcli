@@ -26,21 +26,21 @@ func TestRemote(ctx context.Context, cfg *config.Config, kind string) (string, e
 	case "embed":
 		probeKind = engine.ProbeEmbed
 		if cfg.Embedder != config.ProviderRemote {
-			return "", fmt.Errorf("app: embed test needs embedder=remote")
+			return "", fmt.Errorf("app: embed test needs embedder=remote; set it with 'kbcli config set embedder remote'")
 		}
 		if strings.TrimSpace(cfg.EmbedBaseURL) == "" {
-			return "", fmt.Errorf("app: embed test needs embed_base_url")
+			return "", fmt.Errorf("app: embed test needs embed_base_url; set it with 'kbcli config set embed_base_url <url>'")
 		}
 		if strings.TrimSpace(cfg.EmbedModel) == "" {
-			return "", fmt.Errorf("app: embed test needs embed_model")
+			return "", fmt.Errorf("app: embed test needs embed_model; set it with 'kbcli config set embed_model <name>'")
 		}
 		if cfg.EmbedDim < 1 {
-			return "", fmt.Errorf("app: embed test needs a positive embed_dim")
+			return "", fmt.Errorf("app: embed test needs a positive embed_dim; set it with 'kbcli config set embed_dim <width>'")
 		}
 	case "rerank":
 		probeKind = engine.ProbeRerank
 		if strings.TrimSpace(cfg.RerankBaseURL) == "" {
-			return "", fmt.Errorf("app: rerank test needs rerank_base_url")
+			return "", fmt.Errorf("app: rerank test needs rerank_base_url; set it with 'kbcli config set rerank_base_url <url>'")
 		}
 	default:
 		return "", fmt.Errorf("app: unknown remote test kind %q (want embed or rerank)", kind)

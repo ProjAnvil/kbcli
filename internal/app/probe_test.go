@@ -8,8 +8,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/retrieval"
 	"github.com/ProjAnvil/kbcli/internal/config"
 )
 
@@ -145,5 +147,57 @@ func TestRemoteProbeRefusesUnconfiguredKinds(t *testing.T) {
 	}
 	if _, err := TestRemote(context.Background(), cfg, "unknown"); err == nil {
 		t.Fatal("probe accepted an unknown kind")
+	}
+}
+
+// A missing setting error must say which key to set, not just that the probe
+// cannot run.
+func TestRemoteProbeRerankPreconditionIsActionable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, err := TestRemote(context.Background(), config.Default(), "rerank")
+	if err == nil {
+		t.Fatal("rerank probe accepted an empty rerank_base_url")
+	}
+	for _, want := range []string{"rerank_base_url", "kbcli config set"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+}
+
+// A real rerank timeout reaches the app layer classified, actionable and
+// free of any URL or key.
+func TestRemoteProbeRerankTimeoutIsActionable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(1200 * time.Millisecond):
+		}
+		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.9}]}`))
+	}))
+	defer srv.Close()
+	cfg := config.Default()
+	cfg.RerankBaseURL = srv.URL
+	cfg.RerankDialect = config.RerankDialectCohereV1
+	cfg.RerankAPIKey = "secret-key"
+	cfg.RerankTimeoutSeconds = 1
+
+	_, err := TestRemote(context.Background(), cfg, "rerank")
+	if err == nil {
+		t.Fatal("rerank probe accepted a timed-out endpoint")
+	}
+	var re *retrieval.RerankError
+	if !errors.As(err, &re) || re.Failure != retrieval.RerankFailureTimeout {
+		t.Fatalf("error = %v, want a classified timeout", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{"timed out", "rerank_timeout_seconds"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error = %q, want %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, srv.URL) || strings.Contains(msg, "secret-key") {
+		t.Fatalf("probe error leaks a transport value: %q", msg)
 	}
 }

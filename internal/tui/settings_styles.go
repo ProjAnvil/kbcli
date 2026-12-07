@@ -71,4 +71,12 @@ var (
 	settingsFocusHelpStyle = lipgloss.NewStyle().
 				Foreground(colorMuted).
 				Faint(true)
+
+	// settingsEnumDisabledStyle renders an enum option the current draft
+	// cannot select. Muted, faint and struck through, so it reads as greyed
+	// out rather than silently missing from the catalog.
+	settingsEnumDisabledStyle = lipgloss.NewStyle().
+					Foreground(colorMuted).
+					Faint(true).
+					Strikethrough(true)
 )

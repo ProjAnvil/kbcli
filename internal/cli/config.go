@@ -161,7 +161,7 @@ func newConfigCmd(cfg *config.Config) *cobra.Command {
 			kind := strings.ToLower(strings.TrimSpace(args[0]))
 			status, err := testRemote(commandContext(cmd), cfg, kind)
 			if err != nil {
-				return err
+				return fmt.Errorf("config test %s: %w", kind, err)
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), status)
 			return nil

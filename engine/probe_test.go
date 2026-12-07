@@ -8,8 +8,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ProjAnvil/kbcli/engine/embed"
+	"github.com/ProjAnvil/kbcli/engine/retrieval"
 )
 
 func probeDescriptor() embed.Descriptor {
@@ -172,5 +174,111 @@ func TestProbeRerankRefusesMissingBaseURL(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "RerankBaseURL") {
 		t.Fatalf("error = %v, want a missing RerankBaseURL reason", err)
+	}
+}
+
+// A rerank probe failure must keep its stage and its classified cause, so a
+// host can tell a timeout from a bad credential without parsing text.
+func TestProbeRerankTimeoutKeepsStageAndClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.9}]}`))
+	}))
+	defer srv.Close()
+	q := QueryOptions{
+		RerankBaseURL: srv.URL,
+		RerankDialect: "cohere_v1",
+		RerankAPIKey:  "secret-key",
+		RerankTimeout: 30 * time.Millisecond,
+	}
+	_, err := Probe(context.Background(), Options{}, embed.Descriptor{}, ProbeRerank, q)
+	var got *Error
+	if !errors.As(err, &got) {
+		t.Fatalf("error = %v (%T), want an *engine.Error", err, err)
+	}
+	if got.Code != CodeRetrievalFailed || got.Stage != StageRerank {
+		t.Fatalf("error = %+v, want RETRIEVAL_FAILED in rerank", got)
+	}
+	var re *retrieval.RerankError
+	if !errors.As(err, &re) || re.Failure != retrieval.RerankFailureTimeout {
+		t.Fatalf("cause = %v, want a classified timeout", err)
+	}
+	for _, want := range []string{"timed out", "rerank_timeout_seconds"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), srv.URL) || strings.Contains(err.Error(), "secret-key") {
+		t.Fatalf("probe error leaks a transport value: %v", err)
+	}
+}
+
+// Each failure class maps to a distinct stable code. Codes() stays frozen;
+// the stage and the typed cause carry the finer detail.
+func TestProbeRerankFailureCodes(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		sleep  bool
+		want   Code
+	}{
+		{"bad credential", 401, `{"error":"denied"}`, false, CodeInvalidArgument},
+		{"bad dialect path", 404, `{"error":"missing"}`, false, CodeInvalidArgument},
+		{"service error", 503, `{"error":"down"}`, false, CodeRetrievalFailed},
+		{"malformed response", 200, `not-json`, false, CodeModelUnsupported},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status != 200 {
+					w.WriteHeader(tc.status)
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			q := QueryOptions{RerankBaseURL: srv.URL, RerankDialect: "cohere_v1", RerankAPIKey: "secret-key"}
+			_, err := Probe(context.Background(), Options{}, embed.Descriptor{}, ProbeRerank, q)
+			var got *Error
+			if !errors.As(err, &got) || got.Code != tc.want || got.Stage != StageRerank {
+				t.Fatalf("error = %v, want %s in rerank", err, tc.want)
+			}
+			if strings.Contains(err.Error(), srv.URL) || strings.Contains(err.Error(), "secret-key") {
+				t.Fatalf("probe error leaks a transport value: %v", err)
+			}
+		})
+	}
+}
+
+// A cancelled rerank probe is CANCELED, not a timeout, and still matches
+// errors.Is(context.Canceled) through the typed cause.
+func TestProbeRerankCanceledHasCanceledCode(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"index":0,"relevance_score":0.9}]}`))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	q := QueryOptions{RerankBaseURL: srv.URL, RerankDialect: "cohere_v1"}
+	_, err := Probe(ctx, Options{}, embed.Descriptor{}, ProbeRerank, q)
+	var got *Error
+	if !errors.As(err, &got) || got.Code != CodeCanceled || got.Stage != StageRerank {
+		t.Fatalf("error = %v, want CANCELED in rerank", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want errors.Is(context.Canceled)", err)
+	}
+}
+
+// Every rerank probe error names the rerank stage, including the missing
+// endpoint refusal made before any socket is opened.
+func TestProbeRerankMissingBaseURLNamesRerankStage(t *testing.T) {
+	_, err := Probe(context.Background(), Options{}, embed.Descriptor{}, ProbeRerank, QueryOptions{})
+	var got *Error
+	if !errors.As(err, &got) || got.Code != CodeInvalidArgument || got.Stage != StageRerank {
+		t.Fatalf("error = %v, want INVALID_ARGUMENT in rerank", err)
 	}
 }

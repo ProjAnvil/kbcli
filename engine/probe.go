@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ func Probe(ctx context.Context, opts Options, d embed.Descriptor, kind ProbeKind
 		if strings.TrimSpace(q.RerankBaseURL) == "" {
 			return ProbeResult{}, &Error{
 				Code:  CodeInvalidArgument,
+				Stage: StageRerank,
 				Cause: fmt.Errorf("remote rerank probe needs a host-injected RerankBaseURL"),
 			}
 		}
@@ -137,9 +139,37 @@ func probeRerank(ctx context.Context, q QueryOptions) (ProbeResult, error) {
 	latency := time.Since(start)
 	if err != nil {
 		return ProbeResult{}, &Error{
-			Code:  CodeRetrievalFailed,
+			Code:  probeRerankCode(err),
+			Stage: StageRerank,
 			Cause: fmt.Errorf("remote rerank probe failed: %w", err),
 		}
 	}
 	return ProbeResult{Kind: ProbeRerank, Latency: latency, Samples: samples}, nil
+}
+
+// probeRerankCode maps a classified rerank failure onto the frozen Code set.
+// Codes() is a published contract, so finer detail lives in Stage and in the
+// typed *retrieval.RerankError cause rather than in new code values.
+func probeRerankCode(err error) Code {
+	var re *retrieval.RerankError
+	if !errors.As(err, &re) {
+		return CodeRetrievalFailed
+	}
+	switch re.Failure {
+	case retrieval.RerankFailureConfig:
+		return CodeInvalidArgument
+	case retrieval.RerankFailureCanceled:
+		return CodeCanceled
+	case retrieval.RerankFailureResponse:
+		return CodeModelUnsupported
+	case retrieval.RerankFailureHTTP:
+		// A 4xx (except rate limiting) is a bad URL, key, dialect or model:
+		// a configuration error, not an unavailable service.
+		if re.Status >= 400 && re.Status < 500 && re.Status != 429 {
+			return CodeInvalidArgument
+		}
+		return CodeRetrievalFailed
+	default: // timeout, transport
+		return CodeRetrievalFailed
+	}
 }
