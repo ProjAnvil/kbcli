@@ -7,6 +7,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-08
+
+A minor release with a breaking Go engine API. `embed.Descriptor` becomes the
+single source of model attributes. Remote embedding and remote rerank endpoints
+are configured explicitly. The TUI keeps a snapshot of the effective settings,
+so unsaved edits never change what is active.
+
+### Added
+
+- `embed.Descriptor` with `Provider`, `Ref`, `Dim`, `Domain`, `QueryPrefix`,
+  `DocumentPrefix`, `MaxTokens`, `Precision`, `Provision`, `BaseURL`, `APIKey`,
+  `Timeout`, `Client` and `Dialect`, exposed through `DescriptorOf` and
+  `ValidateDomain`.
+- Remote embedding over OpenAI-compatible, Cohere and TEI wire shapes, with
+  eight new configuration fields: `embed_base_url`, `embed_api_key`,
+  `embed_dim`, `embed_prefix_query`, `embed_prefix_document`, `embed_dialect`,
+  `rerank_dialect` and `rerank_timeout_seconds`.
+- Remote rerank dialects `cohere_v1`, `cohere_v2`, `tei` and `infinity`. TEI
+  logits pass through a sigmoid. `RerankTimeout` defaults to 15 seconds and is
+  independent of the query timeout.
+- `engine.Probe`, plus `kbcli config test embed|rerank` and the TUI `t` key.
+  A remote probe failure maps to exit code 5.
+- `*retrieval.RerankError` with six failure kinds: config, canceled, timeout,
+  transport, http and response. URLs and keys are redacted from non-2xx
+  bodies, index headers, status output and logs.
+- `config.EffectiveProfile` as the single profile normalizer. A remote embedder
+  reads as `custom`; legacy `local` and `multilingual` aliases still resolve.
+- An effective-settings snapshot in the TUI. Edits touch a draft only. Leaving
+  and re-entering settings keeps unsaved edits; `ctrl+c` never writes them.
+- `DisplayString` shows the built-in `intfloat/multilingual-e5-small` embed
+  model under `pro` while the config keeps `embed_model` empty for signature
+  compatibility.
+
+### Changed
+
+- `embed.Dim` now describes only the built-in width. Hosts read the width of a
+  loaded model from `Descriptor.Dim`.
+- `.kbvec` headers accept any `Dim`. `EmbedderVersion` is authoritative and
+  remote domains use `remote:<ref>#d<Dim>#<Domain>`. Static attributes come
+  from the header; credentials come only from `Options.RemoteEmbedders`.
+- `IndexSignature` adds `embed_domain` only for `rembed`.
+  `IndexAffectingChanges` gains `embed_dim`, both prefixes and `embed_dialect`.
+- `internal/app/rootstore.go` opens a stored index with
+  `index.NewFromPayload`, so no re-embedding happens on open.
+- `ApplyProfile` clears eleven remote-only fields under `lite` and `pro`. The
+  TUI and both CLIs refuse edits to them with a `profile=custom` hint.
+  `custom` keeps them.
+- Saving a change of effective profile now prompts a reindex. The banner is
+  one-shot because `IndexSignature` has no `profile` key.
+- A remote embedder forces `custom` and disables only
+  `rerank_type=local_maxsim`. `lite` and `pro` stay selectable as the way out
+  of a remote configuration.
+- `AllowDownload` never gates remote inference. `remote` with `local_maxsim`
+  is rejected by `Validate` and at search time. `Codes()` stays frozen at 17.
+- The settings catalog grows to 60 fields in 8 groups, 25 of them numeric.
+  Both READMEs are updated.
+
+### Fixed
+
+- A managed profile no longer leaves stale remote URLs, keys or model values
+  after a switch back from `custom`.
+- The settings screen no longer loses the effective configuration on `esc` or
+  on `ctrl+c`. The snapshot stays unchanged until save.
+- `pro` no longer shows `<empty>` for `embed_model`; it shows the model the
+  engine loads.
+- Remote rerank failures report a typed error and a stage instead of a raw
+  transport error.
+
+### Upgrade notes
+
+1. **Go hosts must read model attributes from `embed.Descriptor`.** `embed.Dim`
+   is no longer the width of a loaded provider. Use `DescriptorOf(p).Dim`.
+2. **Supply credentials through `Options.RemoteEmbedders`.** Never put a URL or
+   key in an index header, status output or log line.
+3. **Use `EmbedQuery` and `EmbedDocuments` for asymmetric models.** Never call
+   `Embed` or `EmbedBatch` directly on a neural provider.
+4. **No reindex is required.** Neither v0.6.0 nor v0.7.0 invalidates embedding
+   domains. A `.kbvec` file valid on v0.6.0 stays valid. Switching between
+   `lite` and `pro` still needs one `kbcli reindex`.
+5. **Remote users must select `profile: custom`.** Run
+   `kbcli config test embed` and `kbcli config test rerank` before indexing.
+6. **Pin the new engine version** with
+   `go get github.com/ProjAnvil/kbcli/engine@v0.7.0`.
+
+### Tests
+
+- `go build ./...`, `go vet ./...` and `go test -race -count=1 ./...` are green
+  in both modules.
+- New tests cover descriptor validation, remote embedding and rerank dialects,
+  typed rerank failures, probe error codes, profile transitions, managed-tier
+  cleanup, effective snapshots and displayed model references.
+
+### Known limitations
+
+- `embed_prefix_query` and `embed_dialect` do not change stored vectors, yet
+  they are part of the build signature. Changing either can report INDEX STALE
+  without a real need to rebuild.
+- A `profile` switch prompts a reindex but has no IDX marker in the settings
+  screen. It is not part of the build signature, so the banner is one-shot.
+- `exclude_hidden` is index-affecting in the engine catalog but has no host
+  field or signature entry (decision A6).
+- `local_maxsim` needs token vectors. A remote embedder cannot provide them.
+- Retrieval uses an exact brute-force scan with a full sort. ANN search and
+  vector quantization are not implemented.
+- Windows runtime behaviour has not been verified on real hardware.
+
 ## [0.6.0] - 2026-12-06
 
 A minor release with a breaking Go API. One `engine/model` component now
