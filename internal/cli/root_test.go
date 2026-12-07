@@ -160,3 +160,56 @@ func TestVersionOutput(t *testing.T) {
 		t.Fatalf("version output = %q", buf.String())
 	}
 }
+
+func TestSettingsSetProfileWarnsAboutReindex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "settings", "set", "profile", config.ProfilePro, "--dir", root)
+	if err != nil {
+		t.Fatalf("settings set profile: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "profile changed") {
+		t.Fatalf("settings set profile did not name the change: %q", out)
+	}
+	if !strings.Contains(out, "reindex") {
+		t.Fatalf("settings set profile did not warn about reindex: %q", out)
+	}
+}
+
+func TestSettingsSetRemoteFieldRefusedUnderManagedProfile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Profile = config.ProfilePro
+	cfg.Embedder = config.ProviderRembed
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "settings", "set", "embed_base_url", "http://127.0.0.1:9999", "--dir", root)
+	if err == nil {
+		t.Fatalf("a managed profile accepted a remote endpoint edit: %q", out)
+	}
+	if !strings.Contains(err.Error(), "profile=custom") {
+		t.Fatalf("error = %v, want a profile=custom hint", err)
+	}
+}
+
+func TestSettingsSetOtherFieldDoesNotWarnAboutReindex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "settings", "set", "top_k", "9", "--dir", root)
+	if err != nil {
+		t.Fatalf("settings set top_k: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "reindex") {
+		t.Fatalf("an unrelated field warned about reindex: %q", out)
+	}
+}

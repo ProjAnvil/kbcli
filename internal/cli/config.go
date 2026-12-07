@@ -85,11 +85,20 @@ func newConfigCmd(cfg *config.Config) *cobra.Command {
 		Short: "Set a setting and save it to disk",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			before := config.EffectiveProfile(cfg)
+			if config.UnavailableField(cfg, args[0]) {
+				return fmt.Errorf("config: %s is unavailable for the %s profile; set profile=custom first", args[0], before)
+			}
 			if err := configAssign(cfg, args[0], args[1]); err != nil {
 				return err
 			}
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("save config: %w", err)
+			}
+			// A profile switch changes the effective retrieval tier. Ask for
+			// a rebuild even when no index-affecting field moved.
+			if after := config.EffectiveProfile(cfg); after != before {
+				fmt.Fprintf(cmd.OutOrStdout(), "profile changed (%s -> %s); run 'kbcli reindex' to rebuild the index\n", before, after)
 			}
 			return nil
 		},
@@ -116,7 +125,7 @@ func newConfigCmd(cfg *config.Config) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			w := cmd.OutOrStdout()
 			for _, k := range configKeys() {
-				fmt.Fprintf(w, "%s=%s\n", k, cfg.ValueString(k))
+				fmt.Fprintf(w, "%s=%s\n", k, cfg.DisplayString(k))
 			}
 			return nil
 		},

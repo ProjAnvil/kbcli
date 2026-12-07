@@ -329,6 +329,20 @@ func canonicalProfile(name string) string {
 	}
 }
 
+// EffectiveProfile is the profile the product actually runs with. A remote
+// embedder cannot keep a managed tier, so such a config reads as custom.
+// Legacy names are canonicalized before the remote rule is applied.
+func EffectiveProfile(c *Config) string {
+	if c == nil {
+		return ""
+	}
+	p := canonicalProfile(c.Profile)
+	if c.Embedder == ProviderRemote && p != ProfileCustom {
+		return ProfileCustom
+	}
+	return p
+}
+
 // policyReasons is what the TUI shows for a forced change: the sentence of
 // each ForcedReason the engine reports, keyed by the reason. A host branches
 // on the reason; these words are for a person.
@@ -383,7 +397,66 @@ func (c *Config) ApplyProfile() []PolicyNote {
 		})
 	}
 	c.writeRuled(index.Profile, index, query)
+	c.clearRemoteTransport()
 	return c.PolicyNotes
+}
+
+// remoteTransportFields are settings used only by a remote embedder or a
+// remote rerank endpoint. Managed profiles clear them; the settings screen
+// and the CLI refuse edits to them under lite or pro.
+var remoteTransportFields = map[string]bool{
+	"embed_base_url":         true,
+	"embed_api_key":          true,
+	"embed_model":            true,
+	"embed_dim":              true,
+	"embed_prefix_query":     true,
+	"embed_prefix_document":  true,
+	"embed_dialect":          true,
+	"rerank_base_url":        true,
+	"rerank_api_key":         true,
+	"rerank_dialect":         true,
+	"rerank_timeout_seconds": true,
+}
+
+// RemoteTransportField reports whether key names one of the settings a
+// managed profile clears.
+func RemoteTransportField(key string) bool {
+	return remoteTransportFields[key]
+}
+
+// UnavailableField reports a setting the current effective profile clears.
+// An edit to such a field would be lost on the next normalize.
+func UnavailableField(c *Config, key string) bool {
+	if !RemoteTransportField(key) {
+		return false
+	}
+	p := EffectiveProfile(c)
+	return p == ProfileLite || p == ProfilePro
+}
+
+// clearRemoteTransport drops remote-only settings when a managed tier takes
+// over. lite and pro force a built-in embedder and a built-in reranker, so an
+// endpoint, a key or a remote model attribute has no consumer. Leaving them
+// in place shows stale custom values and keeps a secret in a config the user
+// believes is managed. Fields Validate checks unconditionally go back to
+// their defaults, not to zero.
+func (c *Config) clearRemoteTransport() {
+	switch c.Profile {
+	case ProfileLite, ProfilePro:
+	default:
+		return
+	}
+	c.EmbedBaseURL = ""
+	c.EmbedAPIKey = ""
+	c.EmbedModel = ""
+	c.EmbedDim = 0
+	c.EmbedPrefixQuery = ""
+	c.EmbedPrefixDocument = ""
+	c.EmbedDialect = EmbedDialectOpenAI
+	c.RerankBaseURL = ""
+	c.RerankAPIKey = ""
+	c.RerankDialect = RerankDialectCohereV1
+	c.RerankTimeoutSeconds = 15
 }
 
 // profileIndexOptions and profileQueryOptions are the config in the engine's

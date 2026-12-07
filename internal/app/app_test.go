@@ -638,3 +638,79 @@ func TestNeedsRerankModel(t *testing.T) {
 		})
 	}
 }
+
+// A profile switch changes the effective retrieval tier. The save must ask
+// for a reindex even when no embedder or chunk setting moved.
+func TestSaveSettingsEffectiveProfileChangeRequiresReindex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nalpha beta gamma\n")
+
+	cfg := testConfig(t)
+	cfg.Profile = config.ProfilePro
+	cfg.Embedder = config.ProviderRembed
+	a, err := Open(cfg, root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := a.cfg.Clone()
+	draft.Profile = config.ProfileCustom
+	res, err := a.SaveSettings(draft, settings.ModeGlobal, nil)
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	if !res.ReindexRequired {
+		t.Fatal("an effective profile change did not require a reindex")
+	}
+	if !slices.Contains(res.ChangedFields, "profile") {
+		t.Fatalf("changed fields = %v, want profile", res.ChangedFields)
+	}
+	if !strings.Contains(res.Message, "run :reindex") {
+		t.Fatalf("message missing reindex hint: %q", res.Message)
+	}
+}
+
+// Leaving a remote combination for a managed tier changes both the effective
+// profile and the embedder. Both must be named in the reindex prompt.
+func TestSaveSettingsLeavingRemoteNamesProfileAndEmbedder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "a.md"), "# A\n\nalpha beta gamma\n")
+
+	cfg := testConfig(t)
+	cfg.Profile = config.ProfileCustom
+	cfg.Embedder = config.ProviderRemote
+	cfg.EmbedModel = "qwen3-embedding:0.6b"
+	cfg.EmbedBaseURL = "http://127.0.0.1:11434"
+	cfg.EmbedAPIKey = "ollama"
+	cfg.EmbedDim = 1024
+	cfg.EmbedDialect = config.EmbedDialectOpenAI
+	a, err := Open(cfg, root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := a.cfg.Clone()
+	if err := draft.SetField("profile", config.ProfilePro); err != nil {
+		t.Fatalf("SetField: %v", err)
+	}
+	if draft.Embedder == config.ProviderRemote {
+		t.Fatal("pro did not replace the remote embedder")
+	}
+	res, err := a.SaveSettings(draft, settings.ModeGlobal, nil)
+	if err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	if !res.ReindexRequired {
+		t.Fatal("leaving remote did not require a reindex")
+	}
+	for _, want := range []string{"profile", "embedder"} {
+		if !slices.Contains(res.ChangedFields, want) {
+			t.Fatalf("changed fields = %v, want %s", res.ChangedFields, want)
+		}
+	}
+	if !strings.Contains(res.Message, "run :reindex") {
+		t.Fatalf("message missing reindex hint: %q", res.Message)
+	}
+}

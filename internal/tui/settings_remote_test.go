@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/ProjAnvil/kbcli/internal/i18n"
 )
@@ -39,6 +40,24 @@ func proDraft(d *config.Config) {
 
 func remoteDraft(d *config.Config) {
 	d.Embedder = config.ProviderRemote
+}
+
+// A managed pro profile has a fixed embed model. The config keeps
+// embed_model empty so older indexes stay compatible, but both settings
+// layouts must show the model the engine loads.
+func TestProEmbedModelDisplaysBuiltInRef(t *testing.T) {
+	m, _ := remoteSettingsModel(t, proDraft)
+	m.draft.Normalize()
+	idx := fieldIndex(t, m, "embed_model")
+	if row := m.renderFieldRow(idx, m.flat[idx]); !strings.Contains(row, embed.DefaultRembedRef) {
+		t.Fatalf("narrow row = %q, want %q", row, embed.DefaultRembedRef)
+	}
+	if row := m.renderFieldRowCompact(idx, m.flat[idx], 80); !strings.Contains(row, embed.DefaultRembedRef) {
+		t.Fatalf("wide row = %q, want %q", row, embed.DefaultRembedRef)
+	}
+	if m.draft.EmbedModel != "" {
+		t.Fatalf("pro EmbedModel = %q, want empty", m.draft.EmbedModel)
+	}
 }
 
 func hasPolicyNote(notes []config.PolicyNote, field, next string) bool {
@@ -261,24 +280,120 @@ func TestLocalEmbedderKeepsEveryRerankOption(t *testing.T) {
 	}
 }
 
-// The managed profiles are greyed out too, and cycling profile cannot leave
-// custom while a remote embedder is selected.
-func TestRemoteProfileCannotCycleBackToPro(t *testing.T) {
+// Managed profiles are the way out of a remote combination. Choosing one
+// applies the profile rules, which replace the remote embedder with a built-in
+// one. They must stay selectable and must not be greyed out.
+func TestRemoteProfileCanCycleBackToManagedTier(t *testing.T) {
 	m, _ := remoteSettingsModel(t, remoteDraft)
 	selectField(t, m, "profile")
-	for i := 0; i < 4; i++ {
+	seen := map[string]bool{}
+	reachedBuiltin := false
+	for i := 0; i < 6; i++ {
+		seen[m.draft.Profile] = true
+		if m.draft.Profile == config.ProfilePro || m.draft.Profile == config.ProfileLite {
+			if m.draft.Embedder == config.ProviderRemote {
+				t.Fatalf("profile %q still has a remote embedder", m.draft.Profile)
+			}
+			reachedBuiltin = true
+		}
 		got, _ := pressKey(m, "enter")
 		m = got.(*model)
-		if m.draft.Profile != config.ProfileCustom {
-			t.Fatalf("profile cycled to %q with a remote embedder", m.draft.Profile)
+	}
+	for _, want := range []string{config.ProfileLite, config.ProfilePro, config.ProfileCustom} {
+		if !seen[want] {
+			t.Fatalf("profile cycle never reached %q, saw %v", want, seen)
 		}
 	}
+	if !reachedBuiltin {
+		t.Fatal("profile cycle never restored a built-in embedder")
+	}
+	if err := m.draft.Validate(); err != nil {
+		t.Fatalf("draft is not saveable: %v", err)
+	}
+	remote, _ := remoteSettingsModel(t, remoteDraft)
+	selectField(t, remote, "profile")
+	f, ok := config.FieldByKey("profile")
+	if !ok {
+		t.Fatal("profile is not in the catalog")
+	}
+	if got := disabledEnumOptions(remote.draft, f); len(got) != 0 {
+		t.Fatalf("profile options are disabled for a remote embedder: %v", got)
+	}
+	if got := selectableEnumOptions(f, remote.draft); len(got) != len(f.Options) {
+		t.Fatalf("selectable profile options = %v, want all %v", got, f.Options)
+	}
+	if got := remote.enumChoiceHint(f); got != "" {
+		t.Fatalf("profile chooser = %q, want no greyed options", got)
+	}
+	if strings.Contains(remote.renderDetail(20), remote.lang.T("settings.unavailable")) {
+		t.Fatal("profile chooser must not grey out managed tiers")
+	}
+}
+
+// Typing a managed tier into the inline editor must also leave remote, and
+// the status line must explain the forced embedder switch.
+func TestRemoteInlineEditCanRestorePro(t *testing.T) {
+	m, _ := remoteSettingsModel(t, remoteDraft)
 	selectField(t, m, "profile")
-	detail := m.renderDetail(20)
-	for _, opt := range []string{config.ProfileLite, config.ProfilePro} {
-		if !strings.Contains(detail, settingsEnumDisabledStyle.Render(opt)) {
-			t.Fatalf("profile option %q was not greyed out", opt)
-		}
+	got, _ := pressKey(m, "e")
+	m = got.(*model)
+	if !m.editMode || m.editKey != "profile" {
+		t.Fatal("inline editor did not open on profile")
+	}
+	m.editInput.SetValue(config.ProfilePro)
+	m.commitEdit()
+	if m.statusErr != nil {
+		t.Fatalf("profile edit was rejected: %v", m.statusErr)
+	}
+	if m.draft.Profile != config.ProfilePro {
+		t.Fatalf("profile = %q, want pro", m.draft.Profile)
+	}
+	if m.draft.Embedder == config.ProviderRemote {
+		t.Fatal("pro still has a remote embedder")
+	}
+	if err := m.draft.Validate(); err != nil {
+		t.Fatalf("draft is not saveable: %v", err)
+	}
+	if !strings.Contains(m.status, "embedder") {
+		t.Fatalf("status = %q, want an explanation of the embedder switch", m.status)
+	}
+}
+
+// The saved combination must be legal on disk: pro plus a built-in embedder,
+// not pro plus the inherited remote embedder.
+func TestSwitchingBackToProPersistsLegalCombination(t *testing.T) {
+	m, capture := remoteSettingsModel(t, remoteDraft)
+	selectField(t, m, "profile")
+	for i := 0; i < 4 && m.draft.Profile != config.ProfilePro; i++ {
+		got, _ := pressKey(m, "enter")
+		m = got.(*model)
+	}
+	if m.draft.Profile != config.ProfilePro {
+		t.Fatalf("profile = %q, want pro", m.draft.Profile)
+	}
+	got, saveCmd := pressKey(m, "s")
+	m = got.(*model)
+	if saveCmd == nil {
+		t.Fatal("s did not start an async save")
+	}
+	saved, ok := saveCmd().(settingsSavedMsg)
+	if !ok || saved.err != nil {
+		t.Fatalf("save cmd = %+v, err %v", saved, saved.err)
+	}
+	if capture.savedDraft == nil {
+		t.Fatal("SaveSettings received no draft")
+	}
+	if capture.savedDraft.Profile != config.ProfilePro {
+		t.Fatalf("saved profile = %q, want pro", capture.savedDraft.Profile)
+	}
+	if capture.savedDraft.Embedder == config.ProviderRemote {
+		t.Fatal("saved draft kept a remote embedder under pro")
+	}
+	if err := capture.savedDraft.Validate(); err != nil {
+		t.Fatalf("saved draft is not valid: %v", err)
+	}
+	if !capture.savedOverrides["profile"] {
+		t.Fatal("profile edit was not persisted as an override")
 	}
 }
 
@@ -320,9 +435,10 @@ func TestSavePersistsForcedRemoteCombination(t *testing.T) {
 	}
 }
 
-// Clearing an override restores the inherited global value. A stale global
-// must not reintroduce a managed profile next to a remote embedder.
-func TestClearOverrideReappliesRemoteRules(t *testing.T) {
+// Clearing an override restores the inherited global profile. The profile
+// rules then replace the remote embedder, so the restored combination stays
+// legal and is not rewritten back to custom on save.
+func TestClearOverrideRestoresManagedProfileWithoutRemoteEmbedder(t *testing.T) {
 	m, _ := remoteSettingsModel(t, remoteDraft)
 	m.info.Global = config.Default()
 	m.info.Global.Profile = config.ProfilePro
@@ -330,8 +446,96 @@ func TestClearOverrideReappliesRemoteRules(t *testing.T) {
 	selectField(t, m, "profile")
 	got, _ := pressKey(m, "x")
 	m = got.(*model)
-	if m.draft.Profile != config.ProfileCustom {
-		t.Fatalf("cleared override restored profile %q, want custom", m.draft.Profile)
+	if m.draft.Profile != config.ProfilePro {
+		t.Fatalf("cleared override restored profile %q, want the global pro", m.draft.Profile)
+	}
+	if m.draft.Embedder == config.ProviderRemote {
+		t.Fatal("restoring pro kept a remote embedder, which the rules would rewrite on save")
+	}
+	if err := m.draft.Validate(); err != nil {
+		t.Fatalf("draft is not saveable: %v", err)
+	}
+}
+
+func switchToProfile(t *testing.T, m *model, want string) *model {
+	t.Helper()
+	selectField(t, m, "profile")
+	for i := 0; i < 4 && m.draft.Profile != want; i++ {
+		got, _ := pressKey(m, "enter")
+		m = got.(*model)
+	}
+	if m.draft.Profile != want {
+		t.Fatalf("profile = %q, want %q", m.draft.Profile, want)
+	}
+	return m
+}
+
+// A managed tier runs built-in embedders and rerankers. Remote endpoints,
+// keys and model attributes must not survive the switch.
+func TestSwitchingToManagedTierClearsRemoteFields(t *testing.T) {
+	m, _ := remoteSettingsModel(t, func(d *config.Config) {
+		d.Embedder = config.ProviderRemote
+		d.EmbedModel = "qwen3-embedding:0.6b"
+		d.EmbedBaseURL = "http://127.0.0.1:11434"
+		d.EmbedAPIKey = "secret-embed-key"
+		d.EmbedDim = 1024
+		d.RerankBaseURL = "http://127.0.0.1:11435"
+		d.RerankAPIKey = "secret-rerank-key"
+	})
+	m = switchToProfile(t, m, config.ProfilePro)
+	for _, tc := range []struct {
+		name, got string
+	}{
+		{"embed_base_url", m.draft.EmbedBaseURL},
+		{"embed_api_key", m.draft.EmbedAPIKey},
+		{"embed_model", m.draft.EmbedModel},
+		{"rerank_base_url", m.draft.RerankBaseURL},
+		{"rerank_api_key", m.draft.RerankAPIKey},
+	} {
+		if tc.got != "" {
+			t.Errorf("%s = %q, want empty", tc.name, tc.got)
+		}
+	}
+	if m.draft.EmbedDim != 0 {
+		t.Errorf("embed_dim = %d, want 0", m.draft.EmbedDim)
+	}
+	if err := m.draft.Validate(); err != nil {
+		t.Fatalf("draft is not saveable: %v", err)
+	}
+}
+
+// Filling a remote-only field under a managed tier would be wiped by the
+// next Normalize. Refuse the edit, and allow it again under custom.
+func TestManagedTierRefusesRemoteFieldEdits(t *testing.T) {
+	m, _ := remoteSettingsModel(t, remoteDraft)
+	m = switchToProfile(t, m, config.ProfilePro)
+
+	selectField(t, m, "embed_base_url")
+	got, _ := pressKey(m, "e")
+	m = got.(*model)
+	if !m.editMode || m.editKey != "embed_base_url" {
+		t.Fatal("inline editor did not open on embed_base_url")
+	}
+	m.editInput.SetValue("http://127.0.0.1:9999")
+	m.commitEdit()
+	if m.statusErr == nil {
+		t.Fatal("a managed tier accepted a remote endpoint edit")
+	}
+	if m.draft.EmbedBaseURL != "" {
+		t.Fatalf("embed_base_url = %q, want empty", m.draft.EmbedBaseURL)
+	}
+
+	m = switchToProfile(t, m, config.ProfileCustom)
+	selectField(t, m, "embed_base_url")
+	got, _ = pressKey(m, "e")
+	m = got.(*model)
+	m.editInput.SetValue("http://127.0.0.1:9999")
+	m.commitEdit()
+	if m.statusErr != nil {
+		t.Fatalf("custom profile refused the edit: %v", m.statusErr)
+	}
+	if m.draft.EmbedBaseURL != "http://127.0.0.1:9999" {
+		t.Fatalf("embed_base_url = %q, want the edited value", m.draft.EmbedBaseURL)
 	}
 }
 

@@ -723,3 +723,142 @@ func TestSettingsLanguageSwitchUpdatesCatalog(t *testing.T) {
 		t.Fatal("language was not rebound after a settings save")
 	}
 }
+
+func editFieldValue(t *testing.T, m *model, key, value string) *model {
+	t.Helper()
+	selectField(t, m, key)
+	got, _ := pressKey(m, "e")
+	m = got.(*model)
+	if !m.editMode || m.editKey != key {
+		t.Fatalf("inline editor did not open on %s", key)
+	}
+	m.editInput.SetValue(value)
+	m.commitEdit()
+	return m
+}
+
+func exitSettings(m *model) {
+	// The first request arms the unsaved-changes guard; the second leaves.
+	m.requestExit()
+	m.requestExit()
+}
+
+func TestUnsavedDraftSurvivesReenteringSettings(t *testing.T) {
+	opts, _ := settingsOpts()
+	m := settingsModel(t, opts)
+	if got := m.draft.ValueString("top_k"); got != "20" {
+		t.Fatalf("initial top_k = %q, want 20", got)
+	}
+	m = editFieldValue(t, m, "top_k", "21")
+	if !m.dirty {
+		t.Fatal("an edit did not mark the draft dirty")
+	}
+	exitSettings(m)
+	cmd := m.openSettings()
+	if cmd != nil {
+		t.Fatal("re-entering settings reloaded the effective config")
+	}
+	if got := m.draft.ValueString("top_k"); got != "21" {
+		t.Fatalf("top_k after re-entry = %q, want the unsaved 21", got)
+	}
+	if !m.dirty {
+		t.Fatal("re-entry cleared the unsaved-changes guard")
+	}
+}
+
+func TestEffectiveSnapshotUnchangedByUnsavedEdits(t *testing.T) {
+	opts, _ := settingsOpts()
+	m := settingsModel(t, opts)
+	if m.settingsSnapshot == nil {
+		t.Fatal("no effective config snapshot")
+	}
+	before := m.settingsSnapshot.ValueString("top_k")
+	effectiveBefore := m.opts.Config.ValueString("top_k")
+	m = editFieldValue(t, m, "top_k", "21")
+	if got := m.settingsSnapshot.ValueString("top_k"); got != before {
+		t.Fatalf("snapshot top_k = %q, want %q", got, before)
+	}
+	if got := m.opts.Config.ValueString("top_k"); got != effectiveBefore {
+		t.Fatalf("effective config top_k = %q, want %q", got, effectiveBefore)
+	}
+}
+
+func TestSaveRefreshesEffectiveSnapshot(t *testing.T) {
+	opts, _ := settingsOpts()
+	m := settingsModel(t, opts)
+	m = editFieldValue(t, m, "top_k", "21")
+	got, cmd := pressKey(m, "s")
+	m = got.(*model)
+	saved := cmd().(settingsSavedMsg)
+	final, _ := m.Update(saved)
+	m = final.(*model)
+	if got := m.settingsSnapshot.ValueString("top_k"); got != "21" {
+		t.Fatalf("snapshot top_k after save = %q, want 21", got)
+	}
+}
+
+func TestQuitWithoutSaveKeepsEffectiveConfig(t *testing.T) {
+	opts, _ := settingsOpts()
+	m := settingsModel(t, opts)
+	m = editFieldValue(t, m, "top_k", "21")
+	// ctrl+c quits the process. A fresh model reads the same effective
+	// source, which an unsaved draft must never have mutated.
+	fresh, _, err := opts.LoadSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.ValueString("top_k"); got != "20" {
+		t.Fatalf("effective top_k after quit = %q, want 20", got)
+	}
+}
+
+func TestUnsavedProfileSwitchSurvivesReentryAndKeepsSnapshot(t *testing.T) {
+	m, _ := remoteSettingsModel(t, func(d *config.Config) {
+		d.Embedder = config.ProviderRemote
+		d.EmbedBaseURL = "http://127.0.0.1:11434"
+		d.EmbedAPIKey = "secret-embed-key"
+		d.EmbedModel = "qwen3-embedding:0.6b"
+		d.EmbedDim = 1024
+	})
+	m = switchToProfile(t, m, config.ProfilePro)
+	if got := m.settingsSnapshot.EmbedBaseURL; got != "http://127.0.0.1:11434" {
+		t.Fatalf("snapshot embed_base_url = %q, want the effective value", got)
+	}
+	exitSettings(m)
+	cmd := m.openSettings()
+	if cmd != nil {
+		t.Fatal("re-entering settings reloaded the effective config")
+	}
+	if m.draft.Profile != config.ProfilePro {
+		t.Fatalf("profile after re-entry = %q, want pro", m.draft.Profile)
+	}
+	if m.draft.EmbedBaseURL != "" {
+		t.Fatalf("embed_base_url after re-entry = %q, want empty", m.draft.EmbedBaseURL)
+	}
+	if got := m.settingsSnapshot.EmbedBaseURL; got != "http://127.0.0.1:11434" {
+		t.Fatalf("snapshot embed_base_url = %q, want the unchanged effective value", got)
+	}
+}
+
+func TestSettingsProfileChangeShowsReindexBanner(t *testing.T) {
+	opts, _ := settingsOpts()
+	opts.SaveSettings = func(d *config.Config, mode string, overrides map[string]bool) (ApplyResult, error) {
+		return ApplyResult{
+			ReindexRequired: true,
+			ChangedFields:   []string{"profile"},
+			Message:         "settings saved; profile changed - run :reindex to rebuild the index",
+		}, nil
+	}
+	m := settingsModel(t, opts)
+	got, cmd := pressKey(m, "s")
+	m = got.(*model)
+	saved := cmd().(settingsSavedMsg)
+	final, _ := m.Update(saved)
+	view := final.(*model).View()
+	if !strings.Contains(view, "INDEX STALE") {
+		t.Fatal("a profile change did not show the reindex banner")
+	}
+	if !strings.Contains(view, "profile") {
+		t.Fatal("reindex banner did not name the profile")
+	}
+}

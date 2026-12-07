@@ -120,20 +120,21 @@ type model struct {
 
 	// Settings screen state. It is kept on the model so the chat screen stays
 	// byte-for-byte unchanged when screen == screenChat.
-	screen          screen
-	draft           *config.Config
-	info            SettingsInfo
-	cursor          int
-	flat            []config.Field
-	overrideMark    map[string]bool
-	editMode        bool
-	editKey         string
-	editInput       textinput.Model
-	status          string
-	statusErr       error
-	loading         bool
-	reindexRequired bool
-	reindexChanged  []string
+	screen           screen
+	draft            *config.Config
+	settingsSnapshot *config.Config // effective config when settings opened; unchanged until save
+	info             SettingsInfo
+	cursor           int
+	flat             []config.Field
+	overrideMark     map[string]bool
+	editMode         bool
+	editKey          string
+	editInput        textinput.Model
+	status           string
+	statusErr        error
+	loading          bool
+	reindexRequired  bool
+	reindexChanged   []string
 
 	// Master-detail settings navigation. The rail owns only group selection;
 	// the detail pane owns the focused field. One draft is shared by both.

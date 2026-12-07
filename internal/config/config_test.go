@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ProjAnvil/kbcli/engine/embed"
 )
 
 func TestLoadReturnsDefaultsWhenMissing(t *testing.T) {
@@ -406,6 +408,159 @@ func TestRerankModelPathFieldRoundTrip(t *testing.T) {
 		t.Fatalf("GetField: %v", err)
 	} else if got != "/models/bge-reranker" {
 		t.Fatalf("round trip = %v, want path", got)
+	}
+}
+
+func TestEffectiveProfile(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		profile  string
+		embedder string
+		want     string
+	}{
+		{"remote with pro reads as custom", ProfilePro, ProviderRemote, ProfileCustom},
+		{"remote with lite reads as custom", ProfileLite, ProviderRemote, ProfileCustom},
+		{"remote with custom stays custom", ProfileCustom, ProviderRemote, ProfileCustom},
+		{"pro with rembed stays pro", ProfilePro, ProviderRembed, ProfilePro},
+		{"lite with local stays lite", ProfileLite, ProviderLocal, ProfileLite},
+		{"legacy local maps to lite", profileLegacyLocal, ProviderLocal, ProfileLite},
+		{"legacy multilingual maps to pro", profileLegacyMultilingual, ProviderRembed, ProfilePro},
+		{"empty maps to lite", "", ProviderLocal, ProfileLite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Default()
+			c.Profile = tc.profile
+			c.Embedder = tc.embedder
+			if got := EffectiveProfile(c); got != tc.want {
+				t.Fatalf("EffectiveProfile = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if got := EffectiveProfile(nil); got != "" {
+		t.Fatalf("EffectiveProfile(nil) = %q, want empty", got)
+	}
+}
+
+func remoteTransportConfig() *Config {
+	c := Default()
+	c.Profile = ProfileCustom
+	c.Embedder = ProviderRemote
+	c.EmbedModel = "qwen3-embedding:0.6b"
+	c.EmbedBaseURL = "http://127.0.0.1:11434"
+	c.EmbedAPIKey = "secret-embed-key"
+	c.EmbedDim = 1024
+	c.EmbedDialect = EmbedDialectCohere
+	c.EmbedPrefixQuery = "query: "
+	c.EmbedPrefixDocument = "passage: "
+	c.RerankBaseURL = "http://127.0.0.1:11435"
+	c.RerankAPIKey = "secret-rerank-key"
+	c.RerankDialect = RerankDialectTEI
+	c.RerankTimeoutSeconds = 42
+	return c
+}
+
+func assertRemoteTransportCleared(t *testing.T, c *Config) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, got, want string
+	}{
+		{"embed_base_url", c.EmbedBaseURL, ""},
+		{"embed_api_key", c.EmbedAPIKey, ""},
+		{"embed_model", c.EmbedModel, ""},
+		{"embed_prefix_query", c.EmbedPrefixQuery, ""},
+		{"embed_prefix_document", c.EmbedPrefixDocument, ""},
+		{"embed_dialect", c.EmbedDialect, EmbedDialectOpenAI},
+		{"rerank_base_url", c.RerankBaseURL, ""},
+		{"rerank_api_key", c.RerankAPIKey, ""},
+		{"rerank_dialect", c.RerankDialect, RerankDialectCohereV1},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.name, tc.got, tc.want)
+		}
+	}
+	if c.EmbedDim != 0 {
+		t.Errorf("embed_dim = %d, want 0", c.EmbedDim)
+	}
+	if c.RerankTimeoutSeconds != 15 {
+		t.Errorf("rerank_timeout_seconds = %d, want 15", c.RerankTimeoutSeconds)
+	}
+}
+
+func TestApplyProfileClearsRemoteTransportForManagedTiers(t *testing.T) {
+	for _, profile := range []string{ProfilePro, ProfileLite} {
+		t.Run(profile, func(t *testing.T) {
+			c := remoteTransportConfig()
+			if err := c.SetField("profile", profile); err != nil {
+				t.Fatalf("SetField: %v", err)
+			}
+			assertRemoteTransportCleared(t, c)
+			if c.Embedder == ProviderRemote {
+				t.Fatal("a managed tier still uses the remote embedder")
+			}
+			if err := c.Validate(); err != nil {
+				t.Fatalf("managed tier is not saveable: %v", err)
+			}
+		})
+	}
+}
+
+func TestApplyProfileKeepsRemoteTransportUnderCustom(t *testing.T) {
+	c := remoteTransportConfig()
+	c.ApplyProfile()
+	if c.EmbedBaseURL == "" || c.EmbedAPIKey == "" || c.RerankBaseURL == "" {
+		t.Fatal("custom profile lost its remote transport values")
+	}
+	if c.EmbedDim != 1024 {
+		t.Fatalf("embed_dim = %d, want 1024", c.EmbedDim)
+	}
+}
+
+func TestNormalizeClearsStaleRemoteTransportUnderManagedTier(t *testing.T) {
+	c := remoteTransportConfig()
+	c.Profile = ProfilePro
+	c.Embedder = ProviderRembed
+	c.Normalize()
+	assertRemoteTransportCleared(t, c)
+	if err := c.Validate(); err != nil {
+		t.Fatalf("normalized managed tier is not valid: %v", err)
+	}
+}
+
+func TestDisplayStringResolvesManagedEmbedModel(t *testing.T) {
+	pro := Default()
+	pro.Profile = ProfilePro
+	pro.Normalize()
+	if got := pro.DisplayString("embed_model"); got != embed.DefaultRembedRef {
+		t.Fatalf("pro embed_model displays %q, want %q", got, embed.DefaultRembedRef)
+	}
+	if pro.EmbedModel != "" {
+		t.Fatalf("pro EmbedModel = %q, want empty: the index signature must not move", pro.EmbedModel)
+	}
+
+	lite := Default()
+	if got := lite.DisplayString("embed_model"); got != "<empty>" {
+		t.Fatalf("lite embed_model displays %q, want <empty>", got)
+	}
+
+	rembed := Default()
+	rembed.Profile = ProfileCustom
+	rembed.Embedder = ProviderRembed
+	if got := rembed.DisplayString("embed_model"); got != embed.DefaultRembedRef {
+		t.Fatalf("custom rembed embed_model displays %q, want %q", got, embed.DefaultRembedRef)
+	}
+
+	remote := Default()
+	remote.Profile = ProfileCustom
+	remote.Embedder = ProviderRemote
+	if got := remote.DisplayString("embed_model"); got != "<empty>" {
+		t.Fatalf("remote embed_model displays %q, want <empty>", got)
+	}
+
+	explicit := Default()
+	explicit.Profile = ProfilePro
+	explicit.EmbedModel = "custom/model"
+	if got := explicit.DisplayString("embed_model"); got != "custom/model" {
+		t.Fatalf("explicit embed_model displays %q, want custom/model", got)
 	}
 }
 

@@ -639,6 +639,12 @@ func (a *App) SaveSettings(draft *config.Config, mode string, overrides map[stri
 
 	before := a.cfg.Clone()
 	changed := config.IndexAffectingChanges(before, draft)
+	// A profile switch changes the effective retrieval tier even when the
+	// profile rules leave every index field untouched. Ask for a rebuild so
+	// the vectors match the tier the user just selected.
+	if config.EffectiveProfile(before) != config.EffectiveProfile(draft) {
+		changed = append(changed, "profile")
+	}
 	result.ReindexRequired = len(changed) > 0
 	result.ChangedFields = changed
 

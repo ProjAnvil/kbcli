@@ -85,3 +85,74 @@ func TestConfigSetGetListPath(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigSetProfileWarnsAboutReindex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	cfg := config.Default()
+	cfg.Profile = config.ProfilePro
+	cfg.Embedder = config.ProviderRembed
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "config", "set", "profile", config.ProfileCustom)
+	if err != nil {
+		t.Fatalf("set profile: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "profile changed") {
+		t.Fatalf("set profile did not name the change: %q", out)
+	}
+	if !strings.Contains(out, "reindex") {
+		t.Fatalf("set profile did not warn about reindex: %q", out)
+	}
+}
+
+func TestConfigSetRemoteFieldRefusedUnderManagedProfile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	cfg := config.Default()
+	cfg.Profile = config.ProfilePro
+	cfg.Embedder = config.ProviderRembed
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "config", "set", "embed_base_url", "http://127.0.0.1:9999")
+	if err == nil {
+		t.Fatalf("a managed profile accepted a remote endpoint edit: %q", out)
+	}
+	if !strings.Contains(err.Error(), "profile=custom") {
+		t.Fatalf("error = %v, want a profile=custom hint", err)
+	}
+	if cfg.EmbedBaseURL != "" {
+		t.Fatalf("embed_base_url = %q, want empty", cfg.EmbedBaseURL)
+	}
+}
+
+func TestConfigSetRemoteFieldAllowedUnderCustom(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	cfg := config.Default()
+	cfg.Profile = config.ProfileCustom
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "config", "set", "embed_base_url", "http://127.0.0.1:9999")
+	if err != nil {
+		t.Fatalf("custom profile refused the edit: %v\n%s", err, out)
+	}
+	if cfg.EmbedBaseURL != "http://127.0.0.1:9999" {
+		t.Fatalf("embed_base_url = %q, want the edited value", cfg.EmbedBaseURL)
+	}
+}
+
+func TestConfigSetOtherFieldDoesNotWarnAboutReindex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KBCLI_INDEX", "")
+	cfg := config.Default()
+	cfg.Normalize()
+
+	out, err := runCmd(t, cfg, "config", "set", "top_k", "9")
+	if err != nil {
+		t.Fatalf("set top_k: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "reindex") {
+		t.Fatalf("an unrelated field warned about reindex: %q", out)
+	}
+}

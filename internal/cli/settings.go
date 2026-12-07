@@ -169,7 +169,7 @@ func newSettingsCmd(cfg *config.Config, g *globals) *cobra.Command {
 			fmt.Fprintf(w, "mode: %s\n", st.Get(root).Mode)
 			fmt.Fprintf(w, "settings file: %s\n", st.Path())
 			for _, k := range config.FieldKeys() {
-				fmt.Fprintf(w, "  %-28s %s\n", k, effective.ValueString(k))
+				fmt.Fprintf(w, "  %-28s %s\n", k, effective.DisplayString(k))
 			}
 			fmt.Fprintln(w, g.staleStatus(effective, root))
 			return nil
@@ -208,6 +208,18 @@ func newSettingsCmd(cfg *config.Config, g *globals) *cobra.Command {
 			}
 			key, value := args[0], args[1]
 
+			// Resolve before the write so a profile switch can ask for a
+			// rebuild and a field the managed tier clears can be refused.
+			cur, err := st.Resolve(cfg, root)
+			if err != nil {
+				return fmt.Errorf("settings set: resolve: %w", err)
+			}
+			beforeProfile := config.EffectiveProfile(cur)
+			if config.UnavailableField(cur, key) {
+				return fmt.Errorf("settings set: %s is unavailable for the %s profile; set profile=custom first", key, beforeProfile)
+			}
+			profileTracked := key == "profile"
+
 			// Parse through the shared catalog so the stored value keeps its
 			// concrete type and per-field validation is applied up front.
 			draft := cfg.Clone()
@@ -229,10 +241,16 @@ func newSettingsCmd(cfg *config.Config, g *globals) *cobra.Command {
 			}
 			// Resolve applies every stored override and validates the merged
 			// config, so an invalid relation is reported before we return.
-			if _, err := st.Resolve(cfg, root); err != nil {
+			resolved, err := st.Resolve(cfg, root)
+			if err != nil {
 				return fmt.Errorf("settings set: validate: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "set %s = %v for %s (workspace mode)\n", key, typed, root)
+			if profileTracked {
+				if after := config.EffectiveProfile(resolved); after != beforeProfile {
+					fmt.Fprintf(cmd.OutOrStdout(), "profile changed (%s -> %s); run 'kbcli reindex' to rebuild the index\n", beforeProfile, after)
+				}
+			}
 			return nil
 		},
 	}

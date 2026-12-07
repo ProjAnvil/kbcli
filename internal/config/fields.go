@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/engine/embed"
 )
 
 // FieldKind is the value type of a configuration field.
@@ -506,6 +507,32 @@ func (c *Config) ValueString(key string) string {
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+// EffectiveEmbedModel is the neural model reference the configuration
+// resolves to. A managed profile keeps embed_model empty so an index built
+// by an older version stays compatible (decision A6); the engine resolves
+// that empty value to the built-in rembed model.
+func (c *Config) EffectiveEmbedModel() string {
+	if strings.TrimSpace(c.EmbedModel) != "" {
+		return c.EmbedModel
+	}
+	if c.Embedder == ProviderRembed || EffectiveProfile(c) == ProfilePro {
+		return embed.DefaultRembedRef
+	}
+	return ""
+}
+
+// DisplayString renders a field for display. It resolves a managed profile's
+// built-in embed model so the screen shows the model the engine loads.
+// ValueString stays raw for the inline editor and for field comparisons.
+func (c *Config) DisplayString(key string) string {
+	if key == "embed_model" {
+		if ref := c.EffectiveEmbedModel(); ref != "" {
+			return ref
+		}
+	}
+	return c.ValueString(key)
 }
 
 func parseBool(s string) (bool, error) {

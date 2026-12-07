@@ -39,7 +39,6 @@ func settingsCommand(line string) bool {
 // openSettings switches to the settings screen and starts an async load.
 func (m *model) openSettings() tea.Cmd {
 	m.screen = screenSettings
-	m.loading = true
 	m.status = ""
 	m.statusErr = nil
 	m.cursor = 0
@@ -50,12 +49,29 @@ func (m *model) openSettings() tea.Cmd {
 	m.pane = paneRail
 	m.groupCursor = 0
 	m.groupCursorMem = make(map[string]int)
-	m.dirty = false
 	m.exitArmed = false
-	m.loadGen++
 	if m.narrow {
 		m.pane = paneDetail
 	}
+	// An unsaved draft is the settings state until the user saves. Re-entering
+	// the screen must not reload the effective config and discard those edits.
+	// The effective snapshot stays untouched either way.
+	if m.dirty && m.draft != nil {
+		m.loading = false
+		m.flat = config.Fields()
+		m.buildGroups()
+		if m.pane == paneRail {
+			start, _ := m.groupBounds()
+			m.cursor = start
+		}
+		if m.cursor < 0 || m.cursor >= len(m.flat) {
+			m.cursor = 0
+		}
+		return nil
+	}
+	m.loading = true
+	m.dirty = false
+	m.loadGen++
 	return settingsLoadCmd(m.opts, m.loadGen)
 }
 
@@ -359,7 +375,7 @@ func (m *model) commitEdit() {
 	} else {
 		m.enforceRemoteDraft(true)
 		m.statusErr = nil
-		m.status = m.fieldLabel(f) + " = " + m.draft.ValueString(m.editKey)
+		m.status = m.withPolicyStatus(m.fieldLabel(f) + " = " + m.draft.ValueString(m.editKey))
 		m.markDirty(m.editKey)
 	}
 	m.editMode = false
@@ -685,6 +701,7 @@ func (m *model) onSettingsLoaded(msg settingsLoadedMsg) {
 			m.draft = config.Default()
 		}
 		m.lang = i18n.Parse(m.draft.Language)
+		m.settingsSnapshot = m.draft.Clone()
 	}
 	m.info = msg.info
 	m.flat = config.Fields()
@@ -718,6 +735,7 @@ func (m *model) onSettingsSaved(msg settingsSavedMsg) tea.Cmd {
 	if m.draft != nil {
 		m.lang = i18n.Parse(m.draft.Language)
 		m.opts.Config = m.draft.Clone()
+		m.settingsSnapshot = m.draft.Clone()
 	}
 	m.statusErr = nil
 	m.dirty = false

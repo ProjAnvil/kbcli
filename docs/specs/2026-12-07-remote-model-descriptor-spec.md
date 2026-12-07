@@ -542,6 +542,56 @@ CLI: `newConfigCmd` (`internal/cli/config.go:67`, `AddCommand` at `:147`)
 gains `kbcli config test embed|rerank`. TUI settings gains a `t` key;
 update the help line at `internal/tui/settings.go:19`.
 
+## TUI remote combination rules
+
+A draft with `embedder: remote` shows `profile: custom`. Selecting `remote`
+while a managed tier is active moves the draft to `custom` and replaces
+`local_maxsim` with `aikit`. Both forced fields are marked as workspace
+overrides, so a save cannot inherit the old values back. `rerank_type:
+local_maxsim` is greyed out and refused by inline edits, because no profile
+rule replaces a rerank backend on its own.
+
+The managed profiles are not disabled. They are the way out of the remote
+combination: `Config.SetField("profile", "lite"|"pro")` calls `ApplyProfile`,
+which replaces the remote embedder with `local` or `rembed`. The remote rules
+then stop applying, and the status line names the forced embedder change.
+Greying the managed tiers out strands a user on `custom`.
+
+After a save, `App.SaveSettings` compares `config.EffectiveProfile(before)`
+with `config.EffectiveProfile(draft)`. A change appends `profile` to
+`ChangedFields`, so `ReindexRequired` becomes true and the TUI shows the stale
+banner with `run :reindex`. `EffectiveProfile` is the single normalizer: it
+canonicalizes legacy names and reads a remote embedder's managed tier as
+`custom`. `kbcli config set profile` and `kbcli settings set profile` print the
+same hint on stdout. `IndexSignature()` stays unchanged, so the banner is
+one-shot and a rebuild clears it.
+
+`ApplyProfile` clears the remote-only settings when `lite` or `pro` takes
+over: `embed_base_url`, `embed_api_key`, `embed_model`, `embed_dim`,
+`embed_prefix_query`, `embed_prefix_document`, `embed_dialect`,
+`rerank_base_url`, `rerank_api_key`, `rerank_dialect` and
+`rerank_timeout_seconds`. `custom` keeps them. The three fields with an
+unconditional `Validate` rule go back to their defaults, not to zero:
+`embed_dialect=openai`, `rerank_dialect=cohere_v1`,
+`rerank_timeout_seconds=15`. An empty `embed_model` is safe because
+`embedModelRef` falls back to `embed.DefaultRembedRef`.
+`config.RemoteTransportField` / `UnavailableField` are the single source for
+the settings screen and both CLIs: managed tiers show these fields as
+`unavailable`, refuse edits, and point to `profile=custom`.
+
+## Settings draft and effective snapshot
+
+`onSettingsLoaded` stores `settingsSnapshot`, a clone of the effective config
+`LoadSettings` returned. Every edit, including a profile switch and the
+`clearRemoteTransport` it triggers, touches only `m.draft`. The snapshot,
+`Options.Config` and the config on disk stay unchanged until `s` runs. A save
+refreshes the snapshot from the saved draft.
+
+`openSettings` reuses `m.draft` while `m.dirty` is true, so leaving the screen
+with `esc` and re-entering it keeps unsaved edits. `ctrl+c` quits the process:
+the unsaved draft is not persisted, and a fresh process reads the unchanged
+effective config from disk.
+
 ## Remote rerank failure taxonomy
 
 `crossEncoderRerank` returns `*retrieval.RerankError` for every failure.

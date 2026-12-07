@@ -12,6 +12,11 @@ import (
 // vectors an embeddings endpoint never returns. The settings screen must show
 // the combination it can actually save, not one Config.Normalize would
 // silently rewrite on save.
+//
+// The managed profiles stay selectable. Choosing one is the way out of the
+// remote combination: ApplyProfile replaces the remote embedder with a
+// built-in one, so the rules below stop applying. Only local_maxsim is
+// disabled, because no profile rule replaces a rerank backend on its own.
 
 const (
 	// remoteProfile is the only profile a remote embedder can keep.
@@ -22,32 +27,28 @@ const (
 	remoteRerankExcluded = config.RerankLocalMaxSim
 )
 
-// displayProfile is the profile the UI shows. A remote embedder cannot keep
-// a managed tier, so a stale pro/lite value reads as custom even before the
-// draft has been saved.
+// displayProfile is the profile the UI shows. It reads the same effective
+// profile the app uses when it detects a change on save.
 func displayProfile(cfg *config.Config) string {
-	if cfg == nil {
-		return ""
-	}
-	if cfg.Embedder == config.ProviderRemote && cfg.Profile != remoteProfile {
-		return remoteProfile
-	}
-	return cfg.Profile
+	return config.EffectiveProfile(cfg)
+}
+
+// fieldUnavailable names settings lite and pro cannot use. Both tiers force
+// built-in embedders and rerankers, and ApplyProfile clears these fields on
+// every normalize, so accepting an edit would silently lose it.
+func fieldUnavailable(draft *config.Config, key string) bool {
+	return config.UnavailableField(draft, key)
 }
 
 // disabledEnumOptions returns the catalog options the current draft cannot
-// select. Only a remote embedder disables anything.
+// select. Only local_maxsim is disabled, and only for a remote embedder. The
+// managed profiles must stay available: selecting one applies its rules and
+// removes the remote embedder that causes the incompatibility.
 func disabledEnumOptions(draft *config.Config, f config.Field) map[string]bool {
 	if draft == nil || draft.Embedder != config.ProviderRemote {
 		return nil
 	}
-	switch f.Key {
-	case "profile":
-		return map[string]bool{
-			config.ProfileLite: true,
-			config.ProfilePro:  true,
-		}
-	case "rerank_type":
+	if f.Key == "rerank_type" {
 		return map[string]bool{remoteRerankExcluded: true}
 	}
 	return nil
@@ -70,16 +71,22 @@ func selectableEnumOptions(f config.Field, draft *config.Config) []string {
 }
 
 // setDraftField applies one settings edit. Config.SetField ends with
-// ApplyProfile, so a managed tier would instantly undo a remote embedder or
-// an aikit reranker. The profile has to move to custom first, and a disabled
-// enum value must never be written at all.
+// ApplyProfile, so selecting a remote embedder under a managed tier needs the
+// profile moved to custom first. Choosing a managed tier does the reverse:
+// ApplyProfile replaces the remote embedder with a built-in one. Both SetField
+// calls reset PolicyNotes, so the explanation is appended last.
 func (m *model) setDraftField(key, value string) error {
 	if m.draft == nil {
 		return fmt.Errorf("tui: no settings draft loaded")
 	}
+	if fieldUnavailable(m.draft, key) {
+		return fmt.Errorf("tui: %s is unavailable for the %s profile", key, config.EffectiveProfile(m.draft))
+	}
 	if err := m.rejectDisabledEnumEdit(key, value); err != nil {
 		return err
 	}
+	leavingRemote := key == "profile" && value != remoteProfile &&
+		m.draft.Embedder == config.ProviderRemote
 	forcedProfile := ""
 	if key == "embedder" && value == config.ProviderRemote && m.draft.Profile != remoteProfile {
 		forcedProfile = m.draft.Profile
@@ -90,7 +97,10 @@ func (m *model) setDraftField(key, value string) error {
 	if err := m.draft.SetField(key, value); err != nil {
 		return err
 	}
-	// Both SetField calls reset PolicyNotes, so the note is added last.
+	if leavingRemote {
+		m.noteRemoteForced("embedder", config.ProviderRemote, m.draft.Embedder,
+			m.lang.T("settings.profile_restores_embedder"))
+	}
 	if forcedProfile != "" {
 		m.markOverride("profile")
 		m.noteRemoteForced("profile", forcedProfile, remoteProfile, m.lang.T("settings.remote_profile_note"))
@@ -149,6 +159,9 @@ func (m *model) rejectDisabledEnumEdit(key, value string) error {
 // unavailable ones struck through in the muted colour. It reads as greyed
 // out rather than silently missing from the catalog.
 func (m *model) enumChoiceHint(f config.Field) string {
+	if fieldUnavailable(m.draft, f.Key) {
+		return settingsFocusHelpStyle.Render("  [" + m.lang.T("settings.unavailable") + "]")
+	}
 	disabled := disabledEnumOptions(m.draft, f)
 	if len(disabled) == 0 || f.Kind != config.FieldEnum {
 		return ""
@@ -172,12 +185,18 @@ func (m *model) enumChoiceHint(f config.Field) string {
 // enumHintPlainWidth is the cell width the chooser needs, so the help text
 // is truncated before the greyed options are appended.
 func (m *model) enumHintPlainWidth(f config.Field) int {
+	if fieldUnavailable(m.draft, f.Key) {
+		return len([]rune("  [" + m.lang.T("settings.unavailable") + "]"))
+	}
 	return len([]rune("  [" + strings.Join(f.Options, " · ") + "] " + m.lang.T("settings.unavailable")))
 }
 
 // disabledOptionTag is the narrow-mode marker: the focused row names the
 // option that cannot be selected, rendered in the same grey style.
 func (m *model) disabledOptionTag(f config.Field) string {
+	if fieldUnavailable(m.draft, f.Key) {
+		return settingsFocusHelpStyle.Render(" [" + m.lang.T("settings.unavailable") + "]")
+	}
 	disabled := disabledEnumOptions(m.draft, f)
 	if len(disabled) == 0 {
 		return ""
@@ -208,5 +227,5 @@ func (m *model) profileValue(f config.Field) string {
 	if f.Key == "profile" {
 		return displayProfile(m.draft)
 	}
-	return m.draft.ValueString(f.Key)
+	return m.draft.DisplayString(f.Key)
 }
