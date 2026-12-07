@@ -74,7 +74,7 @@ func SearchMany(ctx context.Context, cfg *config.Config, dirs []string, query st
 	if err != nil {
 		return nil, err
 	}
-	e, err := engine.Open(sharedEngineOptions())
+	e, err := engine.Open(sharedEngineOptions(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("open engine: %w", err)
 	}
@@ -101,7 +101,7 @@ func AskMany(ctx context.Context, cfg *config.Config, dirs []string, question st
 	if err != nil {
 		return engine.Outcome{}, err
 	}
-	e, err := engine.Open(sharedEngineOptions())
+	e, err := engine.Open(sharedEngineOptions(cfg))
 	if err != nil {
 		return engine.Outcome{}, fmt.Errorf("open engine: %w", err)
 	}

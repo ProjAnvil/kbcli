@@ -45,6 +45,8 @@ func TestRetrievalSettingsCopiesConfig(t *testing.T) {
 			c.RerankModel = "bge-reranker"
 			c.RerankAPIKey = "secret"
 			c.RerankModelPath = "/models/bge"
+			c.RerankDialect = RerankDialectTEI
+			c.RerankTimeoutSeconds = 9
 			c.KBLanguage = KBLanguageZh
 			c.QueryTranslation = QueryTranslationOff
 			c.QueryTransform = TransformStepBack
@@ -77,6 +79,8 @@ func TestRetrievalSettingsCopiesConfig(t *testing.T) {
 				RerankModelDir:     "/models/bge",
 				RerankBaseURL:      "https://rerank.example/v1",
 				RerankAPIKey:       "secret",
+				RerankDialect:      RerankDialectTEI,
+				RerankTimeout:      9 * time.Second,
 				Language:           "zh",
 				Timeout:            45 * time.Second,
 				Embedder:           "rembed",

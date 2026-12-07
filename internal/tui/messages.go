@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -110,6 +111,12 @@ type settingsLoadedMsg struct {
 // settingsSavedMsg carries the result of persisting the settings draft.
 type settingsSavedMsg struct {
 	result ApplyResult
+	err    error
+}
+
+// settingsTestedMsg carries the outcome of one or more remote model probes.
+type settingsTestedMsg struct {
+	status string
 	err    error
 }
 
@@ -431,6 +438,25 @@ func settingsSaveCmd(opts Options, draft *config.Config, mode string, overrides 
 			return settingsSavedMsg{result: result, err: fmt.Errorf("tui: save settings: %w", err)}
 		}
 		return settingsSavedMsg{result: result}
+	}
+}
+
+// settingsTestCmd probes each configured remote component off the Update
+// loop. A failing component stops the run so its error stays visible.
+func settingsTestCmd(opts Options, kinds []string) tea.Cmd {
+	return func() tea.Msg {
+		if opts.TestRemote == nil {
+			return settingsTestedMsg{err: fmt.Errorf("tui: remote test unavailable")}
+		}
+		lines := make([]string, 0, len(kinds))
+		for _, kind := range kinds {
+			status, err := opts.TestRemote(kind)
+			if err != nil {
+				return settingsTestedMsg{err: err}
+			}
+			lines = append(lines, status)
+		}
+		return settingsTestedMsg{status: strings.Join(lines, " · ")}
 	}
 }
 

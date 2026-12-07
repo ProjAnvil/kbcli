@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-
-	"github.com/ProjAnvil/kbcli/engine/embed"
 )
 
 // PeekHeader reads the header of a vector file and nothing else: no payload
@@ -31,10 +29,10 @@ func PeekHeader(path string) (Header, error) {
 // ReadPayload reads the header and the chunks and file states a vector file
 // holds, without an embedder, so a caller that only inspects an index need
 // not load a model. It validates exactly what Load does before the payload
-// (magic, version, header strings) and rejects any vector width other than
-// embed.Dim. It cannot check the embedder domain, which Load compares with
-// its embedder; Header.EmbedderVersion is returned for the caller to judge.
-// Sources come back in stored order, which Save makes path order.
+// (magic, version, header strings). It does not judge the vector width: the
+// authority is the descriptor reconstructed from Header.EmbedderVersion, and
+// Load checks it. Sources come back in stored order, which Save makes path
+// order.
 func ReadPayload(path string) (Header, []Chunk, []FileState, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -49,12 +47,6 @@ func ReadPayload(path string) (Header, []Chunk, []FileState, error) {
 	if err != nil {
 		return Header{}, nil, nil, fmt.Errorf("index: read header of %s: %w", path, err)
 	}
-	// Vectors of another width cannot be compared under L2 distance by any
-	// embedder of this build.
-	if h.Dim != uint32(embed.Dim) {
-		return Header{}, nil, nil, fmt.Errorf("index: %s stores %d-dimensional vectors but kbcli uses %d; run 'kbcli reindex'", path, h.Dim, embed.Dim)
-	}
-
 	payload, err := decodePayload(br)
 	if err != nil {
 		return Header{}, nil, nil, fmt.Errorf("index: decode %s: %w", path, err)

@@ -253,11 +253,21 @@ func TestASmallKnowledgeBaseIsNotCrowdedOut(t *testing.T) {
 }
 
 // countingEmbedder records the queries it embeds. It wraps the deterministic
-// local embedder so vectors stay valid without a model download.
+// local embedder so vectors stay valid without a model download. version lets
+// a test give two sources different retrieval domains; the query cache is
+// keyed by that domain, so identical domains share one embedding.
 type countingEmbedder struct {
 	embed.Embedder
+	version string
 	mu      sync.Mutex
 	queries []string
+}
+
+func (e *countingEmbedder) Version() string {
+	if e.version != "" {
+		return e.version
+	}
+	return e.Embedder.Version()
 }
 
 func (e *countingEmbedder) Embed(text string) ([]float32, error) {
@@ -279,7 +289,7 @@ func embedSource(t *testing.T, id string, n int) (*multiSource, *countingEmbedde
 	if err != nil {
 		t.Fatal(err)
 	}
-	counter := &countingEmbedder{Embedder: local}
+	counter := &countingEmbedder{Embedder: local, version: "domain-" + id}
 	src := sourceHits(id, n)
 	src.emb = counter
 	for i := range src.hits {
@@ -295,6 +305,8 @@ func embedSource(t *testing.T, id string, n int) (*multiSource, *countingEmbedde
 	return src, counter
 }
 
+// Two sources with different retrieval domains each embed the query with
+// their own embedder. The cache must not collapse distinct domains.
 func TestEachSourceEmbedsWithItsOwnEmbedder(t *testing.T) {
 	s := multiSettings(10, 20)
 	a, ea := embedSource(t, "a", 2)
@@ -309,6 +321,33 @@ func TestEachSourceEmbedsWithItsOwnEmbedder(t *testing.T) {
 	qa, qb := ea.seen(), eb.seen()
 	if len(qa) != 1 || qa[0] != "shared query" || len(qb) != 1 || qb[0] != "shared query" {
 		t.Fatalf("query embeds = a:%v b:%v, want one embed of the query by each source", qa, qb)
+	}
+}
+
+// Two knowledge bases in one retrieval domain embed the query once. The
+// request-scoped cache exists so a remote endpoint is not called once per KB.
+func TestQueryCacheEmbedsOncePerDomain(t *testing.T) {
+	s := multiSettings(10, 20)
+	a, ea := embedSource(t, "a", 2)
+	b, eb := embedSource(t, "b", 2)
+	ea.version, eb.version = "shared-domain", "shared-domain"
+	r, err := New(Options{Sources: []Source{a, b}, Settings: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Search(context.Background(), "shared query", 10); err != nil {
+		t.Fatal(err)
+	}
+	total := len(ea.seen()) + len(eb.seen())
+	if total != 1 {
+		t.Fatalf("shared-domain query embeds = %d (a:%v b:%v), want 1", total, ea.seen(), eb.seen())
+	}
+	// A second search gets a fresh cache, so it embeds again.
+	if _, err := r.Search(context.Background(), "shared query", 10); err != nil {
+		t.Fatal(err)
+	}
+	if total = len(ea.seen()) + len(eb.seen()); total != 2 {
+		t.Fatalf("two searches embedded %d times, want 2: each Run owns its cache", total)
 	}
 }
 

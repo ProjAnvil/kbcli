@@ -15,9 +15,15 @@ const (
 	RetrievalHybrid = "hybrid"
 
 	RerankCrossEncoder = "cross_encoder"
-	RerankLLM          = "llm"
-	RerankAikit        = "aikit"
-	RerankLocalMaxSim  = "local_maxsim"
+
+	// Remote rerank wire shapes.
+	RerankDialectCohereV1 = "cohere_v1"
+	RerankDialectCohereV2 = "cohere_v2"
+	RerankDialectTEI      = "tei"
+	RerankDialectInfinity = "infinity"
+	RerankLLM             = "llm"
+	RerankAikit           = "aikit"
+	RerankLocalMaxSim     = "local_maxsim"
 
 	// DefaultRerankModel is the built-in cross-encoder model name used by the
 	// local aikit reranker when no model is configured.
@@ -65,8 +71,14 @@ type Settings struct {
 	// reranker treats an empty one as an error.
 	RerankModel, RerankModelDir string
 	RerankBaseURL, RerankAPIKey string
-	Language                    string // "en" | "zh"
-	Timeout                     time.Duration
+	// RerankDialect selects the remote rerank wire shape: "cohere_v1",
+	// "cohere_v2", "tei" or "infinity". Empty reads as cohere_v1.
+	RerankDialect string
+	// RerankTimeout bounds one rerank call. Zero reads as 15s. It is
+	// independent of Timeout, which bounds the whole query.
+	RerankTimeout time.Duration
+	Language      string // "en" | "zh"
+	Timeout       time.Duration
 	// Embedder names the embedder in use. It is only ever quoted in an error
 	// that says which embedder cannot rerank.
 	Embedder string
@@ -99,6 +111,8 @@ func DefaultSettings() Settings {
 		RerankModelDir:     "",
 		RerankBaseURL:      "",
 		RerankAPIKey:       "",
+		RerankDialect:      RerankDialectCohereV1,
+		RerankTimeout:      15 * time.Second,
 		Language:           string(i18n.LangEn),
 		Timeout:            120 * time.Second,
 		Embedder:           embed.ProviderLocal,
@@ -139,6 +153,12 @@ func (s Settings) WithDefaults() Settings {
 	}
 	if s.RerankType == "" {
 		s.RerankType = d.RerankType
+	}
+	if s.RerankDialect == "" {
+		s.RerankDialect = d.RerankDialect
+	}
+	if s.RerankTimeout <= 0 {
+		s.RerankTimeout = d.RerankTimeout
 	}
 	if s.RerankModel == "" {
 		s.RerankModel = d.RerankModel

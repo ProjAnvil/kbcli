@@ -102,7 +102,8 @@ All items verified on 2026-11-25 at `v0.4.1`.
 - **G8 — The settings catalog is exported.** Hosts render kbcli's non-provider
   settings from data and never hardcode a field.
 - **G9 — Library hygiene.** No environment mutation, no implicit network, no
-  stdio writes, bounded goroutines.
+  stdio writes, bounded goroutines. This is a goal; §9 is the operative rule,
+  amended by `2026-12-07-remote-model-descriptor-spec.md`.
 - **G10 — A test suite hosts can run.** The strict fault matrix ships as code a
   host executes against its own wiring.
 - **G11 — Several knowledge bases in one search.** A knowledge base is a
@@ -222,7 +223,7 @@ type Options struct {
 }
 func Open(Options) (*Engine, error)
 func (e *Engine) Close() error
-func (e *Engine) Models() []ModelInfo // what is loaded: provider, model ref, precision, loaded-at
+func (e *Engine) Models() []ModelInfo // what is loaded: provider, model ref, dim, domain, provision, precision, loaded-at
 
 // KB is one knowledge base in kbcli's own shape: a folder with its index
 // inside it. The host is authoritative for every path.
@@ -677,8 +678,12 @@ imports must not:
 - read or write under `$HOME/.kbcli`;
 - look for model bundles next to `os.Executable()` unless the host passes that
   directory explicitly;
-- open a network connection, including model downloads, unless
-  `Options.AllowDownload` is true. A missing model is `PROFILE_UNSUPPORTED`.
+- open a network connection on one of three host-authorized paths: a model
+  download behind `Options.AllowDownload`; a `cross_encoder` rerank against a
+  `RerankBaseURL` the host passed; or remote embedding against a descriptor
+  the host registered in `Options.RemoteEmbedders`. A missing model is
+  `PROFILE_UNSUPPORTED`. Remote inference is not a download, so
+  `Options.AllowDownload` never gates it.
 
 The CLI and TUI keep their current behaviour by passing these things
 explicitly. The engine module must not import the root product module,
@@ -1001,7 +1006,10 @@ overridable.
     `PolicyLenient`.
 12. Vocabularies are typed and enumerable; the fault matrix ships in
     `enginetest`.
-13. The engine owns its embedders this release.
+13. The engine resolves embedders through `embed.Descriptor` values the host
+    registers in `Options.RemoteEmbedders`. Each `.kbvec` header names the
+    model that built it; descriptors and credentials arrive only through
+    `Options`, never per call.
 14. The consumer takes evidence only. `Search` is its entry point and carries
     the host's history and model; `Ask` stays for the TUI, the CLI, and any
     host that wants the whole answerer.
@@ -1044,10 +1052,13 @@ Asked as open questions on 2026-11-25. Answered by the owner on 2026-11-27.
 
 ## 18. Deliberately outside this batch
 
+The former "one embedding model shared with the host" item is resolved by
+`embed.Descriptor` in `2026-12-07-remote-model-descriptor-spec.md`; it is no
+longer outside this batch.
+
 - **Mounted documents**, from the previous draft, are withdrawn. The consumer
   materializes everything into the folder, so the engine no longer needs a
   second source type. Index format v3 therefore adds only the header fields.
-- **One embedding model shared with the host.**
 - **Source files.** Withdrawn on 2026-11-26. The previous draft had a host
   tool (SCV) emit a span list per repository and the engine cut the listed
   source files along it, embedding the code text. The owner's plan is that the
@@ -1104,18 +1115,20 @@ section wins.
    embedder a `.kbvec` was built with is recorded in that file's header, and
    the engine reads it there. The host chooses an embedder only when it
    calls `Index`, through a new `IndexOptions.Embedder` and
-   `StatusRequest.Embedder` (`""` is the profile's default).
+   `StatusRequest.Embedder` (`""` is the profile's default). The header names
+   the model, while descriptors and credentials arrive only through
+   `Options`; no per-call embedder is passed.
 3. **Knowledge bases with different embedders may share one search or one
    ask** (§7 "Mismatch is per knowledge base", §13). Each knowledge base is
    searched with its own recorded embedder; the lists are merged by rank and
    one rerank decides the order. `INDEX_INCOMPATIBLE` is returned only for a
-   file that cannot be searched at all: a vector width other than 384, or an
-   embedder domain version this kbcli does not know. A recorded embedder
+   file that cannot be searched at all: a header whose `Dim` disagrees with
+   the descriptor its domain names, or a domain this kbcli cannot read. A recorded embedder
    that differs from what the host would index with is reported by `Status`
    as `stale`, with `embedder` or `embed_model` in `StaleFields`. `Update`
    uses the embedder recorded in the file; `Index` uses the one the host
    asks for.
-4. **A model deleted by search or ask time is an error** (§5): `MODEL_UNAVAILABLE`. Nothing is downloaded to satisfy a search or an ask.
+4. **A model deleted by search or ask time is an error** (§5): `MODEL_UNAVAILABLE`. Nothing is downloaded to satisfy a search or an ask. Remote inference is not a download: `Options.AllowDownload` does not gate it. A missing registry entry for a recorded remote domain is `MODEL_UNAVAILABLE` with a reindex hint.
 5. **kbcli downloads its own models** (§5 `Options`, §9). Models live under
    `~/.kbcli/model/`: the neural embedder at `model/rembed/<org>--<name>/`,
    the cross-encoder at `model/<name>/`. The engine is given that directory

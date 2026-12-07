@@ -48,7 +48,7 @@ func RunBatch(ctx context.Context, cfg *config.Config, dirs []string, r io.Reade
 	if err != nil {
 		return err
 	}
-	e, err := engine.Open(sharedEngineOptions())
+	e, err := engine.Open(sharedEngineOptions(cfg))
 	if err != nil {
 		return fmt.Errorf("open engine: %w", err)
 	}

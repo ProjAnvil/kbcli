@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -438,17 +437,21 @@ func TestReadersReportMissingFiles(t *testing.T) {
 	}
 }
 
-// TestReadPayloadRejectsOtherVectorWidths: with no embedder to ask, ReadPayload
-// accepts only the one width every kbcli embedder produces.
-func TestReadPayloadRejectsOtherVectorWidths(t *testing.T) {
-	path := saveValidIndex(t, newFakeEmbedder(3, "v1", nil))
-	_, _, _, err := ReadPayload(path)
-	if err == nil {
-		t.Fatal("expected an error for a 3-wide file, got nil")
+// ReadPayload has no embedder to ask, so it does not judge the width. The
+// descriptor reconstructed from Header.EmbedderVersion is the authority, and
+// Load checks it. A file of any width must read back intact.
+func TestReadPayloadAcceptsAnyVectorWidth(t *testing.T) {
+	path := saveValidIndex(t, newFakeEmbedder(1024, "remote:bge-m3#d1024#v1", nil))
+	h, chunks, _, err := ReadPayload(path)
+	if err != nil {
+		t.Fatalf("ReadPayload on a 1024-wide file: %v", err)
 	}
-	for _, sub := range []string{"3-dimensional", strconv.Itoa(embed.Dim)} {
-		if !strings.Contains(err.Error(), sub) {
-			t.Errorf("error %q does not contain %q", err.Error(), sub)
+	if h.Dim != 1024 {
+		t.Fatalf("header Dim = %d, want 1024", h.Dim)
+	}
+	for _, c := range chunks {
+		if len(c.Vector) != 1024 {
+			t.Fatalf("chunk has %d values, want 1024", len(c.Vector))
 		}
 	}
 }

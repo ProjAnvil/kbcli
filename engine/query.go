@@ -97,6 +97,8 @@ type QueryOptions struct {
 	RerankModelDir       string
 	RerankBaseURL        string
 	RerankAPIKey         string
+	RerankDialect        string        // "cohere_v1" | "cohere_v2" | "tei" | "infinity"
+	RerankTimeout        time.Duration // 0 = 15s; independent of Timeout
 	KBLanguage           string
 	QueryTranslation     string
 	QueryTransform       string
@@ -476,11 +478,12 @@ func embedChoiceFor(profile Profile, explicit string) (embedChoice, error) {
 		return embedChoice{}, err
 	}
 	switch explicit {
-	case "", embed.ProviderLocal, embed.ProviderRembed:
+	case "", embed.ProviderLocal, embed.ProviderRembed, embed.ProviderRemote:
 	default:
 		return embedChoice{}, &Error{
-			Code:  CodeInvalidArgument,
-			Cause: fmt.Errorf("Embedder %q is not one of %q or %q, or empty", explicit, embed.ProviderLocal, embed.ProviderRembed),
+			Code: CodeInvalidArgument,
+			Cause: fmt.Errorf("Embedder %q is not one of %q, %q or %q, or empty",
+				explicit, embed.ProviderLocal, embed.ProviderRembed, embed.ProviderRemote),
 		}
 	}
 	provider := explicit

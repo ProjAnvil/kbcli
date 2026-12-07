@@ -40,6 +40,8 @@ func (c *Config) RetrievalSettings() retrieval.Settings {
 		RerankModelDir:     dir,
 		RerankBaseURL:      c.RerankBaseURL,
 		RerankAPIKey:       c.RerankAPIKey,
+		RerankDialect:      c.RerankDialect,
+		RerankTimeout:      time.Duration(c.RerankTimeoutSeconds) * time.Second,
 		Language:           c.Language,
 		Timeout:            time.Duration(c.TimeoutSeconds) * time.Second,
 		Embedder:           c.Embedder,

@@ -84,13 +84,15 @@ func TestClosureHasNoForbiddenCall(t *testing.T) {
 			}
 			for _, imp := range file.Imports {
 				// Network access is allowed in the retrieval layer's remote
-				// cross-encoder and in the model downloader component.
+				// cross-encoder, in the model downloader component, and in
+				// the remote embedder that a host descriptor authorizes.
 				if strings.Trim(imp.Path.Value, `"`) != "net/http" {
 					continue
 				}
 				if importPath != "github.com/ProjAnvil/kbcli/engine/retrieval" &&
-					importPath != "github.com/ProjAnvil/kbcli/engine/model" {
-					t.Errorf("%s imports net/http outside retrieval and model", path)
+					importPath != "github.com/ProjAnvil/kbcli/engine/model" &&
+					importPath != "github.com/ProjAnvil/kbcli/engine/embed" {
+					t.Errorf("%s imports net/http outside retrieval, model and embed", path)
 				}
 			}
 			for _, decl := range file.Decls {
@@ -104,10 +106,14 @@ func TestClosureHasNoForbiddenCall(t *testing.T) {
 						return true
 					}
 					// A network request is allowed in the host-passed
-					// cross-encoder reranker and in the model downloader.
+					// cross-encoder reranker, in the model downloader, and in
+					// the remote embedder's shared POST helper. Every other
+					// call site stays forbidden.
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 						allowed := fn.Name.Name == "crossEncoderRerank" ||
-							importPath == "github.com/ProjAnvil/kbcli/engine/model"
+							importPath == "github.com/ProjAnvil/kbcli/engine/model" ||
+							(importPath == "github.com/ProjAnvil/kbcli/engine/embed" &&
+								(fn.Name.Name == "EmbedBatchContext" || fn.Name.Name == "postEmbeddings"))
 						if id, ok := sel.X.(*ast.Ident); ok && id.Name == "http" && sel.Sel.Name == "NewRequestWithContext" && !allowed {
 							t.Errorf("%s: http.NewRequestWithContext in %s", path, fn.Name.Name)
 						}
@@ -144,16 +150,35 @@ func TestClosureHasNoForbiddenCall(t *testing.T) {
 	}
 }
 
-func TestExportedTypesCarryNoHostState(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+// engineSourceFiles walks every non-test Go file under the engine module,
+// including subpackages. The former scan read only the package root, so a
+// host-path read added under engine/* could pass unnoticed.
+func engineSourceFiles(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	err := filepath.Walk(".", func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
 		}
+		if info.IsDir() {
+			if info.Name() == "testdata" || info.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+			out = append(out, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk engine sources: %v", err)
+	}
+	return out
+}
+
+func TestExportedTypesCarryNoHostState(t *testing.T) {
+	for _, name := range engineSourceFiles(t) {
 		fset := token.NewFileSet()
 		file, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
@@ -182,7 +207,10 @@ func TestExportedTypesCarryNoHostState(t *testing.T) {
 						}
 					}
 				}
-				if d.Tok == token.CONST {
+				// String constants are checked only in the engine package root.
+				// Subpackages legitimately name ".kbcli.kbvec" (a legacy index
+				// file) and a benchmark env var; neither is host state.
+				if d.Tok == token.CONST && filepath.Dir(name) == "." {
 					for _, spec := range d.Specs {
 						vs, ok := spec.(*ast.ValueSpec)
 						if !ok {

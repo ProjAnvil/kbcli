@@ -55,6 +55,13 @@ func (e *Engine) searchMany(ctx context.Context, req SearchRequest, options Quer
 		}
 		loaded[i], embedders[i] = kb, embedderAt{id: item.res.ID, emb: emb}
 	}
+	loadedEmbeds := make([]embed.Embedder, len(embedders))
+	for i := range embedders {
+		loadedEmbeds[i] = embedders[i].emb
+	}
+	if err := refuseLocalMaxSim(options, loadedEmbeds, resolved[0].ID); err != nil {
+		return SearchOutcome{}, err
+	}
 
 	var sources []retrieval.Source
 	infos := make([]IndexInfo, len(resolved))
@@ -68,7 +75,7 @@ func (e *Engine) searchMany(ctx context.Context, req SearchRequest, options Quer
 			reportRefusedIndex(req.OnStage, err, start)
 			return SearchOutcome{}, failed(res.ID, fmt.Errorf("the index of %s is no longer in memory", res.IndexPath))
 		}
-		stale, _, err := staleAgainst(req.Profile, opened.store)
+		stale, _, err := e.staleAgainst(req.Profile, opened.store)
 		if err != nil {
 			reportRefusedIndex(req.OnStage, err, start)
 			return SearchOutcome{}, atStage(StageIndex, forKB(res.ID, err))

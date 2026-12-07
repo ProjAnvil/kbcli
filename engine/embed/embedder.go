@@ -9,12 +9,15 @@ package embed
 import "context"
 
 const (
-	// Dim is the fixed vector width of every provider.
+	// Dim is the fixed vector width of the built-in providers. A remote
+	// descriptor carries its own width and never uses this constant.
 	Dim = 384
 	// ProviderLocal selects the zero-dependency hashing embedder.
 	ProviderLocal = "local"
 	// ProviderRembed selects the in-process neural embedder.
 	ProviderRembed = "rembed"
+	// ProviderRemote selects a host-injected HTTP embeddings endpoint.
+	ProviderRemote = "remote"
 	// LocalVersion is the retrieval-domain key for hashing vectors.
 	LocalVersion = "local-v1"
 	// DefaultRembedRef is the model used when no reference is configured.

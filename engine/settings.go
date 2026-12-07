@@ -58,7 +58,7 @@ const (
 // contract lists them. It is data: a host renders it and never restates it.
 var settingCatalog = []SettingSpec{
 	{Key: "profile", Group: "models", Kind: SettingEnum, Options: []string{"lite", "pro", "custom"}, Default: "lite"},
-	{Key: "embedder", Group: "models", Kind: SettingEnum, Options: []string{"local", "rembed"}, IndexAffecting: true, Default: "local"},
+	{Key: "embedder", Group: "models", Kind: SettingEnum, Options: []string{"local", "rembed", "remote"}, IndexAffecting: true, Default: "local"},
 	{Key: "embed_model", Group: "models", Kind: SettingString, IndexAffecting: true, Default: ""},
 	{Key: "rerank_enabled", Group: "models", Kind: SettingBool, Default: "off"},
 	{Key: "rerank_type", Group: "models", Kind: SettingEnum, Options: []string{"local_maxsim", "aikit", "cross_encoder", "llm"}, Default: "aikit"},

@@ -41,6 +41,8 @@ func (o Options) fetchFor() embed.FetchFunc {
 func (o Options) ModelSpecs(index IndexOptions, query QueryOptions) []model.Spec {
 	resolved, _, _, err := indexOptionsFor(index)
 	var specs []model.Spec
+	// A remote embedder has no local model tree. It never enters ModelSpecs,
+	// EnsureModels or ModelStatus.
 	if err == nil && resolved.Embedder == embed.ProviderRembed {
 		ref := resolved.EmbedModel
 		if ref == "" {

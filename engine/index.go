@@ -24,13 +24,6 @@ const (
 	defaultSectionSize  = 1000
 )
 
-// rembedDomainPrefix and rembedDomainSuffix frame the model ref in the
-// retrieval domain a neural embedder reports, rembed:<ref>#v2.
-const (
-	rembedDomainPrefix = "rembed:"
-	rembedDomainSuffix = "#" + embed.RembedDomainVersion
-)
-
 // resolvedIndex is IndexOptions validated and with every default filled in:
 // what an Index builds with.
 type resolvedIndex struct {
@@ -64,7 +57,7 @@ func indexOptionsFor(in IndexOptions) (resolvedIndex, index.SignatureInput, []Po
 	// say what that cost. A build has no query-time settings, so it reports
 	// none of their forced changes.
 	_, notes := forceIndexProfile(in)
-	if choice.Provider == embed.ProviderRembed {
+	if choice.Provider == embed.ProviderRembed || choice.Provider == embed.ProviderRemote {
 		if model := strings.TrimSpace(in.EmbedModel); model != "" {
 			choice.Model = model
 		}
@@ -148,10 +141,31 @@ func recordedEmbedder(h index.Header) (embedChoice, error) {
 	return recordedEmbedderIn(h.EmbedderVersion)
 }
 
+// headerDescriptor is the cheap pre-flight every peek uses. It parses the
+// domain the header itself records and checks the header width against that
+// descriptor. It loads no model and opens no connection, so every knowledge
+// base is checked before any embedder is loaded. A mismatch is
+// INDEX_INCOMPATIBLE with the KB named by the caller.
+func headerDescriptor(h index.Header) (embed.Descriptor, error) {
+	d, err := embed.ParseDomain(h.EmbedderVersion)
+	if err != nil {
+		return embed.Descriptor{}, &Error{Code: CodeIndexIncompatible,
+			Cause: fmt.Errorf("the index was built with embedder domain %q, which this kbcli cannot read; Index rebuilds it: %w", h.EmbedderVersion, err)}
+	}
+	if err := d.ValidateDim(h.Dim); err != nil {
+		return embed.Descriptor{}, &Error{Code: CodeIndexIncompatible,
+			Cause: fmt.Errorf("the index stores %d-dimensional vectors: %w", h.Dim, err)}
+	}
+	if d.Provider == embed.ProviderRembed && d.Domain != embed.RembedDomainVersion {
+		return embed.Descriptor{}, &Error{Code: CodeIndexIncompatible,
+			Cause: fmt.Errorf("the index was built with embedder domain %q, which this kbcli cannot read; Index rebuilds it", h.EmbedderVersion)}
+	}
+	return d, nil
+}
+
 // recordedEmbedderIn is recordedEmbedder over a retrieval domain, as a file's
-// header records it or a loaded index reports it: local-v1 for the hash
-// embedder, and rembed:<model ref>#v2 for a neural model, which is the ref
-// already resolved.
+// header records it or a loaded index reports it. embed.ParseDomain is the
+// single parser: local-v1, rembed:<model ref>#v2 and remote:<ref>#d<dim>#<tag>.
 //
 // A domain of any other shape is one this kbcli cannot read, and is
 // INDEX_INCOMPATIBLE with no choice: another domain version, a provider this
@@ -165,23 +179,27 @@ func recordedEmbedderIn(domain string) (embedChoice, error) {
 				domain),
 		}
 	}
-	var choice embedChoice
-	switch {
-	case domain == embed.LocalVersion:
-		choice.Provider = embed.ProviderLocal
-	case strings.HasPrefix(domain, rembedDomainPrefix) && strings.HasSuffix(domain, rembedDomainSuffix):
-		choice.Provider = embed.ProviderRembed
-		choice.Model = strings.TrimSuffix(strings.TrimPrefix(domain, rembedDomainPrefix), rembedDomainSuffix)
+	d, err := embed.ParseDomain(domain)
+	if err != nil {
+		return unreadable()
+	}
+	switch d.Provider {
+	case embed.ProviderLocal, embed.ProviderRembed, embed.ProviderRemote:
 	default:
 		return unreadable()
 	}
-	// The provider is known by now, so the domain can be derived. Where it
-	// does not read back to the recorded one, the header was not written the
-	// way this kbcli writes it.
-	if derived := embed.DomainVersion(choice.Provider, choice.Model); derived != domain {
+	// A rembed domain of another version is one this kbcli cannot read, even
+	// though the key parses. ParseDomain preserves the exact tag.
+	if d.Provider == embed.ProviderRembed && d.Domain != embed.RembedDomainVersion {
 		return unreadable()
 	}
-	return choice, nil
+	// The key must read back byte for byte. ParseDomain sets rawVersion to
+	// the header value, so this also catches a domain Version could not
+	// regenerate.
+	if d.Version() != domain {
+		return unreadable()
+	}
+	return embedChoice{Provider: d.Provider, Model: d.Ref}, nil
 }
 
 // Index builds the whole index of one knowledge base. It loads the embedder
@@ -247,6 +265,29 @@ func (e *Engine) Index(ctx context.Context, kb KB, opts IndexOptions, progress f
 	return e.buildBeside(ctx, res, entry, resolved, signature, notes, progress)
 }
 
+// indexEmbedder loads the embedder an Index builds with. A remote build uses
+// Options.CurrentEmbedder, whose Version is the domain the new header will
+// record. Built-in providers keep the existing provider and model ref path.
+func (e *Engine) indexEmbedder(opts resolvedIndex) (embed.Embedder, ModelInfo, error) {
+	if opts.Embedder != embed.ProviderRemote {
+		return e.embedder(opts.Embedder, opts.EmbedModel)
+	}
+	current := e.opts.CurrentEmbedder
+	if current.Provider != embed.ProviderRemote || current.Version() == "" {
+		return nil, ModelInfo{}, &Error{
+			Code:  CodeModelUnavailable,
+			Cause: fmt.Errorf("no current remote descriptor is configured for %q", opts.EmbedModel),
+		}
+	}
+	if opts.EmbedModel != "" && current.Ref != opts.EmbedModel {
+		return nil, ModelInfo{}, &Error{
+			Code:  CodeInvalidArgument,
+			Cause: fmt.Errorf("IndexOptions.EmbedModel %q does not match CurrentEmbedder.Ref %q", opts.EmbedModel, current.Ref),
+		}
+	}
+	return e.embedderFor(current.Version(), e.opts.AllowDownload)
+}
+
 // buildBeside does the whole build with no knowledge base lock until the
 // catch-up and the swap at the end.
 func (e *Engine) buildBeside(ctx context.Context, res resolvedKB, entry *loadedKB, opts resolvedIndex, signature index.SignatureInput, notes []PolicyNote, progress func(Progress)) (IndexInfo, error) {
@@ -259,7 +300,7 @@ func (e *Engine) buildBeside(ctx context.Context, res resolvedKB, entry *loadedK
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
 	}
-	emb, _, err := e.embedder(opts.Embedder, opts.EmbedModel)
+	emb, _, err := e.indexEmbedder(opts)
 	if err != nil {
 		return IndexInfo{}, forKB(res.ID, err)
 	}
@@ -492,15 +533,9 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	if err != nil {
 		return IndexInfo{}, failed(res.ID, err)
 	}
-	if h.Dim != embed.Dim {
-		return IndexInfo{}, &Error{
-			Code:  CodeIndexIncompatible,
-			KB:    res.ID,
-			Cause: fmt.Errorf("the index stores %d-dimensional vectors, and this kbcli searches %d", h.Dim, embed.Dim),
-		}
-	}
-	recorded, err := recordedEmbedder(h)
-	if err != nil {
+	// The header names its own model. Check its width against that
+	// descriptor before any model is loaded, exactly as a search does.
+	if _, err := headerDescriptor(h); err != nil {
 		return IndexInfo{}, forKB(res.ID, err)
 	}
 	if _, _, err := resolveUpdateTarget(res.Root, target); err != nil {
@@ -557,16 +592,16 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	if err := canceled(ctx, res.ID); err != nil {
 		return IndexInfo{}, err
 	}
-	emb, _, err := e.embedder(recorded.Provider, recorded.Model)
+	emb, _, err := e.embedderFor(h.EmbedderVersion, e.opts.AllowDownload)
 	if err != nil {
+		var got *Error
+		if errors.As(err, &got) && got != nil && got.Code == CodeIndexIncompatible {
+			return IndexInfo{}, forKB(res.ID, err)
+		}
 		return IndexInfo{}, unavailable(res.ID, err)
 	}
-	if emb.Version() != h.EmbedderVersion {
-		return IndexInfo{}, &Error{
-			Code:  CodeModelUnavailable,
-			KB:    res.ID,
-			Cause: fmt.Errorf("the embedder loaded for the recorded domain %q reports the domain %q", h.EmbedderVersion, emb.Version()),
-		}
+	if err := embed.DescriptorOf(emb).ValidateDomain(h.EmbedderVersion); err != nil {
+		return IndexInfo{}, &Error{Code: CodeModelUnavailable, KB: res.ID, Cause: err}
 	}
 	// A file that records none, as a version-1 file does not, is chunked with
 	// the defaults (ruling P60). What a file does record is used exactly as
@@ -579,6 +614,10 @@ func (e *Engine) Update(ctx context.Context, kb KB, target, sourceTag string, pr
 	} else {
 		next, err = index.Load(res.IndexPath, emb)
 		if err != nil {
+			if errors.Is(err, embed.ErrDescriptorMismatch) {
+				return IndexInfo{}, &Error{Code: CodeIndexIncompatible, KB: res.ID,
+					Cause: fmt.Errorf("read index %s: %w", res.IndexPath, err)}
+			}
 			return IndexInfo{}, failed(res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
 		}
 	}

@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ProjAnvil/kbcli/engine"
+	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/engine/enginetest"
 )
 
@@ -17,8 +19,13 @@ import (
 // model without forming an import cycle with enginetest.
 func exerciseHome(t *testing.T, home string) {
 	t.Helper()
+	exerciseHomeWithOptions(t, home, engine.Options{})
+}
+
+func exerciseHomeWithOptions(t *testing.T, home string, opts engine.Options) {
+	t.Helper()
 	t.Setenv("HOME", home)
-	e, err := engine.Open(engine.Options{})
+	e, err := engine.Open(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +63,76 @@ func TestHomeIsUntouched(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("the engine wrote %d entries into HOME: %v", len(entries), entries)
+	}
+}
+
+// A registered remote descriptor must not make the engine touch HOME. The
+// descriptor is only used for an index header; the local embedder still runs
+// these operations, so no request leaves the machine.
+func TestHomeIsUntouchedWithRemoteDescriptor(t *testing.T) {
+	home := t.TempDir()
+	d := embed.Descriptor{
+		Provider: embed.ProviderRemote, Ref: "bge-m3", Dim: 4, Domain: "v1",
+		Provision: embed.ProvisionRemote,
+		BaseURL:   "http://127.0.0.1:1", APIKey: "k", Dialect: "openai",
+	}
+	opts := engine.Options{
+		RemoteEmbedders: map[string]embed.Descriptor{"bge-m3": d},
+		CurrentEmbedder: d,
+	}
+	exerciseHomeWithOptions(t, home, opts)
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("the engine wrote %d entries into HOME: %v", len(entries), entries)
+	}
+}
+
+// TestHomeIsUntouched checks the write half only. This case pre-populates the
+// host config path with a poisoned file and asserts that a full run leaves its
+// bytes and mtime unchanged and creates nothing beside it. The recursive
+// static scan in hygiene_remote_test.go enforces the read half: no host-path
+// resolution and no credential env reads under engine/*.
+func TestPrepopulatedHomeIsUntouched(t *testing.T) {
+	home := t.TempDir()
+	hostDir := filepath.Join(home, ".kbcli")
+	if err := os.MkdirAll(hostDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(hostDir, "config.yaml")
+	before := []byte("api_key: poison-key\nembed_base_url: http://poison.invalid\n")
+	if err := os.WriteFile(marker, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	exerciseHome(t, home)
+
+	after, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the engine changed the pre-existing host config: %q", after)
+	}
+	afterInfo, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !afterInfo.ModTime().Equal(info.ModTime()) {
+		t.Fatal("the engine wrote to the pre-existing host config")
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("HOME holds %d entries, want only the pre-populated .kbcli", len(entries))
 	}
 }
 

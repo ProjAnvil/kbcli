@@ -92,8 +92,13 @@ func rerankHitsWithEmbedder(
 			out[i].Score = clamp01(out[i].Score)
 		}
 	case RerankCrossEncoder:
-		for i := range out {
-			out[i].Score = clamp01(out[i].Score)
+		// cohere_v1 and cohere_v2 already return 0..1 relevance scores.
+		// TEI returns unbounded logits: normalize them once, here, and keep
+		// the raw values for an unknown dialect so relative order survives.
+		if cfg.RerankDialect == RerankDialectTEI {
+			for i := range out {
+				out[i].Score = sigmoid(out[i].Score)
+			}
 		}
 	}
 
@@ -280,58 +285,70 @@ func dotF32(a, b []float32) float64 {
 	return sum
 }
 
-// crossEncoderRerank posts to an OpenAI-compatible /rerank endpoint. Expected
-// response: {"results":[{"index":0,"relevance_score":0.93}, ...]}.
+// rerankResult is one scored document, whatever dialect returned it.
+type rerankResult struct {
+	Index int
+	Score float64
+}
+
+// crossEncoderRerank posts to a remote rerank endpoint. RerankDialect selects
+// the request and response shape. top_n is never sent: the local RerankTopN
+// truncation in rerankHits is the single truncation point.
 func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg Settings) ([]index.Hit, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.RerankBaseURL), "/")
 	if base == "" {
 		return nil, fmt.Errorf("retrieval: rerank_base_url is empty")
 	}
+	dialect := cfg.RerankDialect
+	if dialect == "" {
+		dialect = RerankDialectCohereV1
+	}
 
-	documents := make([]map[string]string, 0, len(hits))
+	texts := make([]string, 0, len(hits))
 	for _, h := range hits {
 		body := h.Chunk.Body
 		if body == "" {
 			body = h.Chunk.Text
 		}
-		documents = append(documents, map[string]string{"text": truncateRunes(body, 2000)})
+		texts = append(texts, truncateRunes(body, 2000))
 	}
-	topN := cfg.RerankTopN
-	if topN <= 0 || topN > len(hits) {
-		topN = len(hits)
-	}
-	payload := map[string]any{
-		"model":     cfg.RerankModel,
-		"query":     query,
-		"documents": documents,
-		"top_n":     topN,
+
+	payload, path, err := rerankPayload(dialect, cfg.RerankModel, query, texts)
+	if err != nil {
+		return nil, err
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: encode rerank request: %w", err)
 	}
-
-	endpoint, err := url.JoinPath(base, "rerank")
+	endpoint, err := url.JoinPath(base, path)
 	if err != nil {
 		return nil, fmt.Errorf("retrieval: build rerank endpoint: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+
+	timeout := cfg.RerankTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("retrieval: build rerank request: %w", err)
+		// The request error can contain the endpoint URL. Never leak a host
+		// transport value into a stage error or a probe result.
+		return nil, fmt.Errorf("retrieval: build rerank request: invalid endpoint")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if cfg.RerankAPIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.RerankAPIKey)
 	}
-
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("retrieval: call rerank endpoint: %w", err)
+		if ctxErr := reqCtx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("retrieval: call rerank endpoint: %w", ctxErr)
+		}
+		return nil, fmt.Errorf("retrieval: call rerank endpoint: request failed")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -341,31 +358,80 @@ func crossEncoderRerank(ctx context.Context, query string, hits []index.Hit, cfg
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("retrieval: rerank endpoint returned %s", resp.Status)
 	}
-
-	var parsed struct {
-		Results []struct {
-			Index          int     `json:"index"`
-			RelevanceScore float64 `json:"relevance_score"`
-		} `json:"results"`
+	results, err := parseRerankResults(dialect, raw)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("retrieval: decode rerank response: %w", err)
-	}
-	if len(parsed.Results) == 0 {
+	if len(results) == 0 {
 		return nil, fmt.Errorf("retrieval: rerank response has no results")
 	}
 
-	out := make([]index.Hit, 0, len(parsed.Results))
-	for _, r := range parsed.Results {
+	out := make([]index.Hit, 0, len(results))
+	for _, r := range results {
 		if r.Index < 0 || r.Index >= len(hits) {
 			continue
 		}
 		h := hits[r.Index]
-		h.Score = r.RelevanceScore
+		h.Score = r.Score
 		out = append(out, h)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("retrieval: rerank returned no valid indices")
+	}
+	return out, nil
+}
+
+func rerankPayload(dialect, model, query string, texts []string) (map[string]any, string, error) {
+	switch dialect {
+	case RerankDialectCohereV1, RerankDialectInfinity:
+		documents := make([]map[string]string, len(texts))
+		for i, text := range texts {
+			documents[i] = map[string]string{"text": text}
+		}
+		return map[string]any{"model": model, "query": query, "documents": documents}, "rerank", nil
+	case RerankDialectCohereV2:
+		return map[string]any{"model": model, "query": query, "documents": texts}, "v2/rerank", nil
+	case RerankDialectTEI:
+		return map[string]any{"query": query, "texts": texts}, "rerank", nil
+	default:
+		return nil, "", fmt.Errorf("retrieval: unknown rerank dialect %q", dialect)
+	}
+}
+
+func parseRerankResults(dialect string, raw []byte) ([]rerankResult, error) {
+	// Pointers tell a missing score from a real 0.0. An endpoint that omits
+	// the score is a malformed response, not a document scored zero.
+	type scored struct {
+		Index          int      `json:"index"`
+		RelevanceScore *float64 `json:"relevance_score"`
+		Score          *float64 `json:"score"`
+	}
+	if dialect == RerankDialectTEI {
+		var items []scored
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, fmt.Errorf("retrieval: decode rerank response: %w", err)
+		}
+		out := make([]rerankResult, len(items))
+		for i, item := range items {
+			if item.Score == nil {
+				return nil, fmt.Errorf("retrieval: rerank response item %d has no score", i)
+			}
+			out[i] = rerankResult{Index: item.Index, Score: *item.Score}
+		}
+		return out, nil
+	}
+	var parsed struct {
+		Results []scored `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("retrieval: decode rerank response: %w", err)
+	}
+	out := make([]rerankResult, len(parsed.Results))
+	for i, item := range parsed.Results {
+		if item.RelevanceScore == nil {
+			return nil, fmt.Errorf("retrieval: rerank response item %d has no relevance_score", i)
+		}
+		out[i] = rerankResult{Index: item.Index, Score: *item.RelevanceScore}
 	}
 	return out, nil
 }

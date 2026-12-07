@@ -40,7 +40,7 @@ func configChanges(notes []config.PolicyNote) []change {
 // It is an external test because config imports engine (ruling P43).
 func TestApplyProfileOptionsMatchesConfig(t *testing.T) {
 	profiles := []string{config.ProfileLite, config.ProfilePro, config.ProfileCustom}
-	embedders := []string{config.ProviderLocal, config.ProviderRembed}
+	embedders := []string{config.ProviderLocal, config.ProviderRembed, config.ProviderRemote}
 	rerankTypes := []string{config.RerankLocalMaxSim, config.RerankAikit, config.RerankCrossEncoder, config.RerankLLM}
 	translations := []string{config.QueryTranslationAuto, config.QueryTranslationOn, config.QueryTranslationOff}
 	methods := []string{config.RetrievalVector, config.RetrievalBM25, config.RetrievalHybrid}

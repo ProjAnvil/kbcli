@@ -61,8 +61,10 @@ var fieldCatalog = buildFieldCatalog()
 // catalogOrder lists every key of the catalog, in the order the screen shows
 // it. The blank lines are the groups the screen puts together.
 var catalogOrder = []string{
-	"profile", "embedder", "embed_model", "rerank_enabled", "rerank_type", "rerank_top_n", "rerank_model",
-	"rerank_model_path", "rerank_base_url", "rerank_api_key",
+	"profile", "embedder", "embed_model",
+	"embed_base_url", "embed_api_key", "embed_dim", "embed_prefix_query", "embed_prefix_document", "embed_dialect",
+	"rerank_enabled", "rerank_type", "rerank_top_n", "rerank_model",
+	"rerank_model_path", "rerank_base_url", "rerank_api_key", "rerank_dialect", "rerank_timeout_seconds",
 
 	"chat_provider", "api_key", "base_url", "model",
 
@@ -86,9 +88,18 @@ var catalogOrder = []string{
 // and the path of the reranker; and the session memory, which belongs to the
 // host (ruling 9).
 var hostFields = map[string]Field{
-	"rerank_model_path": {Key: "rerank_model_path", Label: "Rerank model path", Group: groupModels, Kind: FieldString, Help: "Empty uses ~/.kbcli/model/<rerank_model>."},
-	"rerank_base_url":   {Key: "rerank_base_url", Label: "Rerank URL", Group: groupModels, Kind: FieldString, Help: "Cross-encoder /rerank endpoint base URL."},
-	"rerank_api_key":    {Key: "rerank_api_key", Label: "Rerank key", Group: groupModels, Kind: FieldString, Secret: true},
+	"rerank_model_path":      {Key: "rerank_model_path", Label: "Rerank model path", Group: groupModels, Kind: FieldString, Help: "Empty uses ~/.kbcli/model/<rerank_model>."},
+	"rerank_base_url":        {Key: "rerank_base_url", Label: "Rerank URL", Group: groupModels, Kind: FieldString, Help: "Cross-encoder /rerank endpoint base URL."},
+	"rerank_api_key":         {Key: "rerank_api_key", Label: "Rerank key", Group: groupModels, Kind: FieldString, Secret: true},
+	"rerank_dialect":         {Key: "rerank_dialect", Label: "Rerank dialect", Group: groupModels, Kind: FieldEnum, Options: []string{RerankDialectCohereV1, RerankDialectCohereV2, RerankDialectTEI, RerankDialectInfinity}, Help: "Remote rerank wire shape. TEI returns logits; the engine normalizes them."},
+	"rerank_timeout_seconds": {Key: "rerank_timeout_seconds", Label: "Rerank timeout (s)", Group: groupModels, Kind: FieldInt, Min: 1, Max: 600, Step: 1, Help: "Bounds one remote rerank call. Independent of the query timeout."},
+
+	"embed_base_url":        {Key: "embed_base_url", Label: "Embed URL", Group: groupModels, Kind: FieldString, Help: "Remote embeddings endpoint base URL; the engine appends /v1/embeddings."},
+	"embed_api_key":         {Key: "embed_api_key", Label: "Embed key", Group: groupModels, Kind: FieldString, Secret: true, Help: "Remote embeddings API key. Never printed in full."},
+	"embed_dim":             {Key: "embed_dim", Label: "Embed dimension", Group: groupModels, Kind: FieldInt, Min: 1, Max: 8192, Step: 1, IndexAffect: true, Help: "Vector width the remote model returns. Changing this requires a re-index."},
+	"embed_prefix_query":    {Key: "embed_prefix_query", Label: "Query prefix", Group: groupModels, Kind: FieldString, IndexAffect: true, Help: "Prefix prepended to search queries, e.g. 'query: '. Changing this requires a re-index."},
+	"embed_prefix_document": {Key: "embed_prefix_document", Label: "Document prefix", Group: groupModels, Kind: FieldString, IndexAffect: true, Help: "Prefix prepended to indexed passages, e.g. 'passage: '. Changing this requires a re-index."},
+	"embed_dialect":         {Key: "embed_dialect", Label: "Embed dialect", Group: groupModels, Kind: FieldEnum, Options: []string{EmbedDialectOpenAI, EmbedDialectCohere, EmbedDialectTEI}, IndexAffect: true, Help: "Remote embeddings wire shape. openai sends the dimensions parameter."},
 
 	"chat_provider": {Key: "chat_provider", Label: "Chat provider", Group: groupLLM, Kind: FieldEnum, Options: []string{ChatProviderOpenAI, ChatProviderAnthropic}, Help: "Chat API protocol. OpenAI-compatible or Anthropic Messages."},
 	"api_key":       {Key: "api_key", Label: "API key", Group: groupLLM, Kind: FieldString, Secret: true, Help: "LLM API key. Never printed in full."},
@@ -286,6 +297,22 @@ func (c *Config) GetField(key string) (any, error) {
 		return c.Embedder, nil
 	case "embed_model":
 		return c.EmbedModel, nil
+	case "embed_base_url":
+		return c.EmbedBaseURL, nil
+	case "embed_api_key":
+		return c.EmbedAPIKey, nil
+	case "embed_dim":
+		return c.EmbedDim, nil
+	case "embed_prefix_query":
+		return c.EmbedPrefixQuery, nil
+	case "embed_prefix_document":
+		return c.EmbedPrefixDocument, nil
+	case "embed_dialect":
+		return c.EmbedDialect, nil
+	case "rerank_dialect":
+		return c.RerankDialect, nil
+	case "rerank_timeout_seconds":
+		return c.RerankTimeoutSeconds, nil
 	case "agent":
 		return c.Agent, nil
 	case "profile":
@@ -506,6 +533,18 @@ func (c *Config) setString(key, value string) error {
 		c.Embedder = value
 	case "embed_model":
 		c.EmbedModel = value
+	case "embed_base_url":
+		c.EmbedBaseURL = value
+	case "embed_api_key":
+		c.EmbedAPIKey = value
+	case "embed_prefix_query":
+		c.EmbedPrefixQuery = value
+	case "embed_prefix_document":
+		c.EmbedPrefixDocument = value
+	case "embed_dialect":
+		c.EmbedDialect = value
+	case "rerank_dialect":
+		c.RerankDialect = value
 	case "agent":
 		c.Agent = value
 	case "profile":
@@ -595,6 +634,10 @@ func (c *Config) setInt(key string, value int) error {
 		c.ContextMaxChunkChars = value
 	case "rerank_top_n":
 		c.RerankTopN = value
+	case "embed_dim":
+		c.EmbedDim = value
+	case "rerank_timeout_seconds":
+		c.RerankTimeoutSeconds = value
 	case "multi_query_count":
 		c.MultiQueryCount = value
 	case "facts_max_per_category":

@@ -13,7 +13,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 ## Lightweight by design
 
 - **One static binary, 26–30 MB.** Built with `CGO_ENABLED=0` and `-s -w`. The v0.3.0 normal tier is 26.3 MB (linux/arm64) to 30.3 MB (darwin/amd64). No runtime, no Python, no cgo, no container, no installer.
-- **One engine, a TUI and a CLI on top of it.** Everything kbcli knows about retrieval and grounded answering is the public `github.com/ProjAnvil/kbcli/engine` package. `kbcli` opens a two-pane chat with ranked evidence, `:settings` for all 52 settings, `:reindex`, multi-window tabs and a first-run setup wizard, and the commands manage the index. A host imports the engine and gets the same pipeline. Nothing else needs to be running. No browser, no localhost port, no separate front end.
+- **One engine, a TUI and a CLI on top of it.** Everything kbcli knows about retrieval and grounded answering is the public `github.com/ProjAnvil/kbcli/engine` package. `kbcli` opens a two-pane chat with ranked evidence, `:settings` for all 60 settings, `:reindex`, multi-window tabs and a first-run setup wizard, and the commands manage the index. A host imports the engine and gets the same pipeline. Nothing else needs to be running. No browser, no localhost port, no separate front end.
 - **Two commands to a working answer.** `kbcli index ./docs` then `kbcli`. Indexing is always explicit; startup never scans, never walks parent directories and never builds anything behind your back.
 - **One `.kbvec` file per directory.** Copy the folder and the index travels with it. No database to provision, migrate, back up or keep alive.
 - **No downloads to get started.** kbcli starts in `lite` mode: a zero-dependency in-process hashing embedder with no weights and no reranker. Switching to `pro` needs the multilingual embedding model (~450 MB); run `kbcli model download` to fetch it into `~/.kbcli/model/`. The `full` offline archive bundles both the `pro` weights and the legacy cross-encoder for air-gapped machines.
@@ -63,7 +63,7 @@ Schematic of the chat view (not a screenshot):
 - Four full-screen `bubbletea` + `bubbles` + `lipgloss` views with a theme that follows the terminal background (OSC 11, or `COLORFGBG`): a two-pane chat (conversation left, ranked evidence right; `ctrl+]` collapses the evidence pane), a master-detail settings screen (group rail + detail pane), an index confirmation dialog, and the first-run API key wizard.
 - Bilingual English / Simplified Chinese UI and prompts, selected by `language` (`en`|`zh`); English is byte-for-byte the original UI.
 - Per-workspace session memory at `~/.kbcli/sessions/<sha256(root)[:16]>.json` (mode `0600`): 4 fact categories (`user_decision`, `user_preference`, `project_context`, `open_question`), Jaccard dedup, cap eviction, history compaction, injected every round.
-- A settings catalog of exactly 52 fields in 8 groups (Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session), of which exactly 23 are numeric (`FieldInt` or `FieldFloat`), with sparse per-workspace overrides and an INDEX STALE banner driven by a version-2 build signature.
+- A settings catalog of exactly 60 fields in 8 groups (Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session), of which exactly 25 are numeric (`FieldInt` or `FieldFloat`), with sparse per-workspace overrides and an INDEX STALE banner driven by a version-2 build signature.
 
 ## Install
 
@@ -212,7 +212,7 @@ A Go host importing `github.com/ProjAnvil/kbcli/engine` gets the same downloader
 Global settings live in `~/.kbcli/config.yaml` (mode `0600`). Per-workspace overrides are sparse and live in `~/.kbcli/settings.json`: a workspace inherits `config.yaml` and overrides only the keys you set.
 
 ```sh
-kbcli config keys              # all 52 keys with group, type and range
+kbcli config keys              # all 60 keys with group, type and range
 kbcli config list              # effective values, secrets masked
 kbcli config get top_k
 kbcli config set top_k 9
@@ -325,7 +325,7 @@ Switching tabs never stops a running request. Every tab reserves one fixed cell 
 
 ### Settings screen
 
-`:settings` opens a master-detail view: a group rail on the left, a detail pane on the right. The catalog has exactly **52 fields** in **8 groups** — Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session — and exactly **23** of them are numeric (`FieldInt` or `FieldFloat`). Profile & Models is first so switching tiers shows the effective embedder/rerank stack and every forced change; LLM holds the chat credentials separately. Only fields you mark are written as sparse overrides; everything else keeps its global value. The **INDEX STALE** banner appears at the top when the loaded index was built with different index-affecting settings; press `r` (or `:reindex`) to rebuild in place.
+`:settings` opens a master-detail view: a group rail on the left, a detail pane on the right. The catalog has exactly **60 fields** in **8 groups** — Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session — and exactly **25** of them are numeric (`FieldInt` or `FieldFloat`). Profile & Models is first so switching tiers shows the effective embedder/rerank stack and every forced change; LLM holds the chat credentials separately. Only fields you mark are written as sparse overrides; everything else keeps its global value. The **INDEX STALE** banner appears at the top when the loaded index was built with different index-affecting settings; press `r` (or `:reindex`) to rebuild in place.
 
 ### Embedding models and reindexing
 

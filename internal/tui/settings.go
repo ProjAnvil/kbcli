@@ -16,7 +16,7 @@ import (
 )
 
 // settingsHelpLine is the footer shown on the settings screen.
-const settingsHelpLine = "up/down select · left/right adjust · enter toggle enum/bool · e edit text · x clear override · m switch Global/Workspace · s save and download · r reindex · esc back"
+const settingsHelpLine = "up/down select · left/right adjust · enter toggle enum/bool · e edit text · x clear override · m switch Global/Workspace · s save and download · r reindex · t test remote · esc back"
 
 // settingsSplitMinWidth is the terminal width below which the rail is dropped
 // and the original single-column list is used.
@@ -76,7 +76,7 @@ func (m *model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	key := msg.String()
-	if m.booting && (key == "s" || key == "r") {
+	if m.booting && (key == "s" || key == "r" || key == "t") {
 		return m, nil
 	}
 	// Commands are global: they work from either pane.
@@ -85,6 +85,8 @@ func (m *model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.saveSettings()
 	case "r":
 		return m, m.startReindex(screenSettings)
+	case "t":
+		return m, m.startRemoteTest()
 	case "m":
 		m.toggleMode()
 		return m, nil
@@ -111,7 +113,7 @@ func (m *model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.moveCursorInGroup(-1)
 	case "down", "j":
 		m.moveCursorInGroup(1)
-	// left/right stay the numeric nudge. 21 of the 40 fields are numeric, so
+	// left/right stay the numeric nudge. 25 of the 60 fields are numeric, so
 	// spending these keys on pane navigation would break the common action.
 	case "left", "h":
 		m.adjustField(-1)
@@ -135,7 +137,7 @@ func (m *model) updateSettings(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // the original key map, so narrow terminals lose no functionality.
 func (m *model) updateSettingsNarrow(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
-	if m.booting && (key == "s" || key == "r") {
+	if m.booting && (key == "s" || key == "r" || key == "t") {
 		return m, nil
 	}
 	switch key {
@@ -161,6 +163,8 @@ func (m *model) updateSettingsNarrow(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.saveSettings()
 	case "r":
 		return m, m.startReindex(screenSettings)
+	case "t":
+		return m, m.startRemoteTest()
 	}
 	return m, nil
 }
@@ -597,6 +601,46 @@ func (m *model) saveSettings() tea.Cmd {
 	draft := m.draft.Clone()
 	overrides := copyOverrides(m.overrideMark)
 	return settingsSaveCmd(m.opts, draft, m.info.Mode, overrides)
+}
+
+// remoteTestKinds lists every remote endpoint the draft enables. A remote
+// rerank endpoint is independent of the embedder, so both can be probed.
+func remoteTestKinds(draft *config.Config) []string {
+	if draft == nil {
+		return nil
+	}
+	var kinds []string
+	if draft.Embedder == config.ProviderRemote {
+		kinds = append(kinds, "embed")
+	}
+	if strings.TrimSpace(draft.RerankBaseURL) != "" {
+		kinds = append(kinds, "rerank")
+	}
+	return kinds
+}
+
+// startRemoteTest probes the configured remote components without saving the
+// draft. The probe runs in a tea.Cmd, so a slow endpoint never blocks render.
+func (m *model) startRemoteTest() tea.Cmd {
+	kinds := remoteTestKinds(m.draft)
+	if len(kinds) == 0 {
+		m.status = "no remote endpoint configured"
+		m.statusErr = nil
+		return nil
+	}
+	m.status = "testing remote models..."
+	m.statusErr = nil
+	return settingsTestCmd(m.opts, kinds)
+}
+
+func (m *model) onSettingsTested(msg settingsTestedMsg) {
+	if msg.err != nil {
+		m.statusErr = msg.err
+		m.status = ""
+		return
+	}
+	m.status = msg.status
+	m.statusErr = nil
 }
 
 func (m *model) onSettingsLoaded(msg settingsLoadedMsg) {

@@ -84,7 +84,7 @@ func strictStageError(stage StageName, cause error, modelNil bool) *Error {
 func staleIngestFields(stale []string) bool {
 	for _, field := range stale {
 		switch field {
-		case "embedder", "embed_model", "embed_domain":
+		case "embedder", "embed_model", "embed_domain", "embed_dim":
 		default:
 			return true
 		}

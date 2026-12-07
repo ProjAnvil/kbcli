@@ -97,6 +97,10 @@ type Options struct {
 	// :settings command reports that settings are unavailable.
 	LoadSettings SettingsLoadFunc
 	SaveSettings SettingsSaveFunc
+	// TestRemote probes one configured remote component, "embed" or "rerank".
+	// It returns one short status line and writes no index or setting. When
+	// nil the settings "t" key reports that the probe is unavailable.
+	TestRemote func(kind string) (string, error)
 	// IndexReport is non-nil only when the session started without a vector
 	// file. The confirmation screen is shown before any indexing happens.
 	IndexReport *scan.Report

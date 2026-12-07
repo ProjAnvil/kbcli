@@ -35,8 +35,21 @@ const (
 
 	ProviderLocal  = "local"
 	ProviderRembed = "rembed"
+	ProviderRemote = "remote"
 	AgentReact     = "react"
 	AgentDeep      = "deep"
+
+	// Remote embedding wire shapes. The engine reads the dialect only when
+	// the configured embedder is remote.
+	EmbedDialectOpenAI = "openai"
+	EmbedDialectCohere = "cohere"
+	EmbedDialectTEI    = "tei"
+
+	// Remote rerank wire shapes, shared with the engine retrieval package.
+	RerankDialectCohereV1 = retrieval.RerankDialectCohereV1
+	RerankDialectCohereV2 = retrieval.RerankDialectCohereV2
+	RerankDialectTEI      = retrieval.RerankDialectTEI
+	RerankDialectInfinity = retrieval.RerankDialectInfinity
 
 	ChatProviderOpenAI    = "openai"
 	ChatProviderAnthropic = "anthropic"
@@ -172,6 +185,20 @@ type Config struct {
 	RerankModel     string `yaml:"rerank_model" json:"rerank_model"`
 	RerankAPIKey    string `yaml:"rerank_api_key" json:"rerank_api_key"`
 	RerankModelPath string `yaml:"rerank_model_path" json:"rerank_model_path"`
+	RerankDialect   string `yaml:"rerank_dialect" json:"rerank_dialect"`
+	// RerankTimeoutSeconds bounds one remote rerank call. It is independent
+	// of TimeoutSeconds, which bounds the whole query.
+	RerankTimeoutSeconds int `yaml:"rerank_timeout_seconds" json:"rerank_timeout_seconds"`
+
+	// Remote embedding settings. They are used only when Embedder is remote.
+	// The transport values are never written into an index file or reported
+	// by the engine.
+	EmbedBaseURL        string `yaml:"embed_base_url" json:"embed_base_url"`
+	EmbedAPIKey         string `yaml:"embed_api_key" json:"embed_api_key"`
+	EmbedDim            int    `yaml:"embed_dim" json:"embed_dim"`
+	EmbedPrefixQuery    string `yaml:"embed_prefix_query" json:"embed_prefix_query"`
+	EmbedPrefixDocument string `yaml:"embed_prefix_document" json:"embed_prefix_document"`
+	EmbedDialect        string `yaml:"embed_dialect" json:"embed_dialect"`
 
 	// Query transform settings. Ported from Porto's query_transform.py.
 	KBLanguage       string `yaml:"kb_language" json:"kb_language"`
@@ -254,6 +281,9 @@ func Default() *Config {
 		RerankType:               RerankAikit,
 		RerankModel:              DefaultRerankModel,
 		RerankTopN:               5,
+		RerankDialect:            RerankDialectCohereV1,
+		RerankTimeoutSeconds:     15,
+		EmbedDialect:             EmbedDialectOpenAI,
 		KBLanguage:               KBLanguageAuto,
 		QueryTranslation:         QueryTranslationAuto,
 		QueryTransform:           TransformNone,
@@ -427,12 +457,16 @@ func profileEmbedder(index engine.IndexOptions) string {
 // ExcludeHidden is off: no config field controls it yet (decision A6).
 func (c *Config) signatureInput() index.SignatureInput {
 	return index.SignatureInput{
-		ChunkSize:     c.ChunkSize,
-		ChunkOverlap:  c.ChunkOverlap,
-		SectionSize:   c.SectionSize,
-		ChunkStrategy: c.ChunkStrategy,
-		Embedder:      c.Embedder,
-		EmbedModel:    c.EmbedModel,
+		ChunkSize:           c.ChunkSize,
+		ChunkOverlap:        c.ChunkOverlap,
+		SectionSize:         c.SectionSize,
+		ChunkStrategy:       c.ChunkStrategy,
+		Embedder:            c.Embedder,
+		EmbedModel:          c.EmbedModel,
+		EmbedDim:            c.EmbedDim,
+		EmbedDialect:        c.EmbedDialect,
+		EmbedPrefixQuery:    c.EmbedPrefixQuery,
+		EmbedPrefixDocument: c.EmbedPrefixDocument,
 	}
 }
 
@@ -478,6 +512,20 @@ func IndexAffectingChanges(before, after *Config) []string {
 	}
 	if before.EmbedModel != after.EmbedModel {
 		out = append(out, "embed_model")
+	}
+	// A remote model's width, dialect and prefixes change the vectors the
+	// index holds. Transport values (URL, key) do not, so they are absent.
+	if before.EmbedDim != after.EmbedDim {
+		out = append(out, "embed_dim")
+	}
+	if before.EmbedDialect != after.EmbedDialect {
+		out = append(out, "embed_dialect")
+	}
+	if before.EmbedPrefixQuery != after.EmbedPrefixQuery {
+		out = append(out, "embed_prefix_query")
+	}
+	if before.EmbedPrefixDocument != after.EmbedPrefixDocument {
+		out = append(out, "embed_prefix_document")
 	}
 	return out
 }
@@ -621,9 +669,39 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: unsupported chat_provider %q (want %q or %q)", c.ChatProvider, ChatProviderOpenAI, ChatProviderAnthropic)
 	}
 	switch c.Embedder {
-	case ProviderLocal, ProviderRembed:
+	case ProviderLocal, ProviderRembed, ProviderRemote:
 	default:
-		return fmt.Errorf("config: unsupported embedder %q (want %q or %q)", c.Embedder, ProviderLocal, ProviderRembed)
+		return fmt.Errorf("config: unsupported embedder %q (want %q, %q or %q)", c.Embedder, ProviderLocal, ProviderRembed, ProviderRemote)
+	}
+	if c.Embedder == ProviderRemote {
+		if strings.TrimSpace(c.EmbedBaseURL) == "" {
+			return fmt.Errorf("config: embed_base_url is required for the remote embedder")
+		}
+		if c.EmbedDim < 1 || c.EmbedDim > 8192 {
+			return fmt.Errorf("config: embed_dim must be 1..8192 for the remote embedder, got %d", c.EmbedDim)
+		}
+		switch c.EmbedDialect {
+		case EmbedDialectOpenAI, EmbedDialectCohere, EmbedDialectTEI:
+		default:
+			return fmt.Errorf("config: unsupported embed_dialect %q", c.EmbedDialect)
+		}
+		if strings.TrimSpace(c.EmbedModel) == "" {
+			return fmt.Errorf("config: embed_model is required for the remote embedder")
+		}
+		// A remote model has no token-level hidden states. The engine refuses
+		// the same combination at search time; refuse it here too, so the CLI
+		// and the TUI never save a setting that cannot run.
+		if c.RerankType == RerankLocalMaxSim {
+			return fmt.Errorf("config: local_maxsim is unavailable for a remote embedder")
+		}
+	}
+	switch c.RerankDialect {
+	case RerankDialectCohereV1, RerankDialectCohereV2, RerankDialectTEI, RerankDialectInfinity:
+	default:
+		return fmt.Errorf("config: unsupported rerank_dialect %q", c.RerankDialect)
+	}
+	if c.RerankTimeoutSeconds < 1 || c.RerankTimeoutSeconds > 600 {
+		return fmt.Errorf("config: rerank_timeout_seconds must be 1..600, got %d", c.RerankTimeoutSeconds)
 	}
 	switch c.Agent {
 	case AgentReact, AgentDeep:
@@ -899,6 +977,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.IntentProvider == "" {
 		c.IntentProvider = d.IntentProvider
+	}
+	if c.RerankDialect == "" {
+		c.RerankDialect = d.RerankDialect
+	}
+	if c.RerankTimeoutSeconds <= 0 {
+		c.RerankTimeoutSeconds = d.RerankTimeoutSeconds
+	}
+	if c.EmbedDialect == "" {
+		c.EmbedDialect = d.EmbedDialect
 	}
 	if c.Profile == "" {
 		c.Profile = d.Profile

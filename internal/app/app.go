@@ -844,7 +844,13 @@ func (a *App) TUI() error {
 		},
 		LoadSettings: a.LoadSettings,
 		SaveSettings: a.SaveSettings,
-		Preflight:    Preflight,
+		TestRemote: func(kind string) (string, error) {
+			a.mu.RLock()
+			cfg := a.cfg.Clone()
+			a.mu.RUnlock()
+			return TestRemote(context.Background(), cfg, kind)
+		},
+		Preflight: Preflight,
 		RunIndex: func(root string, progress func(tui.IndexProgress)) (int, error) {
 			out := ResolveIndexPath(root, "", a.cfg)
 			return a.BuildWithProgress(context.Background(), root, out, func(p Progress) {

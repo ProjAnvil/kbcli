@@ -441,6 +441,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case settingsSavedMsg:
 		return m, m.onSettingsSaved(msg)
 
+	case settingsTestedMsg:
+		m.onSettingsTested(msg)
+		return m, nil
+
 	case indexProgressMsg:
 		if m.screen == screenConfirm {
 			m.confirm.progress = msg.p

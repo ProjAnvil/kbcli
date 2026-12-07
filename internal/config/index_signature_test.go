@@ -284,3 +284,68 @@ func TestSignatureChangesReportsSortedFieldNames(t *testing.T) {
 		t.Errorf("legacy empty signature: want no change, got %v", got)
 	}
 }
+
+// remoteSignatureConfig is a valid custom-tier remote configuration. Its
+// transport values are set so the test can prove they never reach a signature.
+func remoteSignatureConfig() *config.Config {
+	c := config.Default()
+	c.Profile = config.ProfileCustom
+	c.Embedder = config.ProviderRemote
+	c.EmbedModel = "bge-m3"
+	c.EmbedDim = 1024
+	c.EmbedDialect = config.EmbedDialectOpenAI
+	c.EmbedPrefixQuery = "query: "
+	c.EmbedPrefixDocument = "passage: "
+	c.EmbedBaseURL = "http://127.0.0.1:1"
+	c.EmbedAPIKey = "secret-key"
+	return c
+}
+
+// A remote model's own attributes index-affect the file; its credentials do
+// not. SaveSettings uses this list to decide whether a rebuild is needed.
+func TestIndexAffectingChangesCoversRemoteModelAttributes(t *testing.T) {
+	before := remoteSignatureConfig()
+	cases := []struct {
+		name   string
+		change func(*config.Config)
+		want   string
+	}{
+		{"dimension", func(c *config.Config) { c.EmbedDim = 768 }, "embed_dim"},
+		{"dialect", func(c *config.Config) { c.EmbedDialect = config.EmbedDialectCohere }, "embed_dialect"},
+		{"query prefix", func(c *config.Config) { c.EmbedPrefixQuery = "" }, "embed_prefix_query"},
+		{"document prefix", func(c *config.Config) { c.EmbedPrefixDocument = "" }, "embed_prefix_document"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			after := before.Clone()
+			tc.change(after)
+			if got := config.IndexAffectingChanges(before, after); !slices.Contains(got, tc.want) {
+				t.Fatalf("IndexAffectingChanges = %v, want %q", got, tc.want)
+			}
+		})
+	}
+
+	creds := before.Clone()
+	creds.EmbedBaseURL = "http://127.0.0.1:2"
+	creds.EmbedAPIKey = "another-key"
+	if got := config.IndexAffectingChanges(before, creds); len(got) != 0 {
+		t.Fatalf("transport changes were reported as index-affecting: %v", got)
+	}
+}
+
+// The persisted build signature names the remote attributes but never the
+// endpoint or the key.
+func TestRemoteIndexSignatureHasNoTransportValues(t *testing.T) {
+	cfg := remoteSignatureConfig()
+	sig := cfg.IndexSignature()
+	for _, want := range []string{"embedder=remote", "embed_dim=1024", "embed_dialect=openai"} {
+		if !strings.Contains(sig, want) {
+			t.Fatalf("signature %q is missing %q", sig, want)
+		}
+	}
+	for _, secret := range []string{cfg.EmbedBaseURL, cfg.EmbedAPIKey} {
+		if strings.Contains(sig, secret) {
+			t.Fatalf("signature %q leaks a transport value", sig)
+		}
+	}
+}

@@ -221,7 +221,7 @@ var forcedByProfile = map[string]ruledFields{
 // a value no default and no profile forces, so a change is the profile's.
 var forceProbes = map[string]func(profile string) bool{
 	"embedder": func(p string) bool {
-		for _, named := range []string{ProviderLocal, ProviderRembed} {
+		for _, named := range []string{ProviderLocal, ProviderRembed, ProviderRemote} {
 			index, _, _ := engine.ApplyProfileOptions(engine.IndexOptions{Profile: engine.Profile(p), Embedder: named}, engine.QueryOptions{})
 			if index.Embedder != named {
 				return true

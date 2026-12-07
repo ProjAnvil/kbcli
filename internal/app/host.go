@@ -120,17 +120,45 @@ func EmbedCacheDir() string {
 // directory kbcli owns; the root downloader is injected because the engine is
 // a self-contained module. AllowDownload stays true for an explicit Index:
 // no question may download, and the commands check the model first.
-func (a *App) engineOptions() engine.Options { return sharedEngineOptions() }
+func (a *App) engineOptions() engine.Options { return sharedEngineOptions(a.cfg) }
 
-// sharedEngineOptions is the engine configuration of a headless host that
-// opens an engine without an App session, as SearchMany and AskMany do.
-func sharedEngineOptions() engine.Options {
-	return engine.Options{
+// remoteDescriptor builds the runtime descriptor of the configured remote
+// embedder. Static model attributes and transport values come from config;
+// nothing here is persisted into an index file.
+func remoteDescriptor(cfg *config.Config) embed.Descriptor {
+	return embed.Descriptor{
+		Provider:       embed.ProviderRemote,
+		Ref:            strings.TrimSpace(cfg.EmbedModel),
+		Dim:            cfg.EmbedDim,
+		Domain:         "v1",
+		QueryPrefix:    cfg.EmbedPrefixQuery,
+		DocumentPrefix: cfg.EmbedPrefixDocument,
+		Precision:      "fp32",
+		Provision:      embed.ProvisionRemote,
+		BaseURL:        cfg.EmbedBaseURL,
+		APIKey:         cfg.EmbedAPIKey,
+		Timeout:        time.Duration(cfg.TimeoutSeconds) * time.Second,
+		Dialect:        cfg.EmbedDialect,
+	}
+}
+
+// sharedEngineOptions is the engine configuration of a host. A remote
+// embedder is registered by ref and named as the current model, so the engine
+// loads it for an index header and compares stale fields against it. A nil or
+// non-remote config registers nothing.
+func sharedEngineOptions(cfg *config.Config) engine.Options {
+	opts := engine.Options{
 		CacheDir: EmbedCacheDir(), AllowDownload: true, Workers: 0,
 		ModelFetch:      FetchModel,
 		ModelStateFile:  downloadStatePath(),
 		ModelBundleRoot: executableDir(),
 	}
+	if cfg != nil && cfg.Embedder == config.ProviderRemote {
+		d := remoteDescriptor(cfg)
+		opts.RemoteEmbedders = map[string]embed.Descriptor{d.Ref: d}
+		opts.CurrentEmbedder = d
+	}
+	return opts
 }
 
 // embedModelRef is the neural model the configuration selects.
@@ -267,6 +295,8 @@ func queryOptions(cfg *config.Config) engine.QueryOptions {
 		RerankModelDir:       rerankModelDir(cfg),
 		RerankBaseURL:        cfg.RerankBaseURL,
 		RerankAPIKey:         cfg.RerankAPIKey,
+		RerankDialect:        cfg.RerankDialect,
+		RerankTimeout:        time.Duration(cfg.RerankTimeoutSeconds) * time.Second,
 		KBLanguage:           cfg.KBLanguage,
 		QueryTranslation:     cfg.QueryTranslation,
 		QueryTransform:       cfg.QueryTransform,

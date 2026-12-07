@@ -1,6 +1,7 @@
 package index
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"sort"
@@ -92,13 +93,21 @@ func (r *Revision) Sources() map[string]FileState {
 func (r *Revision) Root() string { return r.root }
 
 // Vector returns the k nearest live chunks by L2 distance, using emb for the
-// query. Score is 1/(1+dist): higher is better.
+// query. Score is 1/(1+dist): higher is better. It is the backward-compatible
+// form: no context and no request-scoped cache.
 func (r *Revision) Vector(emb embed.Embedder, query string, k int) ([]Hit, error) {
+	return r.VectorCtx(context.Background(), nil, emb, query, k)
+}
+
+// VectorCtx is Vector with a caller context and a request-scoped query cache.
+// A search creates one cache and passes it to every lane, so a retrieval
+// domain shared by several knowledge bases embeds its query once.
+func (r *Revision) VectorCtx(ctx context.Context, cache *QueryCache, emb embed.Embedder, query string, k int) ([]Hit, error) {
 	if k <= 0 {
 		k = defaultTopK
 	}
 	dim := emb.Dim()
-	qvec, err := embed.EmbedQuery(emb, query)
+	qvec, err := QueryVector(ctx, emb, cache, query)
 	if err != nil {
 		return nil, fmt.Errorf("index: embed query: %w", err)
 	}

@@ -1,10 +1,8 @@
 package app
 
 import (
-	"context"
 	"errors"
 
-	"github.com/ProjAnvil/kbcli/internal/embed"
 	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
@@ -16,31 +14,17 @@ type rootStore struct {
 }
 
 // openRootStore reads the payload of an index file and builds the view of its
-// root. Vectors are already in the file: the in-memory store only holds them.
+// root. Vectors are already in the file: the in-memory store only holds them,
+// at whatever width the header records. No model is loaded and no text is
+// re-embedded, so a remote index of any width stays intact.
 func openRootStore(path, root string) (*rootStore, error) {
 	h, chunks, states, err := index.ReadPayload(path)
 	if err != nil {
 		return nil, err
 	}
-	emb, err := embed.Load(context.Background(), indexLocalProvider, "", embed.LoadOptions{}, nil)
-	if err != nil {
-		return nil, err
-	}
-	mem := index.New(emb, root)
-	if err := mem.Add(chunks); err != nil {
-		return nil, err
-	}
-	for _, state := range states {
-		mem.SetSource(state)
-	}
-	mem.SetBuildSignature(h.BuildSignature)
-	mem.SetSourceTag(h.SourceTag)
+	mem := index.NewFromPayload(chunks, states, h, root)
 	return &rootStore{mem: mem}, nil
 }
-
-// indexLocalProvider is the provider of the hash embedder used only to hold
-// the vectors read from a file; it never downloads or embeds a new query here.
-const indexLocalProvider = "local"
 
 var errReadOnlyStore = errors.New("app: the index is owned by the engine; the host's store is read-only")
 

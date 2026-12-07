@@ -6,8 +6,14 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
 )
+
+// testRemote is the probe "config test" calls. It is a variable so CLI tests
+// can exercise the command without opening a socket in this package: the
+// golden CLI output test pins the process-wide proxy environment.
+var testRemote = app.TestRemote
 
 // configKeys returns the shared field catalog. Both "config list" and the
 // valid-key checks use this one source of truth so they can never drift.
@@ -144,6 +150,24 @@ func newConfigCmd(cfg *config.Config) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(setCmd, getCmd, listCmd, pathCmd, keysCmd)
+	// test probes one remote component without writing an index, changing a
+	// setting or provisioning a model. The host owns descriptor construction;
+	// the engine never resolves a URL that cfg did not provide.
+	testCmd := &cobra.Command{
+		Use:   "test <embed|rerank>",
+		Short: "Test a remote model endpoint",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			kind := strings.ToLower(strings.TrimSpace(args[0]))
+			status, err := testRemote(commandContext(cmd), cfg, kind)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), status)
+			return nil
+		},
+	}
+
+	cmd.AddCommand(setCmd, getCmd, listCmd, pathCmd, keysCmd, testCmd)
 	return cmd
 }

@@ -2,6 +2,7 @@ package index
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,12 +81,12 @@ func loadStore(path string, emb embed.Embedder) (Updater, error) {
 	}
 
 	// A differing build signature is intentionally NOT rejected here: whether
-	// a stale index needs rebuilding is decided at the app layer.
-	if h.Dim != uint32(emb.Dim()) {
-		return nil, fmt.Errorf("index: %s stores %d-dimensional vectors but embedder uses %d; run 'kbcli reindex'", path, h.Dim, emb.Dim())
-	}
-	if h.EmbedderVersion != emb.Version() {
-		return nil, fmt.Errorf("index was built with embedder %q but config uses %q; run 'kbcli reindex'", h.EmbedderVersion, emb.Version())
+	// a stale index needs rebuilding is decided at the app layer. Width and
+	// domain are validated together against the descriptor of the embedder
+	// the caller loaded for this header. A mismatch carries the typed
+	// sentinel so the engine reports INDEX_INCOMPATIBLE, not INDEX_FAILED.
+	if err := embed.DescriptorOf(emb).Validate(h.Dim, h.EmbedderVersion); err != nil {
+		return nil, fmt.Errorf("index: %s: %w; run 'kbcli reindex'", path, err)
 	}
 
 	payload, err := decodePayload(br)
@@ -130,6 +131,68 @@ func loadStore(path string, emb embed.Embedder) (Updater, error) {
 	s := &store{emb: emb}
 	s.mirror(rev)
 	return s, nil
+}
+
+// errPayloadReadOnly is why a store built from existing vectors refuses to
+// embed: it has no model and must never invent new vectors.
+var errPayloadReadOnly = errors.New("index: this store holds existing vectors and cannot embed")
+
+// payloadEmbedder carries only the width and the domain of an index that was
+// already built. It lets a read-only view hold vectors of any width without
+// loading a model or contacting a remote endpoint.
+type payloadEmbedder struct {
+	dim     int
+	version string
+}
+
+func (p payloadEmbedder) Dim() int        { return p.dim }
+func (p payloadEmbedder) Version() string { return p.version }
+func (p payloadEmbedder) Close() error    { return nil }
+func (p payloadEmbedder) Embed(string) ([]float32, error) {
+	return nil, errPayloadReadOnly
+}
+func (p payloadEmbedder) EmbedBatch([]string) ([][]float32, error) {
+	return nil, errPayloadReadOnly
+}
+
+// NewFromPayload builds a read-only in-memory store from chunks whose vectors
+// are already present and the header they were read from. It never calls an
+// embedder, so a remote index of any width can be viewed without a model or
+// an endpoint. Adding chunks or searching through it returns an error.
+func NewFromPayload(chunks []Chunk, sources []FileState, h Header, root string) Updater {
+	if chunks == nil {
+		chunks = []Chunk{}
+	}
+	byID := make(map[string]int, len(chunks))
+	removed := make([]bool, len(chunks))
+	texts := make([]string, len(chunks))
+	stateMap := make(map[string]FileState, len(sources))
+	totalLen := 0
+	for i, c := range chunks {
+		byID[c.ID] = i
+		texts[i] = chunkText(c)
+		totalLen += len(sparse.Tokenize(texts[i]))
+	}
+	for _, st := range sources {
+		stateMap[st.Path] = st
+	}
+	rev := &Revision{
+		num:             1,
+		chunks:          chunks,
+		byID:            byID,
+		sources:         stateMap,
+		removed:         removed,
+		live:            len(chunks),
+		totalLen:        totalLen,
+		sparse:          sparse.New().Add(texts),
+		root:            root,
+		embedderVersion: h.EmbedderVersion,
+		buildSignature:  h.BuildSignature,
+		sourceTag:       h.SourceTag,
+	}
+	s := &store{emb: payloadEmbedder{dim: int(h.Dim), version: h.EmbedderVersion}}
+	s.mirror(rev)
+	return s
 }
 
 // mirror installs rev as the published revision and refreshes the mirrors.

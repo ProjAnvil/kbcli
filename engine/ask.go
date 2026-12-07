@@ -203,7 +203,7 @@ func (e *Engine) Ask(ctx context.Context, req AskRequest, hooks Hooks) (Outcome,
 	}
 
 	// The index stage, as a Search's.
-	opened, stale, embedder, indexReport, err := e.openIndex(ctx, kb, req.Profile, hooks.OnStage)
+	opened, stale, embedder, indexReport, err := e.openIndex(ctx, kb, req.Profile, options, hooks.OnStage)
 	if err != nil {
 		return Outcome{}, err
 	}

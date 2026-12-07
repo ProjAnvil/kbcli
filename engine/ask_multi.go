@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ProjAnvil/kbcli/engine/agent"
+	"github.com/ProjAnvil/kbcli/engine/embed"
 	"github.com/ProjAnvil/kbcli/engine/retrieval"
 )
 
@@ -50,6 +51,13 @@ func (e *Engine) askMany(ctx context.Context, req AskRequest, hooks Hooks, optio
 		}
 		loaded[i], embedders[i] = kb, embedderAt{id: item.res.ID, emb: emb}
 	}
+	loadedEmbeds := make([]embed.Embedder, len(embedders))
+	for i := range embedders {
+		loadedEmbeds[i] = embedders[i].emb
+	}
+	if err := refuseLocalMaxSim(options, loadedEmbeds, resolved[0].ID); err != nil {
+		return Outcome{}, err
+	}
 
 	var sources []retrieval.Source
 	roots := make([]agent.Root, len(resolved))
@@ -64,7 +72,7 @@ func (e *Engine) askMany(ctx context.Context, req AskRequest, hooks Hooks, optio
 		if opened.store == nil || opened.ret == nil {
 			return Outcome{}, failed(res.ID, fmt.Errorf("the index of %s is no longer in memory", res.IndexPath))
 		}
-		stale, _, err := staleAgainst(req.Profile, opened.store)
+		stale, _, err := e.staleAgainst(req.Profile, opened.store)
 		if err != nil {
 			reportRefusedIndex(hooks.OnStage, err, start)
 			return Outcome{}, atStage(StageIndex, forKB(res.ID, err))

@@ -124,10 +124,11 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 		return KBStatus{}, err
 	}
 
-	// Unsearchable is only a file of another vector width, or of an embedder
-	// domain this kbcli does not know (spec §19 ruling 3). The width is judged
-	// from the header, because ReadPayload fails on it as a read error.
-	if h.Dim != embed.Dim {
+	// Unsearchable is a header whose width disagrees with the descriptor its
+	// own domain names, or a domain this kbcli cannot read (§19 ruling 3).
+	// Status is a header-and-payload read: it loads no model and opens no
+	// connection.
+	if _, err := headerDescriptor(h); err != nil {
 		st.State = KBIncompatible
 		return st, nil
 	}
@@ -152,7 +153,7 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 		st.Index.Revision = loadedRevision
 	}
 
-	st.Index.StaleFields = staleFields(h.BuildSignature, recorded, signature, want)
+	st.Index.StaleFields = staleFields(h.BuildSignature, h.EmbedderVersion, recorded, signature, want, e.currentDescriptor(want))
 	if len(st.Index.StaleFields) > 0 {
 		st.State = KBStale
 		return st, nil
@@ -177,6 +178,29 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 	return st, nil
 }
 
+// staleDescriptorFields names a remote model's own drift: a dimension or a
+// domain tag that changed since the index was built. The recorded domain is
+// parsed, so only a remote header can report these. A built-in provider has
+// no drift to report, and a zero current descriptor means the host supplied
+// no remote comparison target at all.
+func staleDescriptorFields(recordedDomain string, current embed.Descriptor) []string {
+	if current.Provider != embed.ProviderRemote || current.Version() == "" {
+		return nil
+	}
+	recorded, err := embed.ParseDomain(recordedDomain)
+	if err != nil || recorded.Provider != embed.ProviderRemote {
+		return nil
+	}
+	var fields []string
+	if recorded.Dim != current.Dim {
+		fields = append(fields, "embed_dim")
+	}
+	if recorded.Domain != current.Domain || recorded.Ref != current.Ref {
+		fields = append(fields, "embed_domain")
+	}
+	return fields
+}
+
 // staleFields names what differs between an index and what the request would
 // index with: every key of the stored signature, which is "" for a file that
 // records none, that changed, and embedder, or embed_model, when the recorded
@@ -186,7 +210,7 @@ func (e *Engine) statusOf(ctx context.Context, res resolvedKB, want resolvedInde
 // A signature that records nothing, as a version-1 file's does, reports no
 // change. The recorded domain is always there, so an embedder that differs is
 // still reported.
-func staleFields(stored string, recorded embedChoice, signature index.SignatureInput, want resolvedIndex) []string {
+func staleFields(stored, recordedDomain string, recorded embedChoice, signature index.SignatureInput, want resolvedIndex, current embed.Descriptor) []string {
 	fields := index.SignatureChanges(stored, signature)
 	switch {
 	case recorded.Provider != want.Embedder:
@@ -194,6 +218,7 @@ func staleFields(stored string, recorded embedChoice, signature index.SignatureI
 	case recorded.Model != want.EmbedModel:
 		fields = append(fields, "embed_model")
 	}
+	fields = append(fields, staleDescriptorFields(recordedDomain, current)...)
 	slices.Sort(fields)
 	return slices.Compact(fields)
 }

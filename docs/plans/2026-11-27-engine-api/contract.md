@@ -2,6 +2,11 @@
 
 This is the reference for names. A task that produces one of these declarations implements it exactly as written here; where a task's own text repeats a signature, this file wins. Values are final. The rulings of 2026-11-28 (spec §19) are applied.
 
+> Amendment: `docs/specs/2026-12-07-remote-model-descriptor-spec.md` reworks
+> `Options`, `IndexOptions`, `QueryOptions`, `ModelInfo` and the embedder
+> vocabulary for v0.7.0. Read both documents; the amendment wins where they
+> differ. The historical phase plans are unchanged.
+
 Import paths: `github.com/ProjAnvil/kbcli/engine`, `github.com/ProjAnvil/kbcli/engine/enginetest`, and `github.com/projanvil/langchain-golang/core/language` for `language.ChatModel`. The engine is a self-contained nested module in the kbcli checkout. The root product module remains `github.com/ProjAnvil/kbcli`; hosts import only the engine module and do not receive TUI dependencies.
 
 ## Engine, models and knowledge bases
@@ -23,6 +28,10 @@ type Options struct {
 	ModelFetch func(ctx context.Context, spec model.Spec, progress func(model.Progress)) error
 	ModelStateFile  string // cross-process progress file; "" disables query
 	ModelBundleRoot string // root of bundled offline models; "" = none
+	// RemoteEmbedders registers host-owned remote models by ref or domain key.
+	// CurrentEmbedder is the model the host would index with now.
+	RemoteEmbedders map[string]embed.Descriptor
+	CurrentEmbedder embed.Descriptor
 }
 
 func Open(opts Options) (*Engine, error)
@@ -30,8 +39,11 @@ func (e *Engine) Close() error
 func (e *Engine) Models() []ModelInfo
 
 type ModelInfo struct {
-	Provider  string    // "local" | "rembed"
+	Provider  string    // "local" | "rembed" | "remote"
 	Model     string    // the model ref; "" for the hash embedder
+	Dim       int       // vector width of this model
+	Domain    string    // retrieval-domain tag
+	Provision string    // "download" | "remote"
 	Precision string    // "hash" | "int8" | "fp32"
 	MaxTokens int       // input token limit; 0 when the provider has none
 	LoadedAt  time.Time
@@ -73,7 +85,7 @@ type IngestOptions struct {
 
 type IndexOptions struct {
 	Profile    Profile        // ProfileLite | ProfilePro | ProfileCustom; "" reads as ProfileLite (spec §5; ruling P59)
-	Embedder   string         // "local" | "rembed"; "" = the profile's default (spec §19 ruling 2, a new field beside Profile)
+	Embedder   string         // "local" | "rembed" | "remote"; "" = the profile's default (spec §19 ruling 2, a new field beside Profile)
 	EmbedModel string         // model ref for a neural embedder; "" = the default model
 	Ingest     *IngestOptions // nil = defaults
 	SourceTag  string         // the host's fingerprint of the folder; stamped into the index
@@ -221,6 +233,8 @@ type QueryOptions struct {
 	RerankModelDir       string
 	RerankBaseURL        string
 	RerankAPIKey         string
+	RerankDialect        string        // "cohere_v1" | "cohere_v2" | "tei" | "infinity"
+	RerankTimeout        time.Duration // 0 = 15s; independent of Timeout
 	KBLanguage           string
 	QueryTranslation     string
 	QueryTransform       string

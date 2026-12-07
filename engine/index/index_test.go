@@ -176,7 +176,7 @@ func TestLoadRejectsMismatchedEmbedders(t *testing.T) {
 			name:        "dim mismatch",
 			buildEmb:    newFakeEmbedder(3, "same", nil),
 			loadEmb:     newFakeEmbedder(4, "same", nil),
-			wantSubstrs: []string{"3-dimensional", "4"},
+			wantSubstrs: []string{"header width 3", "descriptor width 4", "run 'kbcli reindex'"},
 		},
 	}
 	for _, tc := range cases {

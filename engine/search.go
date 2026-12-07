@@ -139,7 +139,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) (SearchOutcome, 
 		return SearchOutcome{}, err
 	}
 
-	opened, stale, embedder, indexReport, err := e.openIndex(ctx, res, req.Profile, req.OnStage)
+	opened, stale, embedder, indexReport, err := e.openIndex(ctx, res, req.Profile, options, req.OnStage)
 	if err != nil {
 		return SearchOutcome{}, err
 	}
@@ -257,7 +257,7 @@ func checkRequest(request string, kbs int, field, text string, profile Profile, 
 // Its errors are the operation's own and name kb: those of load and of
 // staleAgainst as they are, INDEX_FAILED for an index that cannot be opened
 // for reading, and CANCELED for a ctx cancelled while the index was made ready.
-func (e *Engine) openIndex(ctx context.Context, kb resolvedKB, profile Profile, onStage func(StageReport)) (openIndex, []string, string, StageReport, error) {
+func (e *Engine) openIndex(ctx context.Context, kb resolvedKB, profile Profile, options QueryOptions, onStage func(StageReport)) (openIndex, []string, string, StageReport, error) {
 	start := time.Now()
 	loaded, err := e.load(kb)
 	if err != nil {
@@ -272,6 +272,9 @@ func (e *Engine) openIndex(ctx context.Context, kb resolvedKB, profile Profile, 
 	if err := canceled(ctx, kb.ID); err != nil {
 		return openIndex{}, nil, "", StageReport{}, err
 	}
+	if err := refuseLocalMaxSim(options, []embed.Embedder{loaded.emb}, kb.ID); err != nil {
+		return openIndex{}, nil, "", StageReport{}, err
+	}
 	opened, err := e.kbs.open(loaded)
 	if err != nil {
 		return openIndex{}, nil, "", StageReport{}, failed(kb.ID, fmt.Errorf("build the retriever of %s: %w", kb.IndexPath, err))
@@ -279,7 +282,7 @@ func (e *Engine) openIndex(ctx context.Context, kb resolvedKB, profile Profile, 
 	if opened.store == nil || opened.ret == nil {
 		return openIndex{}, nil, "", StageReport{}, failed(kb.ID, fmt.Errorf("the index of %s is no longer in memory", kb.IndexPath))
 	}
-	stale, embedder, err := staleAgainst(profile, opened.store)
+	stale, embedder, err := e.staleAgainst(profile, opened.store)
 	if err != nil {
 		return openIndex{}, nil, "", StageReport{}, atStage(StageIndex, forKB(kb.ID, err))
 	}
@@ -313,11 +316,10 @@ func peekIndex(res resolvedKB) (index.Header, error) {
 	if err != nil {
 		return index.Header{}, indexRefused(CodeIndexFailed, res.ID, err)
 	}
-	if h.Dim != embed.Dim {
-		return index.Header{}, indexRefused(CodeIndexIncompatible, res.ID,
-			fmt.Errorf("the index stores %d-dimensional vectors, and this kbcli searches %d", h.Dim, embed.Dim))
-	}
-	if _, err := recordedEmbedder(h); err != nil {
+	// A peek is a cheap pre-flight, not a full reader. It parses the domain
+	// the header itself records and checks that width against that
+	// descriptor: header bytes only, no model loaded and no connection.
+	if _, err := headerDescriptor(h); err != nil {
 		return index.Header{}, atStage(StageIndex, forKB(res.ID, err))
 	}
 	return h, nil
@@ -336,24 +338,27 @@ func (e *Engine) loadWith(res resolvedKB) (*loadedKB, embed.Embedder, error) {
 // loadHeader makes res ready from a header peekIndex has already checked.
 func (e *Engine) loadHeader(res resolvedKB, h index.Header) (*loadedKB, embed.Embedder, error) {
 	kb := e.kbs.get(res)
-	recorded, err := recordedEmbedder(h)
-	if err != nil {
-		return nil, nil, atStage(StageIndex, forKB(res.ID, err))
-	}
-	// A search loads only what is on disk and never downloads, whatever
-	// Options.AllowDownload says (spec §19 ruling 4): a question must not put
-	// kbcli on the network, so a recorded model that is not there is an error.
-	emb, _, err := e.embedderWith(recorded.Provider, recorded.Model, false)
+	// The header names the model. Static attributes are read from that
+	// domain, and transport credentials come only from Options. A search
+	// passes false: nothing is downloaded to satisfy a question (§19
+	// ruling 4). Remote inference is not a download.
+	emb, _, err := e.embedderFor(h.EmbedderVersion, false)
 	if err != nil {
 		var got *Error
 		if errors.As(err, &got) && got != nil && got.Code == CodeEngineClosed {
 			return nil, nil, err
 		}
+		// A domain this kbcli cannot read keeps INDEX_INCOMPATIBLE. Every
+		// other loader failure is MODEL_UNAVAILABLE, as before.
+		if errors.As(err, &got) && got != nil && got.Code == CodeIndexIncompatible {
+			return nil, nil, atStage(StageIndex, forKB(res.ID, err))
+		}
 		return nil, nil, atStage(StageIndex, unavailable(res.ID, err))
 	}
-	if emb.Version() != h.EmbedderVersion {
-		return nil, nil, indexRefused(CodeModelUnavailable, res.ID,
-			fmt.Errorf("the embedder loaded for the recorded domain %q reports the domain %q", h.EmbedderVersion, emb.Version()))
+	// The loaded embedder must report the domain the header names. This is
+	// the same ValidateDomain every full reader uses, not a second rule.
+	if err := embed.DescriptorOf(emb).ValidateDomain(h.EmbedderVersion); err != nil {
+		return nil, nil, indexRefused(CodeModelUnavailable, res.ID, err)
 	}
 	// The index already in memory is searched while the file on disk is the
 	// one it was saved to or loaded from. Any other file is read.
@@ -362,7 +367,7 @@ func (e *Engine) loadHeader(res resolvedKB, h index.Header) (*loadedKB, embed.Em
 	}
 	store, err := index.Load(res.IndexPath, emb)
 	if err != nil {
-		return nil, nil, indexRefused(CodeIndexFailed, res.ID, fmt.Errorf("read index %s: %w", res.IndexPath, err))
+		return nil, nil, indexLoadRefused(res.ID, res.IndexPath, err)
 	}
 	e.kbs.setLive(kb, store, emb)
 	return kb, emb, nil
@@ -382,7 +387,7 @@ func describes(header index.Header, store index.Store) bool {
 // would index with, which is the profile's own defaults: a search carries no
 // index options. It also returns the provider of the embedder recorded in the
 // index, for the retrieval settings.
-func staleAgainst(profile Profile, store index.Store) (stale []string, embedder string, err error) {
+func (e *Engine) staleAgainst(profile Profile, store index.Store) (stale []string, embedder string, err error) {
 	recorded, err := recordedEmbedderIn(store.EmbedderVersion())
 	if err != nil {
 		return nil, "", err
@@ -391,13 +396,33 @@ func staleAgainst(profile Profile, store index.Store) (stale []string, embedder 
 	if err != nil {
 		return nil, "", err
 	}
-	return staleFields(store.BuildSignature(), recorded, signature, want), recorded.Provider, nil
+	stale = staleFields(store.BuildSignature(), store.EmbedderVersion(), recorded,
+		signature, want, e.currentDescriptor(want))
+	return stale, recorded.Provider, nil
+}
+
+// currentDescriptor is what the host would index with now. A configured
+// remote descriptor wins; otherwise the profile's built-in choice is
+// described with the built-in width and domain, so stale comparison has a
+// well-defined target without a second source of truth.
+func (e *Engine) currentDescriptor(want resolvedIndex) embed.Descriptor {
+	if d := e.opts.CurrentEmbedder; d.Provider != "" {
+		return d
+	}
+	return embed.Descriptor{
+		Provider: want.Embedder, Ref: want.EmbedModel, Dim: embed.Dim,
+		Provision: embed.ProvisionDownload,
+	}
 }
 
 // searchedInfo is what a search reports of the index it searched. Everything
 // comes from that index itself, so the report cannot describe a revision other
 // than the one the hits came from; only the time is read from the file.
 func searchedInfo(res resolvedKB, opened openIndex, stale []string, options QueryOptions, notes []PolicyNote) IndexInfo {
+	// Effective reports query-time settings, never transport secrets. A
+	// rerank endpoint and its key are host-supplied credentials and must not
+	// reach a status report or --json output.
+	options.RerankBaseURL, options.RerankAPIKey = "", ""
 	info := IndexInfo{
 		KB:          res.ID,
 		Files:       len(opened.store.Sources()),
@@ -495,6 +520,8 @@ func retrievalSettings(q QueryOptions, embedder string) retrieval.Settings {
 		RerankModelDir:     q.RerankModelDir,
 		RerankBaseURL:      q.RerankBaseURL,
 		RerankAPIKey:       q.RerankAPIKey,
+		RerankDialect:      q.RerankDialect,
+		RerankTimeout:      q.RerankTimeout,
 		Language:           string(q.Language),
 		Timeout:            q.Timeout,
 		Embedder:           embedder,
@@ -546,6 +573,17 @@ func reportStage(onStage func(StageReport), report StageReport) {
 // could not be searched, and the stage was refused.
 func indexRefused(code Code, kb string, cause error) error {
 	return &Error{Code: code, Stage: StageIndex, KB: kb, Cause: cause}
+}
+
+// indexLoadRefused maps a failed index.Load to the contract's code. A
+// descriptor mismatch is INDEX_INCOMPATIBLE; any other read failure stays
+// INDEX_FAILED.
+func indexLoadRefused(kb, path string, err error) error {
+	code := CodeIndexFailed
+	if errors.Is(err, embed.ErrDescriptorMismatch) {
+		code = CodeIndexIncompatible
+	}
+	return indexRefused(code, kb, fmt.Errorf("read index %s: %w", path, err))
 }
 
 // atStage returns err with stage named on it when it is an *Error that names

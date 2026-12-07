@@ -262,6 +262,9 @@ func TestDomainVersionIsStatic(t *testing.T) {
 		{"rembed ref", ProviderRembed, "org/name", "rembed:org/name#v2"},
 		{"rembed ref is trimmed", ProviderRembed, " org/name ", "rembed:org/name#v2"},
 		{"rembed keeps the hf prefix", ProviderRembed, "hf:org/name", "rembed:hf:org/name#v2"},
+		// A remote domain belongs to its descriptor: the width and domain tag
+		// are host-supplied, so no static key can be derived from the ref.
+		{"remote has no static domain", ProviderRemote, "bge-m3", ""},
 		{"unknown provider has none", "sentence-transformers", "", ""},
 	}
 	states := []struct {

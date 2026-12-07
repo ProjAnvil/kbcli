@@ -33,14 +33,26 @@ type Options struct {
 	ModelStateFile string
 	// ModelBundleRoot is the root of bundled offline models. "" = none.
 	ModelBundleRoot string
+	// RemoteEmbedders supplies transport credentials for remote models, keyed
+	// by model ref. A host may also key an entry by a full domain string to
+	// register a historical descriptor explicitly. Never written to disk.
+	RemoteEmbedders map[string]embed.Descriptor
+	// CurrentEmbedder describes what the host would index with now. Index
+	// uses it as the default and Status/Search as the stale comparison
+	// target. It never chooses the embedder for a loaded file.
+	CurrentEmbedder embed.Descriptor
 }
 
 // ModelInfo describes one embedder the engine has loaded, as Models reports it.
+// It carries no transport value: BaseURL, APIKey and Client never appear here.
 type ModelInfo struct {
-	Provider  string // "local" | "rembed"
+	Provider  string // "local" | "rembed" | "remote"
 	Model     string // the model ref; "" for the hash embedder
 	Precision string // "hash" | "int8" | "fp32"
 	MaxTokens int    // input token limit; 0 when the provider has none
+	Dim       int    // vector width
+	Domain    string // retrieval-domain tag
+	Provision string // "download" | "remote" | "injected"
 	LoadedAt  time.Time
 }
 
@@ -73,10 +85,11 @@ type coldSources struct {
 	sources       []index.FileState
 }
 
-// embedKey identifies one loaded embedder: the provider it came from and the
-// model ref it was asked for. Model is empty for the local provider, which
-// takes none.
-type embedKey struct{ Provider, Model string }
+// embedKey identifies one loaded embedder. Built-in providers use Provider
+// and Model. Remote providers use Domain, the full retrieval-domain key, so
+// two descriptors with the same ref but a different width or domain never
+// share one loaded embedder.
+type embedKey struct{ Provider, Model, Domain string }
 
 // embedEntry is one loaded embedder and what Models reports about it.
 type embedEntry struct {
@@ -103,6 +116,15 @@ var defaultLoadEmbedder = func(provider, modelRef string, opts embed.LoadOptions
 // loadEmbedder builds an embedder for a provider and a model ref. It is a
 // package variable so that tests can stand in for the real loader.
 var loadEmbedder = defaultLoadEmbedder
+
+// defaultRemoteLoader builds a remote embedder from a complete descriptor.
+var defaultRemoteLoader = func(ctx context.Context, d embed.Descriptor) (embed.Embedder, error) {
+	return embed.LoadDescriptor(ctx, d)
+}
+
+// loadRemoteEmbedder is a package variable for the same reason as
+// loadEmbedder: a test can stand in without opening a connection.
+var loadRemoteEmbedder = defaultRemoteLoader
 
 // Open creates an engine configured by opts. A zero Workers, MaxOpenKBs or
 // IndexSlots takes its default: GOMAXPROCS, 8 and 1. A negative one is
@@ -218,6 +240,72 @@ func compareModelInfo(a, b ModelInfo) int {
 // not call this method: it calls embedderWith with false, which says why.
 func (e *Engine) embedder(provider, model string) (embed.Embedder, ModelInfo, error) {
 	return e.embedderWith(provider, model, e.opts.AllowDownload)
+}
+
+// descriptorFor resolves the model a file header names. Static attributes
+// come only from the header domain. Transport values come only from
+// Options.RemoteEmbedders. The result's Version equals the header domain by
+// construction, so a later configuration change cannot unsearch the file.
+func (e *Engine) descriptorFor(domain string) (embed.Descriptor, error) {
+	static, err := embed.ParseDomain(domain)
+	if err != nil {
+		return embed.Descriptor{}, &Error{Code: CodeIndexIncompatible, Cause: err}
+	}
+	if static.Provision != embed.ProvisionRemote {
+		return static, nil
+	}
+	entry, ok := e.opts.RemoteEmbedders[domain]
+	if !ok {
+		entry, ok = e.opts.RemoteEmbedders[static.Ref]
+	}
+	if !ok {
+		return embed.Descriptor{}, &Error{
+			Code:  CodeModelUnavailable,
+			Cause: fmt.Errorf("no remote model descriptor is registered for %q; restore the endpoint or run 'kbcli reindex'", static.Ref),
+		}
+	}
+	merged := static
+	merged.BaseURL, merged.APIKey = entry.BaseURL, entry.APIKey
+	merged.Timeout, merged.Client = entry.Timeout, entry.Client
+	merged.Dialect, merged.MaxTokens = entry.Dialect, entry.MaxTokens
+	merged.QueryPrefix, merged.DocumentPrefix = entry.QueryPrefix, entry.DocumentPrefix
+	merged.Precision = entry.Precision
+	return merged, nil
+}
+
+// embedderFor loads the embedder for a full retrieval-domain key. Search and
+// Update call it with the header's domain, never with the current config.
+// A registry miss is MODEL_UNAVAILABLE: no download and no silent fallback.
+func (e *Engine) embedderFor(domain string, allowDownload bool) (embed.Embedder, ModelInfo, error) {
+	d, err := e.descriptorFor(domain)
+	if err != nil {
+		return nil, ModelInfo{}, err
+	}
+	if d.Provision != embed.ProvisionRemote {
+		return e.embedderWith(d.Provider, d.Ref, allowDownload)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.checkOpen(); err != nil {
+		return nil, ModelInfo{}, err
+	}
+	key := embedKey{Domain: domain}
+	if entry, ok := e.embedders[key]; ok {
+		return entry.emb, entry.info, nil
+	}
+	emb, err := loadRemoteEmbedder(context.Background(), d)
+	if err != nil {
+		return nil, ModelInfo{}, &Error{Code: CodeModelUnavailable, Cause: err}
+	}
+	if e.closed.Load() {
+		_ = emb.Close()
+		return nil, ModelInfo{}, &Error{Code: CodeEngineClosed}
+	}
+	info := newModelInfo(d.Provider, d.Ref, emb, time.Now())
+	info.Dim, info.Domain, info.Provision = d.Dim, d.Domain, string(d.Provision)
+	e.embedders[key] = &embedEntry{emb: emb, info: info}
+	return emb, info, nil
 }
 
 // embedderWith is embedder with the download flag named by the caller in place

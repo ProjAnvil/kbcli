@@ -25,6 +25,10 @@ type SignatureInput struct {
 	ChunkStrategy                        string
 	ExcludeHidden                        bool
 	Embedder, EmbedModel                 string
+	// Remote model attributes. They are appended only for a remote embedder,
+	// so a local or rembed index keeps its historical signature.
+	EmbedDim                                            int
+	EmbedDialect, EmbedPrefixQuery, EmbedPrefixDocument string
 }
 
 // Signature is the Porto SPLITTER_VERSION equivalent: a stable, readable
@@ -50,6 +54,16 @@ func Signature(in SignatureInput) string {
 	// hashing indexes keep their existing signature and are not reported stale.
 	if in.Embedder == embed.ProviderRembed {
 		parts = append(parts, "embed_domain="+embed.RembedDomainVersion)
+	}
+	// A remote model's width, dialect and prefixes change the vectors an
+	// index holds. Append them only for remote, so every existing local and
+	// rembed index keeps its signature and stays searchable.
+	if in.Embedder == embed.ProviderRemote {
+		parts = append(parts,
+			"embed_dim="+strconv.Itoa(in.EmbedDim),
+			"embed_dialect="+in.EmbedDialect,
+			"embed_prefix_query="+in.EmbedPrefixQuery,
+			"embed_prefix_document="+in.EmbedPrefixDocument)
 	}
 	// Hidden files were always indexed before this option existed, so an
 	// index built without the key means off and must not be reported stale.

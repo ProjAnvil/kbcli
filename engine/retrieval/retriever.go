@@ -88,12 +88,12 @@ func (r *retriever) lanes() []lane {
 
 // rawLane searches one knowledge base with one query: vector, BM25 or hybrid
 // fused with today's weights and cut to candK.
-func rawLane(l lane, s Settings, q string, candK int, searchNanos *atomic.Int64) ([]index.Hit, error) {
+func rawLane(ctx context.Context, cache *index.QueryCache, l lane, s Settings, q string, candK int, searchNanos *atomic.Int64) ([]index.Hit, error) {
 	start := time.Now()
 	defer func() { searchNanos.Add(int64(time.Since(start))) }()
 	vectorSearch := func() ([]index.Hit, error) {
 		if l.emb != nil {
-			return l.rev.Vector(l.emb, q, candK)
+			return l.rev.VectorCtx(ctx, cache, l.emb, q, candK)
 		}
 		if l.searcher != nil {
 			return l.searcher.Search(q, candK)
@@ -124,7 +124,7 @@ func rawLane(l lane, s Settings, q string, candK int, searchNanos *atomic.Int64)
 // searchLists runs every lane of ls for q, at most s.Workers at a time, and
 // returns their lists in source order. Results are tagged with their source's
 // ID whenever one source cannot be told apart from another by chunk ID alone.
-func searchLists(ctx context.Context, s Settings, ls []lane, q string, candK int, searchNanos *atomic.Int64) ([][]index.Hit, error) {
+func searchLists(ctx context.Context, cache *index.QueryCache, s Settings, ls []lane, q string, candK int, searchNanos *atomic.Int64) ([][]index.Hit, error) {
 	results := make([][]index.Hit, len(ls))
 	errs := make([]error, len(ls))
 	workers := s.Workers
@@ -143,7 +143,7 @@ func searchLists(ctx context.Context, s Settings, ls []lane, q string, candK int
 				errs[i] = err
 				return
 			}
-			hits, err := rawLane(l, s, q, candK, searchNanos)
+			hits, err := rawLane(ctx, cache, l, s, q, candK, searchNanos)
 			results[i], errs[i] = hits, err
 		}(i, l)
 	}
@@ -165,9 +165,9 @@ func searchLists(ctx context.Context, s Settings, ls []lane, q string, candK int
 
 // rawFor binds one set of sources into the single-list raw search that the
 // transforms and the fuse-back steps use.
-func rawFor(s Settings, ls []lane, candK int, searchNanos *atomic.Int64) func(context.Context, string) ([]index.Hit, error) {
+func rawFor(cache *index.QueryCache, s Settings, ls []lane, candK int, searchNanos *atomic.Int64) func(context.Context, string) ([]index.Hit, error) {
 	return func(ctx context.Context, q string) ([]index.Hit, error) {
-		lists, err := searchLists(ctx, s, ls, q, candK, searchNanos)
+		lists, err := searchLists(ctx, cache, s, ls, q, candK, searchNanos)
 		if err != nil {
 			return nil, err
 		}
@@ -289,7 +289,10 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 	// the search phase spends outside them is the transform. The total is a
 	// sum: lanes may run concurrently.
 	var searchNanos atomic.Int64
-	allRaw := rawFor(s, ls, candK, &searchNanos)
+	// One request-scoped cache: lanes of the same retrieval domain share a
+	// query vector, so a multi-KB search calls a remote embedder once.
+	queryCache := index.NewQueryCache()
+	allRaw := rawFor(queryCache, s, ls, candK, &searchNanos)
 
 	var runs []Run
 	meta := CondenseMeta{Original: query}
@@ -350,7 +353,7 @@ func (r *retriever) Run(ctx context.Context, s Settings, in Input) (Result, erro
 				}
 			}
 			var groupTransform Run
-			list, err := transformedSearch(ctx, gq, history, transformCfg, r.complete, rawFor(s, group.lanes, candK, &searchNanos), &groupTransform)
+			list, err := transformedSearch(ctx, gq, history, transformCfg, r.complete, rawFor(queryCache, s, group.lanes, candK, &searchNanos), &groupTransform)
 			if err != nil {
 				searchErr = err
 			}

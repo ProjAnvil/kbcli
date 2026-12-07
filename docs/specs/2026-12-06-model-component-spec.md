@@ -30,6 +30,11 @@ CLI and TUI behaviour does not change.
 
 This is a breaking change to the engine API. Target release: `v0.6.0`.
 
+`model.Spec` is a pure download specification. It deliberately carries no
+runtime capability: dimension, endpoint and credentials belong to
+`embed.Descriptor` (see `2026-12-07-remote-model-descriptor-spec.md`).
+Invariants 1 and 5 below stay in force.
+
 ### Invariants (not negotiable)
 
 1. A question never downloads. `Search`, `Ask`, `Update` and `Status` pass
