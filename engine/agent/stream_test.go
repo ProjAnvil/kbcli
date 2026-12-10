@@ -139,8 +139,8 @@ func TestAskStreamFallsBackOnStreamStartError(t *testing.T) {
 	if answer != "invoke answer" {
 		t.Fatalf("answer = %q, want the Invoke fallback", answer)
 	}
-	if len(got) != 0 {
-		t.Fatalf("deltas on failed stream = %q", got)
+	if len(got) != 1 || got[0] != "invoke answer" {
+		t.Fatalf("deltas on failed stream = %q, want the Invoke answer as one delta", got)
 	}
 	if len(hits) != 2 || stub.invokeCalls != 1 {
 		t.Fatalf("hits=%d invokeCalls=%d, want 2/1", len(hits), stub.invokeCalls)
@@ -179,8 +179,8 @@ func TestAskStreamUsesTerminalMessageWithoutDeltas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AskStream: %v", err)
 	}
-	if answer != "terminal only" || len(got) != 0 {
-		t.Fatalf("answer=%q deltas=%q", answer, got)
+	if answer != "terminal only" || len(got) != 1 || got[0] != "terminal only" {
+		t.Fatalf("answer=%q deltas=%q, want the terminal answer delivered as one delta", answer, got)
 	}
 	if stub.invokeCalls != 0 {
 		t.Fatal("Invoke must not run when the terminal event carries the answer")
@@ -230,8 +230,11 @@ func TestAskStreamDirectKeepsShortAnswer(t *testing.T) {
 	if answer != "Hello there" || len(hits) != 0 {
 		t.Fatalf("direct answer/hits = %q/%d", answer, len(hits))
 	}
-	if len(got) != 0 || stub.streamCalls != 0 || stub.invokeCalls != 0 {
-		t.Fatal("direct route must not start the streaming or invoke path")
+	if len(got) != 1 || got[0] != "Hello there" {
+		t.Fatalf("direct deltas = %q, want the answer as one delta", got)
+	}
+	if stub.streamCalls != 0 || stub.invokeCalls != 0 {
+		t.Fatal("direct route must not start the agent's streaming or invoke path")
 	}
 }
 

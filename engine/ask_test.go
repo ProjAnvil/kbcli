@@ -744,8 +744,8 @@ func TestAskMatchesTheOldRunner(t *testing.T) {
 		if out.Answer != "the answer by invoke" || out.Status != StatusAnswered {
 			t.Errorf("Ask returned %q as %s, want the Invoke answer as %s", out.Answer, out.Status, StatusAnswered)
 		}
-		if deltas != 0 || model.callCount() != 1 || model.call(t, 0).streamed {
-			t.Errorf("deltas = %d and the calls are %+v, want none and one unstreamed call: a stream that cannot start fails open to Invoke", deltas, model.calls)
+		if deltas != 1 || model.callCount() != 1 || model.call(t, 0).streamed {
+			t.Errorf("deltas = %d and the calls are %+v, want one delta and one unstreamed call: a stream that cannot start fails open to Invoke", deltas, model.calls)
 		}
 	})
 

@@ -70,6 +70,14 @@ type ToolEvent struct {
 // kb_search call adds to it; OnTool as the tools run; and OnDelta and OnReset
 // as the answer streams, a tool round's events coming after the reset that
 // drops its preamble.
+//
+// OnDelta is the single delivery channel of the answer text, whatever intent
+// the router chose and whatever fallback ran. When OnDelta is set, the
+// concatenation of its deltas after the OnReset calls equals Outcome.Answer:
+// the direct route streams one completion, the grounded routes stream their
+// generation, and the refusal and the extractive fallbacks deliver their
+// whole text as one delta. A host can therefore render a live answer without
+// knowing which route produced it.
 type Hooks struct {
 	OnStage    func(StageReport)
 	OnEvidence func([]Hit)

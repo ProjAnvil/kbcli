@@ -97,6 +97,14 @@ func SearchMany(ctx context.Context, cfg *config.Config, dirs []string, query st
 // the whole outcome: one evidence list, the KBs in request order, and the
 // answer diagnostics, without the TUI's session memory.
 func AskMany(ctx context.Context, cfg *config.Config, dirs []string, question string) (engine.Outcome, error) {
+	return AskManyWithHooks(ctx, cfg, dirs, question, engine.Hooks{})
+}
+
+// AskManyWithHooks is AskMany with streaming hooks. Every intent route and
+// every fallback delivers its answer text through hooks.OnDelta, so the
+// headless CLI streams one answer over several knowledge bases as it does
+// over one.
+func AskManyWithHooks(ctx context.Context, cfg *config.Config, dirs []string, question string, hooks engine.Hooks) (engine.Outcome, error) {
 	kbs, err := multiKBs(cfg, dirs)
 	if err != nil {
 		return engine.Outcome{}, err
@@ -109,5 +117,5 @@ func AskMany(ctx context.Context, cfg *config.Config, dirs []string, question st
 	return e.Ask(ctx, engine.AskRequest{
 		KBs: kbs, Question: question, Model: buildModel(cfg), IntentModel: intentModel(cfg),
 		Profile: engine.Profile(cfg.Profile), Options: queryOptions(cfg), Policy: engine.PolicyLenient,
-	}, engine.Hooks{})
+	}, hooks)
 }

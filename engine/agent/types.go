@@ -74,6 +74,10 @@ type StreamAnswerer interface {
 // StreamHooks carries the delivery callbacks for one streamed answer.
 // OnReset asks the consumer to discard text already delivered for a model
 // round that turned out to be a tool-call round. It is optional.
+//
+// OnDelta is not limited to the agent's generation. When it is set, every
+// intent route and every fallback delivers its answer text through it, so a
+// host sees one stream for the whole answer.
 type StreamHooks struct {
 	OnDelta func(string)
 	OnReset func()

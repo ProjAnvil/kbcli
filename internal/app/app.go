@@ -560,6 +560,31 @@ func (a *App) Ask(ctx context.Context, history []agent.Turn, question string) (s
 	return runner.Ask(ctx, history, question)
 }
 
+// AskStreamHooked answers one question and delivers the answer text through
+// hooks. It is the headless CLI's streaming entry point: the engine streams
+// every intent route and every fallback, so the CLI needs no route of its
+// own. A runner without streaming support still delivers its answer as one
+// delta, so the caller sees the same stream either way.
+func (a *App) AskStreamHooked(ctx context.Context, history []agent.Turn, question string, hooks agent.StreamHooks) (string, []index.Hit, error) {
+	a.mu.RLock()
+	runner := a.runner
+	a.mu.RUnlock()
+	if runner == nil {
+		return "", nil, errors.New("no kbcli index found; run 'kbcli index <dir>' first")
+	}
+	if hooked, ok := runner.(agent.HookedStreamAnswerer); ok {
+		return hooked.AskStreamHooked(ctx, history, question, hooks)
+	}
+	if streamed, ok := runner.(agent.StreamAnswerer); ok {
+		return streamed.AskStream(ctx, history, question, hooks.OnDelta)
+	}
+	answer, hits, err := runner.Ask(ctx, history, question)
+	if err == nil && hooks.OnDelta != nil && answer != "" {
+		hooks.OnDelta(answer)
+	}
+	return answer, hits, err
+}
+
 // Search returns ranked evidence without invoking the agent. The engine runs
 // the same retrieval pipeline the chat TUI uses, so every query-time knob
 // applies to `kbcli search` as well.

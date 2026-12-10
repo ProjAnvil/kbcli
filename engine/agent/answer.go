@@ -151,6 +151,10 @@ type AnswerRunner interface {
 	// fails falls back to Invoke only when AnswerOptions.RetryStream is set
 	// and the caller did not cancel.
 	//
+	// When OnDelta is set, the answer text of every intent route and of every
+	// fallback is delivered through it. The deltas after the resets rebuild
+	// the Answer of the result.
+	//
 	// The only error is that of a ctx that was cancelled: a classifier, a
 	// retrieval or a model that fails falls open to a deterministic answer,
 	// which Meta says in Reason.
@@ -357,23 +361,103 @@ func reportedTools(tools []coretools.Tool, report func(name, input, phase string
 // that does not.
 type answerFunc func(context.Context, []messages.Message) (string, error)
 
+// streamState tracks the text delivered through a stream's hooks. Every
+// answer path, including the intent routes and the deterministic fallbacks,
+// hands its text to these hooks. The concatenation of the deltas after the
+// resets therefore rebuilds the answer Run returns.
+type streamState struct {
+	inner     StreamHooks
+	delivered bool
+	text      strings.Builder
+}
+
+// hooks wraps the caller's hooks so every delta and reset updates the state.
+func (s *streamState) hooks() StreamHooks {
+	return StreamHooks{
+		OnDelta: func(delta string) {
+			if delta == "" {
+				return
+			}
+			s.delivered = true
+			s.text.WriteString(delta)
+			if s.inner.OnDelta != nil {
+				s.inner.OnDelta(delta)
+			}
+		},
+		OnReset: func() {
+			s.delivered = false
+			s.text.Reset()
+			if s.inner.OnReset != nil {
+				s.inner.OnReset()
+			}
+		},
+	}
+}
+
+// streaming reports whether the caller asked for answer text as deltas.
+func (s *streamState) streaming() bool { return s.inner.OnDelta != nil }
+
+// reset drops text already delivered before a deterministic answer replaces
+// it. It does nothing when no text was delivered.
+func (s *streamState) reset() {
+	if !s.delivered {
+		return
+	}
+	s.delivered = false
+	s.text.Reset()
+	if s.inner.OnReset != nil {
+		s.inner.OnReset()
+	}
+}
+
+// emit delivers one whole answer text that a non-streamed path produced.
+func (s *streamState) emit(text string) {
+	if text == "" || s.inner.OnDelta == nil {
+		return
+	}
+	s.delivered = true
+	s.text.WriteString(text)
+	s.inner.OnDelta(text)
+}
+
+// reconcile makes the delivered text equal final. A provider can report a
+// result text that differs from its deltas; the consumer then sees a reset
+// and the final answer as one delta. Without a stream there is nothing to do.
+func (s *streamState) reconcile(final string) {
+	if s.inner.OnDelta == nil || s.text.String() == final {
+		return
+	}
+	s.reset()
+	s.emit(final)
+}
+
 // Run implements AnswerRunner.
 func (a *answer) Run(ctx context.Context, history []Turn, question string, stream StreamHooks) (AnswerResult, error) {
+	// The tracker makes OnDelta the one delivery channel of the answer text,
+	// whatever route produced it. Every path hands its text to the tracked
+	// hooks, so the deltas a host sees rebuild the answer Run returns.
+	track := &streamState{inner: stream}
+	wrapped := track.hooks()
 	if a.woca != nil {
 		fn := func(ctx context.Context, msgs []messages.Message) (string, error) {
-			answer, err := a.woca.answer(ctx, msgs, stream, a.deliver)
+			answer, err := a.woca.answer(ctx, msgs, wrapped, a.deliver)
 			if err != nil && ctx.Err() == nil && a.opts.RetryStream {
-				return a.woca.answer(ctx, msgs, StreamHooks{}, a.deliver)
+				track.reset()
+				fallback, retryErr := a.woca.answer(ctx, msgs, StreamHooks{}, a.deliver)
+				if retryErr == nil {
+					track.emit(fallback)
+				}
+				return fallback, retryErr
 			}
 			return answer, err
 		}
-		return a.run(ctx, history, question, fn)
+		return a.run(ctx, history, question, track, fn)
 	}
 	if stream.OnDelta == nil && stream.OnReset == nil {
-		return a.run(ctx, history, question, a.invokeAnswer)
+		return a.run(ctx, history, question, track, a.invokeAnswer)
 	}
-	return a.run(ctx, history, question, func(ctx context.Context, msgs []messages.Message) (string, error) {
-		answer, err := a.streamAnswer(ctx, msgs, stream)
+	return a.run(ctx, history, question, track, func(ctx context.Context, msgs []messages.Message) (string, error) {
+		answer, err := a.streamAnswer(ctx, msgs, wrapped)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
@@ -381,7 +465,12 @@ func (a *answer) Run(ctx context.Context, history []Turn, question string, strea
 			if !a.opts.RetryStream {
 				return "", err
 			}
-			return a.invokeAnswer(ctx, msgs)
+			track.reset()
+			fallback, retryErr := a.invokeAnswer(ctx, msgs)
+			if retryErr == nil {
+				track.emit(fallback)
+			}
+			return fallback, retryErr
 		}
 		return answer, nil
 	})
@@ -532,7 +621,15 @@ func modelHasToolCalls(m *messages.Message) bool {
 // The answer keeps no memory of its own (ruling 9): it never opens a session,
 // never extracts facts and never writes a turn. The host's conversation memory
 // arrives in AnswerOptions.Context and stands where the session block stood.
-func (a *answer) run(ctx context.Context, history []Turn, question string, answerFn answerFunc) (AnswerResult, error) {
+func (a *answer) run(ctx context.Context, history []Turn, question string, track *streamState, answerFn answerFunc) (result AnswerResult, retErr error) {
+	// Whatever route produced the answer, the text delivered through the
+	// stream hooks must rebuild it. reconcile repairs the rare provider whose
+	// result text differs from its deltas.
+	defer func() {
+		if retErr == nil {
+			track.reconcile(result.Answer)
+		}
+	}()
 	turns := make([]retrieval.Turn, 0, len(history))
 	for _, t := range history {
 		turns = append(turns, retrieval.Turn{Role: t.Role, Content: t.Content})
@@ -581,7 +678,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		hits := []index.Hit{}
 		a.publish(hits)
 		genRun.Ran = "model"
-		answer := a.answerDirect(ctx, question, qLang)
+		answer := a.answerDirect(ctx, question, qLang, track)
 		if err := ctx.Err(); err != nil {
 			return AnswerResult{Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, err
 		}
@@ -626,6 +723,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 	if err != nil {
 		genRun.Ran, genRun.Err = "extractive", err
 		answer := fallbackAnswer(hits, fmt.Errorf("agent: retrieve evidence: %w", err), qLang)
+		track.emit(answer)
 		meta.Degraded, meta.Reason = true, "retrieval_failed"
 		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
 	}
@@ -638,6 +736,7 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 			key = "answer.no_evidence_zh"
 		}
 		answer := qLang.T(key)
+		track.emit(answer)
 		meta.Degraded, meta.Reason = true, "no_evidence"
 		return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
 	}
@@ -690,6 +789,8 @@ func (a *answer) run(ctx context.Context, history []Turn, question string, answe
 		// The note of the fallback is in the configured language, as it
 		// always was; the refusal and the retrieval fallback use the answer's.
 		answer = fallbackAnswer(hits, invokeErr, lang)
+		track.reset()
+		track.emit(answer)
 		meta.Degraded, meta.Reason = true, "llm_failed"
 	}
 	return AnswerResult{Answer: answer, Hits: hits, Meta: meta, Intent: intentRun, Generation: genRun, LimitReached: limitReached, ActiveLang: string(qLang)}, nil
@@ -706,10 +807,11 @@ func (a *answer) activeLanguage() i18n.Lang {
 
 // answerDirect answers a greeting or smalltalk message without retrieval. The
 // intent provider's model serves this call, as it does the routing: the
-// IntentModel when the options name one, and the Model otherwise. A failed
-// call degrades to a fixed greeting so the TUI never shows an error for a
-// "hello".
-func (a *answer) answerDirect(ctx context.Context, question string, lang i18n.Lang) string {
+// IntentModel when the options name one, and the Model otherwise. It streams
+// through the model's Stream when the caller asked for deltas, and falls back
+// to one Invoke when that model cannot stream. A failed call degrades to a
+// fixed greeting so the TUI never shows an error for a "hello".
+func (a *answer) answerDirect(ctx context.Context, question string, lang i18n.Lang, track *streamState) string {
 	key := "intent.direct_en"
 	fallback := "intent.fallback_en"
 	if lang == i18n.LangZh {
@@ -720,13 +822,85 @@ func (a *answer) answerDirect(ctx context.Context, question string, lang i18n.La
 		model = a.opts.Model
 	}
 	if model == nil {
-		return lang.T(fallback)
+		text := lang.T(fallback)
+		track.emit(text)
+		return text
 	}
-	answer, err := CompleteWith(model)(ctx, lang.T(key), question)
+	system := lang.T(key)
+	if track.streaming() {
+		if stream := StreamWith(model); stream != nil {
+			text, err := stream(ctx, system, question, track.hooks())
+			if err == nil && strings.TrimSpace(text) != "" {
+				return text
+			}
+			track.reset()
+		}
+	}
+	answer, err := CompleteWith(model)(ctx, system, question)
 	if err != nil || strings.TrimSpace(answer) == "" {
-		return lang.T(fallback)
+		text := lang.T(fallback)
+		track.emit(text)
+		return text
 	}
-	return strings.TrimSpace(answer)
+	text := strings.TrimSpace(answer)
+	track.emit(text)
+	return text
+}
+
+// StreamCompleteFunc streams one completion through hooks and returns the
+// full text. It is the streaming counterpart of retrieval.CompleteFunc.
+type StreamCompleteFunc func(ctx context.Context, system, user string, hooks StreamHooks) (string, error)
+
+// StreamWith adapts a chat model into a streaming completion. It uses the
+// model's Stream method, so a provider that serves server-sent events
+// delivers incremental text. A model without a working stream returns an
+// error; the caller then falls back to CompleteWith. When a stream fails
+// after it delivered text, StreamWith calls hooks.OnReset so the consumer
+// drops the partial text before a fallback is delivered.
+func StreamWith(model language.ChatModel) StreamCompleteFunc {
+	if model == nil {
+		return nil
+	}
+	return func(ctx context.Context, system, user string, hooks StreamHooks) (string, error) {
+		msgs := []messages.Message{messages.System(system), messages.Human(user)}
+		stream, err := model.Stream(ctx, msgs)
+		if err != nil {
+			return "", fmt.Errorf("agent: stream completion: %w", err)
+		}
+		defer stream.Close()
+
+		var b strings.Builder
+		delivered := false
+		drop := func() {
+			if delivered && hooks.OnReset != nil {
+				hooks.OnReset()
+			}
+			delivered = false
+		}
+		for {
+			chunk, ok, err := stream.Next(ctx)
+			if err != nil {
+				drop()
+				return "", err
+			}
+			if !ok {
+				break
+			}
+			if chunk.Content == "" {
+				continue
+			}
+			b.WriteString(chunk.Content)
+			if hooks.OnDelta != nil {
+				hooks.OnDelta(chunk.Content)
+				delivered = true
+			}
+		}
+		if strings.TrimSpace(b.String()) == "" {
+			drop()
+			return "", errors.New("agent: stream completion returned empty content")
+		}
+		return b.String(), nil
+	}
 }
 
 // CompleteWith adapts a chat model into the single completion function the

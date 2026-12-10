@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,14 +13,16 @@ import (
 	"github.com/ProjAnvil/kbcli/internal/agent"
 	"github.com/ProjAnvil/kbcli/internal/app"
 	"github.com/ProjAnvil/kbcli/internal/config"
-	"github.com/ProjAnvil/kbcli/internal/index"
 )
 
-// newAskCmd builds the headless "kbcli ask" command. It writes only the answer
-// to stdout unless --json is set; diagnostics always go to stderr in text mode.
+// newAskCmd builds the headless "kbcli ask" command. In text mode it writes
+// the answer to stdout as it is generated, one delta at a time, whatever
+// intent route the engine chose. --json writes one envelope and --no-stream
+// writes the answer in one write; diagnostics always go to stderr.
 func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 	var jsonOut bool
 	var explain bool
+	var noStream bool
 	cmd := &cobra.Command{
 		Use:   "ask <question>",
 		Short: "Answer a question from the index without the TUI",
@@ -33,10 +37,32 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 			var hits []searchHit
 			var meta agent.AnswerMeta
 			effective := cfg
+
+			// Streaming is a property of the answer, not of the intent route.
+			// The engine delivers the text of every route and every fallback
+			// through OnDelta, so the CLI renders one live answer to stdout.
+			w := cmd.OutOrStdout()
+			var stream *answerStream
+			if !jsonOut && !noStream {
+				stream = newAnswerStream(w)
+			}
+			var onDelta func(string)
+			var onReset func()
+			if stream != nil {
+				onDelta, onReset = stream.onDelta, stream.onReset
+			}
+			endStream := func(err error) error {
+				if stream != nil && stream.delivered {
+					fmt.Fprintln(w)
+				}
+				return err
+			}
+
 			if len(g.dirs()) > 1 {
-				out, err := app.AskMany(commandContext(cmd), cfg, g.dirs(), question)
+				out, err := app.AskManyWithHooks(commandContext(cmd), cfg, g.dirs(), question,
+					engine.Hooks{OnDelta: onDelta, OnReset: onReset})
 				if err != nil {
-					return exitError(askExitCode(err), modelError(cfg, fmt.Errorf("ask: %w", err)))
+					return endStream(exitError(askExitCode(err), modelError(cfg, fmt.Errorf("ask: %w", err))))
 				}
 				answer, meta = out.Answer, engineMeta(out.Meta)
 				for i, h := range out.Hits {
@@ -49,13 +75,12 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 				if err != nil {
 					return exitError(3, err)
 				}
-				var askedHits []index.Hit
-				var askErr error
-				answer, askedHits, askErr = a.Ask(commandContext(cmd), nil, question)
+				askedAnswer, askedHits, askErr := a.AskStreamHooked(commandContext(cmd), nil, question,
+					agent.StreamHooks{OnDelta: onDelta, OnReset: onReset})
 				if askErr != nil {
-					return exitError(askExitCode(askErr), modelError(cfg, fmt.Errorf("ask: %w", askErr)))
+					return endStream(exitError(askExitCode(askErr), modelError(cfg, fmt.Errorf("ask: %w", askErr))))
 				}
-				meta = a.LastMeta()
+				answer, meta = askedAnswer, a.LastMeta()
 				effective = a.Config()
 				for i, h := range askedHits {
 					hits = append(hits, searchHit{
@@ -86,13 +111,16 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 				Hits:          make([]searchHit, 0, len(hits)),
 			}
 			payload.Hits = append(payload.Hits, hits...)
-			out := cmd.OutOrStdout()
 			if jsonOut {
-				enc := json.NewEncoder(out)
+				enc := json.NewEncoder(w)
 				enc.SetIndent("", "  ")
 				return enc.Encode(payload)
 			}
-			fmt.Fprintln(out, answer)
+			if stream != nil {
+				stream.finish(answer)
+			} else {
+				fmt.Fprintln(w, answer)
+			}
 			if explain {
 				errOut := cmd.ErrOrStderr()
 				fmt.Fprintf(errOut, "profile=%s embedder=%s rerank=%s intent=%s translated=%t degraded=%t\n",
@@ -107,7 +135,78 @@ func newAskCmd(cfg *config.Config, g *globals) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "print a stable JSON envelope for tool consumers")
 	cmd.Flags().BoolVar(&explain, "explain", false, "print retrieval diagnostics to stderr")
+	cmd.Flags().BoolVar(&noStream, "no-stream", false, "print the answer in one write instead of streaming it")
 	return cmd
+}
+
+// answerStream renders one streamed answer to w. It writes every delta as it
+// arrives, whatever intent route produced it, and clears a tool-round
+// preamble on a reset. finish makes the written text equal the full answer
+// the host reported, so a caller never sees the answer twice.
+type answerStream struct {
+	w         io.Writer
+	terminal  bool
+	live      strings.Builder
+	delivered bool
+	deltas    int
+}
+
+func newAnswerStream(w io.Writer) *answerStream {
+	return &answerStream{w: w, terminal: isTerminalWriter(w)}
+}
+
+func (s *answerStream) onDelta(d string) {
+	if d == "" {
+		return
+	}
+	s.delivered = true
+	s.deltas++
+	s.live.WriteString(d)
+	fmt.Fprint(s.w, d)
+}
+
+func (s *answerStream) onReset() {
+	if !s.delivered {
+		return
+	}
+	// A tool round made the text already written a preamble. Clear the line
+	// on a terminal; separate it on a pipe, which cannot erase.
+	if s.terminal {
+		fmt.Fprint(s.w, "\r\033[2K")
+	} else {
+		fmt.Fprint(s.w, "\n")
+	}
+	s.live.Reset()
+}
+
+func (s *answerStream) finish(answer string) {
+	if !s.delivered {
+		fmt.Fprintln(s.w, answer)
+		return
+	}
+	// The engine's contract makes the live text the answer. Repair a tail if
+	// a host ever reports a different one.
+	liveText := s.live.String()
+	if !strings.HasPrefix(answer, liveText) {
+		fmt.Fprint(s.w, answer)
+	} else if tail := strings.TrimPrefix(answer, liveText); tail != "" {
+		fmt.Fprint(s.w, tail)
+	}
+	if !strings.HasSuffix(answer, "\n") {
+		fmt.Fprintln(s.w)
+	}
+}
+
+// isTerminalWriter reports whether w is a character device. A live answer
+// clears a discarded tool-round preamble with an ANSI erase on a terminal;
+// a pipe cannot erase, so it gets a newline instead.
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 func askExitCode(err error) int {

@@ -160,7 +160,7 @@ bodies, so treat the numbers as a regression signal, not an answer-quality
 score. `kbcli search --json` prints the same ranked hits as a stable JSON
 array for tool consumers.
 
-`kbcli ask` is the headless answer command. Use `--json` for a stable envelope containing the answer, ranked hits, active profile, intent route, detected query language, detected KB language, translation diagnostics and degradation reason. stdout carries only the answer or JSON; diagnostics go to stderr with `--explain`. Exit codes are `0` success, `2` config error, `3` no index, `4` LLM failure and `5` retrieval failure.
+`kbcli ask` is the headless answer command. In text mode it streams the answer to stdout as the model produces it, for every intent route and every fallback. Use `--no-stream` to print the answer in one write. Use `--json` for a stable envelope containing the answer, ranked hits, active profile, intent route, detected query language, detected KB language, translation diagnostics and degradation reason; JSON is always one object. stdout carries only the answer or JSON; diagnostics go to stderr with `--explain`. Exit codes are `0` success, `2` config error, `3` no index, `4` LLM failure and `5` retrieval failure.
 
 ### Retrieval profiles
 

@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-11
+
+A patch release that makes streaming answer text a property of the engine and
+of the CLI, not of one intent route. `engine.Hooks.OnDelta` now carries the
+answer of every intent and every deterministic fallback, and `kbcli ask`
+writes those deltas to stdout as they arrive. The index format, the settings
+catalog and the Go host API are unchanged.
+
+### Added
+
+- Streaming answer text is a property of the engine and of the CLI, not of one
+  intent route. `engine.Hooks.OnDelta` delivers the answer of every intent
+  (`direct`, `rag`, `quick_rag`, `deep_rag`) and of every deterministic
+  fallback. The deltas after the `OnReset` calls rebuild `Outcome.Answer`.
+- The direct route streams its completion through `ChatModel.Stream`. A model
+  that cannot stream falls back to one `Invoke` and delivers the answer as one
+  delta. New `agent.StreamWith` exposes the streaming completion helper.
+- `kbcli ask` streams the answer to stdout in text mode by default. `--json`
+  stays one envelope and `--no-stream` writes the answer in one write. The
+  multi-knowledge-base path uses the same stream.
+- `App.AskStreamHooked` and `app.AskManyWithHooks` are the host entry points
+  that carry streaming hooks to the engine.
+
+### Fixed
+
+- A streaming generation that fell back to `Invoke` no longer leaves the live
+  transcript empty. A provider whose result text differs from its deltas is
+  reconciled with a reset and one final delta.
+- A canceled request no longer prints a fallback answer from the headless CLI.
+
 ## [0.8.1] - 2026-12-11
 
 A patch release that makes the WoCA engine the default at every layer and

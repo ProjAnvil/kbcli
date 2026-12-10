@@ -154,7 +154,7 @@ kbcli config set api_key sk-...
 
 `kbcli eval` 不依赖外部服务。它输出 `recall@1`、`recall@k`、MRR 与 p50/p95 查询延迟。不需要 API key、标注数据或模型下载。请用它在自己的语料上对比检索配置。查询来自块正文，所以召回率偏高。请把数字当作回归信号，不要当作回答质量分数。`kbcli search --json` 输出稳定的 JSON 数组，供工具消费。
 
-`kbcli ask` 是无界面回答命令。加 `--json` 后输出稳定 envelope，包含回答、命中列表、当前 profile、意图路由、查询语言、KB 语言、翻译诊断和降级原因。stdout 只有回答或 JSON；`--explain` 时诊断写到 stderr。退出码：`0` 成功、`2` 配置错误、`3` 无索引、`4` LLM 失败、`5` 检索失败。
+`kbcli ask` 是无界面回答命令。文本模式下，回答按生成逐块流式写到 stdout。所有意图路由和降级路径都走流式。加 `--no-stream` 可一次性输出回答。加 `--json` 后输出稳定 envelope，包含回答、命中列表、当前 profile、意图路由、查询语言、KB 语言、翻译诊断和降级原因。JSON 始终一次性写出。stdout 只有回答或 JSON。`--explain` 时诊断写到 stderr。退出码：`0` 成功、`2` 配置错误、`3` 无索引、`4` LLM 失败、`5` 检索失败。
 
 ### 检索模式
 
