@@ -5,4 +5,4 @@ use (
 	./engine
 )
 
-replace github.com/ProjAnvil/kbcli/engine v0.8.1 => ./engine
+replace github.com/ProjAnvil/kbcli/engine v0.8.2 => ./engine
