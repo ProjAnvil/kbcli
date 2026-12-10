@@ -60,7 +60,7 @@ func TestHooksAreNeverConcurrent(t *testing.T) {
 		streamSay("done [1]", "done "),
 	}}
 	req := askRequest(kb, model)
-	req.Options = QueryOptions{IntentMode: IntentOff}
+	req.Options = QueryOptions{Agent: AgentReact, IntentMode: IntentOff}
 	out, err := e.Ask(context.Background(), req, Hooks{
 		OnStage:    func(StageReport) { hook() },
 		OnEvidence: func([]Hit) { hook() },

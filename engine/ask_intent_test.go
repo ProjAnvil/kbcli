@@ -31,7 +31,7 @@ func TestDeepRAGNeverConstructsClassifier(t *testing.T) {
 	t.Cleanup(func() { newClassifier = original })
 
 	req := askRequest(kb, model)
-	req.Options = QueryOptions{IntentMode: IntentDeepRAG}
+	req.Options = QueryOptions{Agent: AgentReact, IntentMode: IntentDeepRAG}
 	out := mustAsk(t, e, req, Hooks{})
 	if out.Status != StatusAnswered || out.Answer != "a grounded answer" {
 		t.Errorf("Ask = %s/%q, want %s/%q", out.Status, out.Answer, StatusAnswered, "a grounded answer")
@@ -51,7 +51,7 @@ func TestDeepRAGStageReportsDeepRAG(t *testing.T) {
 	e := mustOpen(t, Options{})
 	kb := askDocs(t, e)
 	req := askRequest(kb, enginetest.NewModel().Default("a grounded answer"))
-	req.Options = QueryOptions{IntentMode: IntentDeepRAG}
+	req.Options = QueryOptions{Agent: AgentReact, IntentMode: IntentDeepRAG}
 
 	out := mustAsk(t, e, req, Hooks{})
 	st := stageNamed(t, out.Stages, StageIntent)
@@ -81,7 +81,7 @@ func TestStrictIntentRuleFails(t *testing.T) {
 	e := mustOpen(t, Options{})
 	kb := askDocs(t, e)
 	req := askRequest(kb, intentFailingModel())
-	req.Options = QueryOptions{} // adaptive, so a failed model routes by rule
+	req.Options = QueryOptions{Agent: AgentReact} // adaptive, so a failed model routes by rule
 	req.Policy = PolicyStrict
 
 	out, err := e.Ask(context.Background(), req, Hooks{})
@@ -97,7 +97,7 @@ func TestLenientIntentRuleFallsBack(t *testing.T) {
 	e := mustOpen(t, Options{})
 	kb := askDocs(t, e)
 	req := askRequest(kb, intentFailingModel())
-	req.Options = QueryOptions{} // adaptive
+	req.Options = QueryOptions{Agent: AgentReact} // adaptive
 	out := mustAsk(t, e, req, Hooks{})
 
 	if out.Status != StatusDegraded || out.Answer != "a grounded answer" {

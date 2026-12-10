@@ -395,7 +395,7 @@ func withQueryDefaults(in QueryOptions) QueryOptions {
 		in.Language = LangEn
 	}
 	if in.Agent == "" {
-		in.Agent = AgentReact
+		in.Agent = AgentWoca
 	}
 	if in.MaxToolRounds <= 0 {
 		in.MaxToolRounds = 50

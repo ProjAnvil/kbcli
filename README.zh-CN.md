@@ -27,7 +27,7 @@
 | 项目 | 用途 |
 | --- | --- |
 | [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | 直接依赖的 Go 模块：`github.com/projanvil/langchain-golang v0.16.2`。它为所有 agent 提供模型适配层、消息类型与工具接口。`react` 与 `deep` 两种 agent 还用它的 `langgraph/prebuilt` 与 `deepagents` 运行图。`internal/ingest/markdown.go` 用 `core/documents` 和 `textsplitters` 切分 Markdown。 |
-| [WoCA](https://github.com/ProjAnvil/WoCA) | 直接依赖的 Go 模块：`github.com/projanvil/woca/engine v0.2.3`。默认的 `woca` agent 通过它的 host plane 运行：`RunWithMessages`、`WithTools`、`WithStreamDeltas` 与工具生命周期事件。模型、检索工具与 grounding prompt 仍由宿主提供。 |
+| [WoCA](https://github.com/ProjAnvil/WoCA) | 直接依赖的 Go 模块：`github.com/projanvil/woca/engine v0.2.4`。默认的 `woca` agent 通过它的 host plane 运行：`RunWithMessages`、`WithTools`、`WithStreamDeltas` 与工具生命周期事件。模型、检索工具与 grounding prompt 仍由宿主提供。 |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto 是 Python 项目，不是 Go 依赖。`kbcli` 把它的 RAG 算法移植成 Go。`internal/retrieval` 包含 BM25、加权 RRF、查询变换、重排与引用。`internal/intent` 实现意图路由。`internal/session` 实现工作区事实与摘要记忆。 |
 
 其他外部依赖见 `go.mod`。模型下载器遵循 rembed hub 包的文件布局（Apache-2.0）；kbcli 采用 MIT 许可证，移植代码附带相应声明。

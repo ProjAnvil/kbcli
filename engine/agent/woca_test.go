@@ -222,3 +222,26 @@ func TestWocaAnswerCanceledContext(t *testing.T) {
 		t.Fatal("answer accepted a cancelled context")
 	}
 }
+
+// TestNewAnswerDefaultsToWoca checks that a host that names no agent gets the
+// woca backend, matching the engine's zero-value QueryOptions default.
+func TestNewAnswerDefaultsToWoca(t *testing.T) {
+	opts := answerOptions(&fakeRetriever{hits: makeHits(1)})
+	opts.Model = language.NewFakeChatModel()
+	opts.Agent = ""
+
+	runner, err := NewAnswer(opts)
+	if err != nil {
+		t.Fatalf("NewAnswer: %v", err)
+	}
+	a, ok := runner.(*answer)
+	if !ok {
+		t.Fatalf("NewAnswer returned %T, want *answer", runner)
+	}
+	if a.woca == nil {
+		t.Fatal("NewAnswer with an empty Agent built a langchain agent, want the woca backend")
+	}
+	if a.opts.Agent != agentWoca {
+		t.Errorf("Normalized Agent = %q, want %q", a.opts.Agent, agentWoca)
+	}
+}

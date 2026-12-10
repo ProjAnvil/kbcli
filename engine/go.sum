@@ -20,8 +20,8 @@ github.com/projanvil/langchain-golang v0.16.2 h1:lgHlS3Kyvi7BtiDIjecHgNWZq5UwQZy
 github.com/projanvil/langchain-golang v0.16.2/go.mod h1:JGzZlwer2R1kcM5Ll6TFNbc5Z0txLBg1m/EEKmF0C/I=
 github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite v0.3.9 h1:Z+CDpe0WASrCGtljY7sZXVdAGKgAbwgJ4dJ9tOqdvbg=
 github.com/projanvil/langchain-golang/langgraph/checkpoint/sqlite v0.3.9/go.mod h1:vLE6QxCCi0qNcXndaE6rrnH3Y36rymmjZfGjcCXAjqg=
-github.com/projanvil/woca/engine v0.2.3 h1:qQVJ+Nw34Wr2bROVUG5sjobabUzFRHALxCud/F1LHr8=
-github.com/projanvil/woca/engine v0.2.3/go.mod h1:fjJLuOd/7O/Ff1787XtcsDqYrFB4HPeSabujHeG+Z00=
+github.com/projanvil/woca/engine v0.2.4 h1:Zxm+vw5SO3nHqHXB61ZhaQ6kW7kXxVINsjp5SSWrS6I=
+github.com/projanvil/woca/engine v0.2.4/go.mod h1:fjJLuOd/7O/Ff1787XtcsDqYrFB4HPeSabujHeG+Z00=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
 github.com/rostamlabs/rembed v0.3.0 h1:V0KjiI69fgks2xZWj3TSTuPpAgvH2JMqsjB5UG0y8zY=

@@ -201,7 +201,7 @@ func askRequest(kb KB, model language.ChatModel) AskRequest {
 		Question: "what is the retry policy?",
 		Model:    model,
 		Policy:   PolicyLenient,
-		Options:  QueryOptions{IntentMode: IntentOff},
+		Options:  QueryOptions{Agent: AgentReact, IntentMode: IntentOff},
 	}
 }
 
@@ -301,7 +301,7 @@ func TestAskAnswered(t *testing.T) {
 		say(answer),
 	}}
 	req := askRequest(kb, model)
-	req.Options = QueryOptions{}
+	req.Options = QueryOptions{Agent: AgentReact}
 	out := mustAsk(t, e, req, Hooks{})
 
 	if out.Status != StatusAnswered || out.Answer != answer {
@@ -1094,7 +1094,7 @@ func TestAskOutcomeCarriesTheAnswerMeta(t *testing.T) {
 		say(answer),
 	}}
 	req := askRequest(kb, model)
-	req.Options = QueryOptions{}
+	req.Options = QueryOptions{Agent: AgentReact}
 	out := mustAsk(t, e, req, Hooks{})
 
 	const wantReason = "the question is complex"
@@ -1148,5 +1148,31 @@ func TestAskOutcomeMetaMapsAgentDiagnostics(t *testing.T) {
 	}
 	if got := answerMetaFrom(in); got != want {
 		t.Errorf("answerMetaFrom(%+v) = %+v, want %+v", in, got, want)
+	}
+}
+
+// TestAskDefaultsToWocaAgent checks that a zero QueryOptions.Agent resolves to
+// woca, and that woca asks the model to stream its answer.
+func TestAskDefaultsToWocaAgent(t *testing.T) {
+	stubLoader(t, nil)
+	e := mustOpen(t, Options{})
+	kb := askDocs(t, e)
+
+	const answer = "The retry policy waits 200 milliseconds [1]."
+	model := &askModel{rounds: []askRound{
+		streamSay(answer, "The retry policy ", "waits 200 milliseconds [1]."),
+	}}
+	req := askRequest(kb, model)
+	req.Options = QueryOptions{IntentMode: IntentOff}
+	if req.Options.Agent != "" {
+		t.Fatalf("the test request names Agent %q, want the zero value", req.Options.Agent)
+	}
+
+	out := mustAsk(t, e, req, Hooks{})
+	if out.Status != StatusAnswered || out.Answer != answer {
+		t.Errorf("Ask returned %q as %s, want %q as %s", out.Answer, out.Status, answer, StatusAnswered)
+	}
+	if got := model.call(t, 0); !got.streamed {
+		t.Error("the default agent called Invoke, want the woca graph to call Stream")
 	}
 }

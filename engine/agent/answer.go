@@ -88,7 +88,7 @@ type AnswerOptions struct {
 	// returns an error result to the model; an empty list keeps today's fixed
 	// skip lists (ledger ruling P84).
 	FSDeny []string
-	// Agent is "react", "deep" or "woca"; "" keeps the legacy react path.
+	// Agent is "woca", "react" or "deep"; "" resolves to woca.
 	Agent string
 	// MaxIterations caps a model round and a tools round for the react and
 	// woca agents. The deep agent is not given it.
@@ -163,6 +163,9 @@ type AnswerRunner interface {
 // NewAnswer builds the agent and the tools of one answer over opts. It fails
 // when opts carry no Model or no Retriever, or name an agent there is none of.
 func NewAnswer(opts AnswerOptions) (AnswerRunner, error) {
+	if opts.Agent == "" {
+		opts.Agent = agentWoca
+	}
 	if opts.Model == nil {
 		return nil, errors.New("agent: answer options carry no Model")
 	}

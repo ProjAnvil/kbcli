@@ -36,7 +36,7 @@ var queryDefaults = QueryOptions{
 	CondenseEnabled:      Bool(true),
 	IntentMode:           "adaptive",
 	Language:             "en",
-	Agent:                "react",
+	Agent:                "woca",
 	MaxToolRounds:        50,
 	Timeout:              120 * time.Second,
 }

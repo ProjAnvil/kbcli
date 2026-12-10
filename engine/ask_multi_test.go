@@ -12,7 +12,7 @@ import (
 func multiAsk(kbs []KB, model *askModel) AskRequest {
 	return AskRequest{
 		KBs: kbs, Question: "retry policy", Model: model, Policy: PolicyLenient,
-		Options: QueryOptions{IntentMode: IntentOff},
+		Options: QueryOptions{Agent: AgentReact, IntentMode: IntentOff},
 	}
 }
 
