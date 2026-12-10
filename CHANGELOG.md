@@ -7,6 +7,106 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
+A minor release that changes the default answer agent. `kbcli ask` and the TUI
+chat window now run on the [WoCA engine](https://github.com/ProjAnvil/WoCA)
+host plane (`github.com/projanvil/woca/engine v0.2.3`). The host still owns the
+chat model, the retrieval tools, the grounding prompt and the citation ledger.
+`react` and `deep` remain available through the `agent` setting. No embedding
+domain changed, so a `.kbvec` file does not need a rebuild.
+
+### Added
+
+- `agent=woca`, backed by the WoCA engine host plane. The adapter in
+  `engine/agent/woca.go` calls `RunWithMessages` with the complete host message
+  slice, registers only `kb_search` and the filesystem tools through
+  `WithoutBuiltinTools` and `HostTool(..., CatRead)`, and maps
+  `WithStreamDeltas` events to `OnDelta` and `OnReset`.
+- `AgentWoca` in the engine query options and `config.AgentWoca` in the host
+  config. `validateQueryEnums` and `Config.Validate` accept the new value.
+- The `agent` field of the settings catalog accepts `woca`. The CLI
+  `config set` and `settings set` commands, the TUI settings screen and the
+  catalog golden file stay in sync.
+- `WithMaxToolRounds` maps the host's `max_iterations` onto the WoCA graph. A
+  `max_rounds_reached` result becomes `*langgraph/types.GraphRecursionError`,
+  so the existing `LimitReached` diagnostic keeps working.
+- A stream-failure fallback: when `RetryStream` is set, a failed woca turn
+  retries without stream hooks, matching the react agent behaviour.
+- Eight unit tests for the woca backend: message validation, tool-round reset,
+  recursion limits, model errors, empty streams, cancellation and both stream
+  and non-stream answer paths.
+
+### Changed
+
+- **The default agent is now `woca`.** `config.Default().Agent` is `woca`;
+  `react` and `deep` are still selectable. A config file with no `agent` key
+  resolves to `woca` on load. Set `agent: react` to keep the previous graph.
+- `langchain-golang` moves from `v0.15.0` to `v0.16.2` in both modules, as
+  required by WoCA engine v0.2.3. `go test -race` and the live SSE adapter
+  tests pass on the new version.
+- Both READMEs describe the three ProjAnvil projects kbcli uses, and document
+  the `agent` setting and `max_iterations`.
+- The engine's `AnswerOptions.Agent` accepts `woca`. Its zero value still
+  builds the legacy react graph, so Go hosts that set nothing keep their
+  behaviour.
+- New transitive dependencies from WoCA engine: `goquery`, `zerolog`,
+  `golang.org/x/image`, `golang.org/x/sync`, `golang.org/x/time`,
+  `cascadia` and `go-colorable`.
+
+### Fixed
+
+- The settings catalog no longer rejects the product's default agent. Before
+  this release, `agent: woca` was the shipped default but `config set agent
+  woca` and the TUI option list only knew `react` and `deep`.
+
+### Upgrade notes
+
+1. **No reindex is required.** v0.8.0 does not invalidate any embedding
+   domain. Switching between `lite` and `pro` still needs one `kbcli reindex`.
+2. **Keep the previous agent with `agent: react`** in `~/.kbcli/config.yaml`,
+   or run `kbcli config set agent react`. The `react` and `deep` graphs are
+   unchanged.
+3. **Use a streaming-capable chat model.** The WoCA graph calls
+   `ChatModel.Stream` on every answer. OpenAI-compatible and Anthropic
+   adapters support it; a model that only implements `Invoke` must use
+   `agent: react`.
+4. **Pin the new engine version** with
+   `go get github.com/ProjAnvil/kbcli/engine@v0.8.0`.
+5. **Go hosts:** `AnswerOptions.Agent` now accepts `"woca"`. The zero value
+   still selects the react graph; set the field explicitly to opt in.
+
+### Tests
+
+- `go build ./...`, `go vet ./...` and `go test -race -count=1 ./...` are green
+  in both modules.
+- Coverage: engine module 85.0%, root module 75.8%. The new
+  `engine/agent/woca.go` reaches 94.1% statement coverage.
+- New tests cover the woca stream and non-stream paths, malformed message
+  slices, tool-round resets, recursion limits, model errors, empty streams,
+  cancellation, the catalog golden file, the config selector and the query
+  enum.
+
+### Known limitations
+
+- The WoCA graph is compiled once per `Ask`. Its startup cost is higher than
+  the prebuilt react graph.
+- The six single-turn completion stages (condense, translation, transform,
+  LLM rerank, intent and direct answer) still call `model.Invoke` directly.
+  They are not routed through the WoCA engine.
+- `agent=woca` needs a streaming-capable model; see Upgrade notes.
+- `embed_prefix_query` and `embed_dialect` do not change stored vectors, yet
+  they are part of the build signature. Changing either can report INDEX STALE
+  without a real need to rebuild.
+- A `profile` switch prompts a reindex but has no IDX marker in the settings
+  screen. It is not part of the build signature, so the banner is one-shot.
+- `exclude_hidden` is index-affecting in the engine catalog but has no host
+  field or signature entry (decision A6).
+- `local_maxsim` needs token vectors. A remote embedder cannot provide them.
+- Retrieval uses an exact brute-force scan with a full sort. ANN search and
+  vector quantization are not implemented.
+- Windows runtime behaviour has not been verified on real hardware.
+
 ## [0.7.0] - 2026-12-08
 
 A minor release with a breaking Go engine API. `embed.Descriptor` becomes the
