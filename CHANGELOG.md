@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-11
+
+A patch release that makes the WoCA engine the default at every layer and
+upgrades `github.com/projanvil/woca/engine` from `v0.2.3` to `v0.2.4`. The
+CLI and TUI already defaulted to `woca` in v0.8.0. The engine module and the
+Go host API now agree with them.
+
+### Changed
+
+- The engine's zero-value `QueryOptions.Agent` now resolves to `woca`. A host
+  that names no agent gets the WoCA engine host plane. `agent.NewAnswer` applies
+  the same default. The settings catalog lists `woca` first and reports it as
+  the default value.
+- Upgrade `github.com/projanvil/woca/engine` from `v0.2.3` to `v0.2.4`. That
+  release adds an explicit legacy SSE transport for MCP servers. It does not
+  change the host-plane API kbcli uses.
+- Both READMEs and `internal/app/readme_test.go` name `v0.2.4`.
+
+### Fixed
+
+- The engine integration tests that characterize the langchain streaming path
+  now set `agent=react` explicitly. Two new tests pin the woca default at both
+  the engine and the agent layer.
+
+### Breaking Changes
+
+- Go hosts that built `QueryOptions{}` or `agent.AnswerOptions{}` without an
+  `Agent` field now get the WoCA graph. It calls `ChatModel.Stream` on every
+  answer. Set `Agent: "react"` explicitly to keep the previous graph. The
+  index format, the CLI command surface and `embed.Descriptor` are unchanged.
+
 ## [0.8.0] - 2026-12-10
 
 A minor release that changes the default answer agent. `kbcli ask` and the TUI
