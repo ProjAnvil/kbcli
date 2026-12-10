@@ -30,6 +30,7 @@ const maxHistoryTurns = 20
 const (
 	agentReact = "react"
 	agentDeep  = "deep"
+	agentWoca  = "woca"
 )
 
 // The phases of a tool event: a tool call starts, and then ends, fails or is
@@ -87,11 +88,10 @@ type AnswerOptions struct {
 	// returns an error result to the model; an empty list keeps today's fixed
 	// skip lists (ledger ruling P84).
 	FSDeny []string
-	// Agent is "react" or "deep"; "" is "react".
+	// Agent is "react", "deep" or "woca"; "" keeps the legacy react path.
 	Agent string
-	// MaxIterations is the recursion limit of the react agent: the steps it
-	// may take, a model round and a tools round each counting as one. The
-	// deep agent is not given it.
+	// MaxIterations caps a model round and a tools round for the react and
+	// woca agents. The deep agent is not given it.
 	MaxIterations int
 	// TopK bounds every retrieval, the answer's own and each kb_search call's.
 	TopK int
@@ -177,6 +177,10 @@ func NewAnswer(opts AnswerOptions) (AnswerRunner, error) {
 	if opts.Agent != agentDeep {
 		tools = append(tools, reportedTools(a.fsTools(), a.handedToolEvent)...)
 	}
+	if opts.Agent == agentWoca {
+		a.woca = newWocaBackend(opts, tools)
+		return a, nil
+	}
 	ag, err := buildAgent(opts, opts.Model, tools)
 	if err != nil {
 		return nil, err
@@ -242,6 +246,7 @@ type answer struct {
 	retriever retrieval.TracedRetriever
 	agent     invoker
 	streamer  streamInvoker
+	woca      *wocaBackend
 	search    coretools.Tool
 	ledger    *citationLedger
 	pendingMu sync.Mutex
@@ -351,6 +356,16 @@ type answerFunc func(context.Context, []messages.Message) (string, error)
 
 // Run implements AnswerRunner.
 func (a *answer) Run(ctx context.Context, history []Turn, question string, stream StreamHooks) (AnswerResult, error) {
+	if a.woca != nil {
+		fn := func(ctx context.Context, msgs []messages.Message) (string, error) {
+			answer, err := a.woca.answer(ctx, msgs, stream, a.deliver)
+			if err != nil && ctx.Err() == nil && a.opts.RetryStream {
+				return a.woca.answer(ctx, msgs, StreamHooks{}, a.deliver)
+			}
+			return answer, err
+		}
+		return a.run(ctx, history, question, fn)
+	}
 	if stream.OnDelta == nil && stream.OnReset == nil {
 		return a.run(ctx, history, question, a.invokeAnswer)
 	}

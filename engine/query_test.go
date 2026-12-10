@@ -345,7 +345,7 @@ func TestResolveQueryRejectsUnknownEnums(t *testing.T) {
 			{QueryTransform: TransformNone}, {QueryTransform: TransformHyDE}, {QueryTransform: TransformMultiQuery}, {QueryTransform: TransformDecomposition}, {QueryTransform: TransformStepBack},
 			{IntentMode: IntentOff}, {IntentMode: IntentBinary}, {IntentMode: IntentAdaptive}, {IntentMode: IntentDeepRAG},
 			{Language: LangEn}, {Language: LangZh},
-			{Agent: AgentReact}, {Agent: AgentDeep},
+			{Agent: AgentWoca}, {Agent: AgentReact}, {Agent: AgentDeep},
 		} {
 			if _, _, err := resolveQuery(ProfileCustom, in); err != nil {
 				t.Errorf("resolveQuery(custom, %+v): %v, want no error for a value the contract lists", in, err)

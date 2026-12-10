@@ -142,7 +142,7 @@ var engineFields = map[string]fieldText{
 	"rerank_top_n":   {label: "Rerank top N", group: groupModels},
 	"rerank_model":   {label: "Rerank model", group: groupModels, help: "Model name: HF leaf name or external HTTP model."},
 
-	"agent":           {label: "Agent", group: groupFoundation},
+	"agent":           {label: "Agent", group: groupFoundation, help: "Answer generation graph. woca (default) runs the WoCA engine host plane; react and deep run langchain-golang graphs."},
 	"timeout_seconds": {label: "Timeout (s)", group: groupFoundation},
 	"max_iterations":  {label: "Max iterations", group: groupFoundation},
 

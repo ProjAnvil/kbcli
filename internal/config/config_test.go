@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ func TestLoadReturnsDefaultsWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Embedder != ProviderLocal || cfg.Agent != AgentReact {
+	if cfg.Embedder != ProviderLocal || cfg.Agent != AgentWoca {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg.TopK != 6 || cfg.ChunkSize != 4000 || cfg.ChunkOverlap != 200 {
@@ -230,6 +231,36 @@ func TestSaveLoadRoundTripAndPermissions(t *testing.T) {
 	}
 	if loaded.APIKey != "sk-test-secret" || loaded.Model != "gpt-4o" {
 		t.Fatalf("round trip = %+v", loaded)
+	}
+}
+
+// TestAgentSelectorAcceptsWoca checks that the CLI, the settings catalog and
+// Validate agree on all three generation agents, with woca as the default.
+func TestAgentSelectorAcceptsWoca(t *testing.T) {
+	if Default().Agent != AgentWoca {
+		t.Fatalf("default agent = %q, want %q", Default().Agent, AgentWoca)
+	}
+	var field *Field
+	for i := range fieldCatalog {
+		if fieldCatalog[i].Key == "agent" {
+			field = &fieldCatalog[i]
+			break
+		}
+	}
+	if field == nil {
+		t.Fatal("the settings catalog has no agent field")
+	}
+	for _, want := range []string{AgentWoca, AgentReact, AgentDeep} {
+		if !slices.Contains(field.Options, want) {
+			t.Errorf("agent option %q is missing from the catalog: %v", want, field.Options)
+		}
+		c := Default()
+		if err := c.SetField("agent", want); err != nil {
+			t.Errorf("SetField(agent, %q): %v", want, err)
+		}
+		if err := c.Validate(); err != nil {
+			t.Errorf("Validate(agent, %q): %v", want, err)
+		}
 	}
 }
 

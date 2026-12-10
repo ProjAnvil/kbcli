@@ -22,14 +22,15 @@
 
 ## 本项目用到的 ProjAnvil 项目
 
-`kbcli` 用到了两个 ProjAnvil 项目。
+`kbcli` 用到了三个 ProjAnvil 项目。
 
 | 项目 | 用途 |
 | --- | --- |
-| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | 直接依赖的 Go 模块：`github.com/projanvil/langchain-golang v0.15.0`。`internal/agent` 用它的模型适配层、消息类型和工具接口。`internal/agent` 还用 `deepagents` 与 `langgraph/prebuilt` 运行聊天 agent。`internal/ingest/markdown.go` 用 `core/documents` 和 `textsplitters` 切分 Markdown。 |
+| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | 直接依赖的 Go 模块：`github.com/projanvil/langchain-golang v0.16.2`。它为所有 agent 提供模型适配层、消息类型与工具接口。`react` 与 `deep` 两种 agent 还用它的 `langgraph/prebuilt` 与 `deepagents` 运行图。`internal/ingest/markdown.go` 用 `core/documents` 和 `textsplitters` 切分 Markdown。 |
+| [WoCA](https://github.com/ProjAnvil/WoCA) | 直接依赖的 Go 模块：`github.com/projanvil/woca/engine v0.2.3`。默认的 `woca` agent 通过它的 host plane 运行：`RunWithMessages`、`WithTools`、`WithStreamDeltas` 与工具生命周期事件。模型、检索工具与 grounding prompt 仍由宿主提供。 |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto 是 Python 项目，不是 Go 依赖。`kbcli` 把它的 RAG 算法移植成 Go。`internal/retrieval` 包含 BM25、加权 RRF、查询变换、重排与引用。`internal/intent` 实现意图路由。`internal/session` 实现工作区事实与摘要记忆。 |
 
-构建时和运行时，`kbcli` 都不引入其他 ProjAnvil 仓库。外部依赖见 `go.mod`。模型下载器遵循 rembed hub 包的文件布局（Apache-2.0）；kbcli 采用 MIT 许可证，移植代码附带相应声明。
+其他外部依赖见 `go.mod`。模型下载器遵循 rembed hub 包的文件布局（Apache-2.0）；kbcli 采用 MIT 许可证，移植代码附带相应声明。
 
 聊天视图示意图（这是示意图，不是截图）：
 
@@ -216,6 +217,8 @@ kbcli settings set top_k 9     # 一个稀疏的工作区覆盖
 ```
 
 `chat_provider` 选择聊天 API 协议：`openai`（默认，OpenAI 兼容的 Chat Completions）或 `anthropic`（Anthropic Messages API）。`base_url` 必须指向与所选协议兼容的接口。使用 Anthropic 官方 API 时，请将 `base_url` 留空，或设为 `https://api.anthropic.com/v1`——agent 会自动回退到与协议匹配的默认地址（默认的 OpenAI `base_url` 仅适用于 `openai`）。
+
+`agent` 选择答案生成的图：`woca`（默认）、`react` 或 `deep`。`woca` 运行 [WoCA engine](https://github.com/ProjAnvil/WoCA) 的 host plane。`react` 与 `deep` 运行 langchain-golang 的 `prebuilt` 与 `deepagents` 图。三者共用同一个聊天模型、检索工具、证据与 grounding prompt。`max_iterations` 限制工具轮数。
 
 ### 首次运行的 API key 设置
 

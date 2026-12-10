@@ -38,6 +38,7 @@ const (
 	ProviderRemote = "remote"
 	AgentReact     = "react"
 	AgentDeep      = "deep"
+	AgentWoca      = "woca"
 
 	// Remote embedding wire shapes. The engine reads the dialect only when
 	// the configured embedder is remote.
@@ -255,7 +256,7 @@ func Default() *Config {
 		BaseURL:                  DefaultOpenAIBaseURL,
 		Model:                    "gpt-4o-mini",
 		Embedder:                 ProviderLocal,
-		Agent:                    AgentReact,
+		Agent:                    AgentWoca,
 		Profile:                  ProfileLite,
 		IndexFileName:            DefaultIndexFileName,
 		TimeoutSeconds:           120,
@@ -777,9 +778,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config: rerank_timeout_seconds must be 1..600, got %d", c.RerankTimeoutSeconds)
 	}
 	switch c.Agent {
-	case AgentReact, AgentDeep:
+	case AgentReact, AgentDeep, AgentWoca:
 	default:
-		return fmt.Errorf("config: unsupported agent %q (want %q or %q)", c.Agent, AgentReact, AgentDeep)
+		return fmt.Errorf("config: unsupported agent %q (want %q, %q or %q)", c.Agent, AgentReact, AgentDeep, AgentWoca)
 	}
 	switch c.RetrievalMethod {
 	case RetrievalVector, RetrievalBM25, RetrievalHybrid:

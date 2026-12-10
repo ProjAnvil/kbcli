@@ -71,6 +71,7 @@ const (
 
 	AgentReact = "react"
 	AgentDeep  = "deep"
+	AgentWoca  = "woca"
 )
 
 // QueryOptions are query-time. Passed on every call. Never invalidates an
@@ -420,7 +421,7 @@ func validateQueryEnums(in QueryOptions) error {
 		{"QueryTransform", in.QueryTransform, []string{TransformNone, TransformHyDE, TransformMultiQuery, TransformDecomposition, TransformStepBack}},
 		{"IntentMode", string(in.IntentMode), []string{string(IntentOff), string(IntentBinary), string(IntentAdaptive), string(IntentDeepRAG)}},
 		{"Language", string(in.Language), []string{string(LangEn), string(LangZh)}},
-		{"Agent", in.Agent, []string{AgentReact, AgentDeep}},
+		{"Agent", in.Agent, []string{AgentReact, AgentDeep, AgentWoca}},
 	} {
 		if field.value != "" && !slices.Contains(field.options, field.value) {
 			return &Error{

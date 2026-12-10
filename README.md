@@ -22,14 +22,15 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 
 ## ProjAnvil projects used by kbcli
 
-`kbcli` uses two ProjAnvil projects:
+`kbcli` uses three ProjAnvil projects:
 
 | Project | Role in `kbcli` |
 | --- | --- |
-| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.15.0`. `internal/agent` uses its model adapters, message types, tools, `deepagents`, and `langgraph/prebuilt` to build and run the chat agent. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
+| [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.16.2`. It supplies the chat model adapters, message types and tools for every agent, and the `langgraph/prebuilt` and `deepagents` graphs behind the `react` and `deep` agent modes. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
+| [WoCA](https://github.com/ProjAnvil/WoCA) | Direct Go dependency: `github.com/projanvil/woca/engine v0.2.3`. It supplies the default `woca` answer agent through its host plane: `RunWithMessages`, `WithTools`, `WithStreamDeltas` and the tool lifecycle events. The host still owns the model, the retrieval tools and the grounding prompt. |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto is a Python project, not a Go dependency. `kbcli` ports its RAG algorithms into Go. `internal/retrieval` covers BM25, weighted RRF, query transforms, reranking and citations. `internal/intent` holds the intent router. `internal/session` holds per-workspace facts and summary memory. |
 
-No other ProjAnvil repository is imported at build time or at run time. See `go.mod` for external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.
+See `go.mod` for other external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.
 
 Schematic of the chat view (not a screenshot):
 
@@ -222,6 +223,8 @@ kbcli settings set top_k 9     # one sparse workspace override
 ```
 
 `chat_provider` selects the chat API protocol: `openai` (default, OpenAI-compatible Chat Completions) or `anthropic` (Anthropic Messages API). `base_url` must point to an endpoint compatible with the chosen protocol. When using the official Anthropic API, leave `base_url` unset or set it to `https://api.anthropic.com/v1` — the agent automatically falls back to the protocol-appropriate default URL (the default OpenAI `base_url` is only correct for `openai`).
+
+`agent` selects the answer generation graph: `woca` (default), `react` or `deep`. `woca` runs the [WoCA engine](https://github.com/ProjAnvil/WoCA) host plane; `react` and `deep` run langchain-golang's `prebuilt` and `deepagents` graphs. All three use the same chat model, retrieval tools, evidence and grounding prompt. `max_iterations` caps the tool rounds.
 
 ### First-run API key setup
 

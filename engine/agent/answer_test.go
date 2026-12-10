@@ -323,8 +323,8 @@ func TestNewAnswerBuildsTheConfiguredAgent(t *testing.T) {
 		opts.Agent = agentType
 		return NewAnswer(opts)
 	}
-	// An empty Agent is the default one, react.
-	for _, agentType := range []string{"", "react", "deep"} {
+	// An empty Agent keeps the legacy react path. Every named agent builds.
+	for _, agentType := range []string{"", "react", "deep", "woca"} {
 		if _, err := build(agentType); err != nil {
 			t.Errorf("NewAnswer with Agent %q: %v, want an answer", agentType, err)
 		}

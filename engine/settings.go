@@ -66,7 +66,7 @@ var settingCatalog = []SettingSpec{
 	{Key: "rerank_model", Group: "models", Kind: SettingString, Default: "ms-marco-MiniLM-L-6-v2"},
 	{Key: "rerank_model_dir", Group: "models", Kind: SettingString, Default: ""},
 
-	{Key: "agent", Group: "foundation", Kind: SettingEnum, Options: []string{"react", "deep"}, Default: "react"},
+	{Key: "agent", Group: "foundation", Kind: SettingEnum, Options: []string{"react", "deep", "woca"}, Default: "react"},
 	{Key: "timeout_seconds", Group: "foundation", Kind: SettingInt, Min: 1, Max: 600, Step: 10, Default: "120"},
 	{Key: "max_iterations", Group: "foundation", Kind: SettingInt, Min: 1, Max: 50, Step: 1, Default: "50"},
 	{Key: "language", Group: "foundation", Kind: SettingEnum, Options: []string{"en", "zh"}, Default: "en"},

@@ -21,19 +21,22 @@ func TestReadmePositionsTheEngine(t *testing.T) {
 			wanted: []string{
 				"One engine, a TUI and a CLI on top of it.",
 				"github.com/ProjAnvil/kbcli/engine",
-				"No other ProjAnvil repository is imported at build time or at run time.",
-				"github.com/projanvil/langchain-golang v0.15.0",
+				"See `go.mod` for other external dependencies.",
+				"github.com/projanvil/langchain-golang v0.16.2",
+				"github.com/projanvil/woca/engine v0.2.3",
 			},
-			forbidden: []string{"The TUI is the whole product.", "v0.14.3"},
+			forbidden: []string{"The TUI is the whole product.", "v0.14.3", "v0.15.0"},
 		},
 		{
 			name: "README.zh-CN.md",
 			wanted: []string{
 				"一个引擎，上面是 TUI 和 CLI。",
 				"github.com/ProjAnvil/kbcli/engine",
-				"github.com/projanvil/langchain-golang v0.15.0",
+				"其他外部依赖见 `go.mod`。",
+				"github.com/projanvil/langchain-golang v0.16.2",
+				"github.com/projanvil/woca/engine v0.2.3",
 			},
-			forbidden: []string{"TUI 就是整个产品。", "v0.14.3"},
+			forbidden: []string{"TUI 就是整个产品。", "v0.14.3", "v0.15.0"},
 		},
 	}
 	for _, tc := range cases {
