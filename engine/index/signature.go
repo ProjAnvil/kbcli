@@ -25,8 +25,13 @@ type SignatureInput struct {
 	ChunkStrategy                        string
 	ExcludeHidden                        bool
 	Embedder, EmbedModel                 string
-	// Remote model attributes. They are appended only for a remote embedder,
-	// so a local or rembed index keeps its historical signature.
+	// Remote model attributes are not part of the persisted signature. The
+	// header's embedder domain records the provider, model reference, width
+	// and domain version, and staleDescriptorFields compares those values with
+	// the descriptor a host configures. The engine that writes a header has no
+	// descriptor to put here, so writing these keys made every remote index
+	// disagree with its host. The fields remain for source compatibility with
+	// hosts that build a SignatureInput themselves.
 	EmbedDim                                            int
 	EmbedDialect, EmbedPrefixQuery, EmbedPrefixDocument string
 }
@@ -55,16 +60,10 @@ func Signature(in SignatureInput) string {
 	if in.Embedder == embed.ProviderRembed {
 		parts = append(parts, "embed_domain="+embed.RembedDomainVersion)
 	}
-	// A remote model's width, dialect and prefixes change the vectors an
-	// index holds. Append them only for remote, so every existing local and
-	// rembed index keeps its signature and stays searchable.
-	if in.Embedder == embed.ProviderRemote {
-		parts = append(parts,
-			"embed_dim="+strconv.Itoa(in.EmbedDim),
-			"embed_dialect="+in.EmbedDialect,
-			"embed_prefix_query="+in.EmbedPrefixQuery,
-			"embed_prefix_document="+in.EmbedPrefixDocument)
-	}
+	// Remote-only keys are deliberately absent. The header's embedder domain
+	// already seals the provider, model reference, width and domain version.
+	// Recording them here would make the engine writer (which has no remote
+	// descriptor) and the host reader produce different signatures forever.
 	// Hidden files were always indexed before this option existed, so an
 	// index built without the key means off and must not be reported stale.
 	if in.ExcludeHidden {
@@ -93,6 +92,14 @@ func SignatureChanges(stored string, in SignatureInput) []string {
 	// Report every differing key, including derived keys such as chunker and
 	// embed_domain that have no editable setting. A silent signature change
 	// would otherwise leave the TUI unable to name the reason for a rebuild.
+	// v0.8.2 and earlier wrote remote-only keys into the header. None of them
+	// describes how the index was chunked or embedded: the embedder domain
+	// carries that. Drop them from both sides so an old header is not reported
+	// stale, and a stale header does not name a field that needs no rebuild.
+	for _, key := range []string{"embed_dim", "embed_dialect", "embed_prefix_query", "embed_prefix_document"} {
+		delete(old, key)
+		delete(now, key)
+	}
 	keys := make(map[string]struct{}, len(old)+len(now))
 	for k := range old {
 		keys[k] = struct{}{}

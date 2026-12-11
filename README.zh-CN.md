@@ -13,7 +13,7 @@
 ## 轻到可以直接用
 
 - **一个静态二进制，26–30 MB。** 使用 `CGO_ENABLED=0` 与 `-s -w` 构建。v0.3.0 普通档体积为 26.3 MB（linux/arm64）～30.3 MB（darwin/amd64）。无运行时、无 Python、无 cgo、无容器、无安装器。
-- **一个引擎，上面是 TUI 和 CLI。** kbcli 的检索和有依据问答能力都在公共包 `github.com/ProjAnvil/kbcli/engine` 里。运行 `kbcli` 即可打开两栏聊天（左会话、右排名证据）、包含全部 60 个设置的 `:settings`、`:reindex`、多窗口标签栏，以及首次运行的设置向导；子命令负责管理索引。宿主 import engine 包，用的是同一条流水线。不需要再跑别的东西；无浏览器、无 localhost 端口、无独立前端。
+- **一个引擎，上面是 TUI 和 CLI。** kbcli 的检索和有依据问答能力都在公共包 `github.com/ProjAnvil/kbcli/engine` 里。运行 `kbcli` 即可打开两栏聊天（左会话、右排名证据）、包含全部 61 个设置的 `:settings`、`:reindex`、多窗口标签栏，以及首次运行的设置向导；子命令负责管理索引。宿主 import engine 包，用的是同一条流水线。不需要再跑别的东西；无浏览器、无 localhost 端口、无独立前端。
 - **两条命令就能用。** `kbcli index ./docs`，然后 `kbcli`。索引永远是显式命令；启动时不扫描、不向上级目录查找、不在后台偷偷建索引。
 - **每个目录一个 `.kbvec` 文件。** 复制目录，索引跟着一起走。无需开通、迁移、备份或维护数据库。
 - **上手不需要下载任何东西。** kbcli 默认运行在 `lite` 模式：零依赖的进程内哈希 embedder，没有权重文件，也不启用重排。切换到 `pro` 需要多语言嵌入模型（约 450 MB）；运行 `kbcli model download` 把它下载到 `~/.kbcli/model/`。`full` 完整档则把 `pro` 的权重和旧版 cross-encoder 一起打包，供离线环境使用。
@@ -27,7 +27,7 @@
 | 项目 | 用途 |
 | --- | --- |
 | [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | 直接依赖的 Go 模块：`github.com/projanvil/langchain-golang v0.16.2`。它为所有 agent 提供模型适配层、消息类型与工具接口。`react` 与 `deep` 两种 agent 还用它的 `langgraph/prebuilt` 与 `deepagents` 运行图。`internal/ingest/markdown.go` 用 `core/documents` 和 `textsplitters` 切分 Markdown。 |
-| [WoCA](https://github.com/ProjAnvil/WoCA) | 直接依赖的 Go 模块：`github.com/projanvil/woca/engine v0.2.4`。默认的 `woca` agent 通过它的 host plane 运行：`RunWithMessages`、`WithTools`、`WithStreamDeltas` 与工具生命周期事件。模型、检索工具与 grounding prompt 仍由宿主提供。 |
+| [WoCA](https://github.com/ProjAnvil/WoCA) | 直接依赖的 Go 模块：`github.com/projanvil/woca/engine v0.3.0`。默认的 `woca` agent 通过它的 host plane 运行：`RunWithMessages`、`WithTools`、`WithStreamDeltas` 与工具生命周期事件。模型、检索工具与 grounding prompt 仍由宿主提供。 |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto 是 Python 项目，不是 Go 依赖。`kbcli` 把它的 RAG 算法移植成 Go。`internal/retrieval` 包含 BM25、加权 RRF、查询变换、重排与引用。`internal/intent` 实现意图路由。`internal/session` 实现工作区事实与摘要记忆。 |
 
 其他外部依赖见 `go.mod`。模型下载器遵循 rembed hub 包的文件布局（Apache-2.0）；kbcli 采用 MIT 许可证，移植代码附带相应声明。
@@ -64,7 +64,7 @@
 - 四个全屏视图，基于 `bubbletea` + `bubbles` + `lipgloss`。主题跟随终端背景（OSC 11 或 `COLORFGBG`）：两栏聊天（左侧会话、右侧排名证据；`ctrl+]` 收起证据栏）、主从式设置界面（分组栏 + 详情栏）、索引确认对话框，以及首次运行的 API key 向导。
 - 双语界面与提示词，英文 / 简体中文，由 `language`（`en`|`zh`）选择。英文与原有界面逐字节一致。
 - 每工作区会话记忆：`~/.kbcli/sessions/<sha256(root)[:16]>.json`（模式 `0600`）。含 4 类事实（`user_decision`、`user_preference`、`project_context`、`open_question`）、Jaccard 去重、上限淘汰、历史压缩，每轮注入。
-- 设置目录恰好有 60 个字段，分 8 组（模式与模型、LLM、Foundation、Ingestion、Retrieval、Query Transform、Intent、Session）。其中恰好 25 个是数值型（`FieldInt` 或 `FieldFloat`）。支持稀疏的工作区覆盖，INDEX STALE 横幅由 version-2 构建签名驱动。
+- 设置目录恰好有 61 个字段，分 8 组（模式与模型、LLM、Foundation、Ingestion、Retrieval、Query Transform、Intent、Session）。其中恰好 25 个是数值型（`FieldInt` 或 `FieldFloat`）。支持稀疏的工作区覆盖，INDEX STALE 横幅由 version-2 构建签名驱动。
 
 ## 安装
 
@@ -207,7 +207,7 @@ engine 不会因为提问而下载模型。`index`、`reindex`、`update`、`sea
 全局设置存放于 `~/.kbcli/config.yaml`（模式 `0600`）。工作区覆盖是稀疏的，存放于 `~/.kbcli/settings.json`：工作区继承 `config.yaml`，只覆盖你设定的键。
 
 ```sh
-kbcli config keys              # 全部 60 个键，含分组、类型与范围
+kbcli config keys              # 全部 61 个键，含分组、类型与范围
 kbcli config list              # 生效值，密钥已遮蔽
 kbcli config get top_k
 kbcli config set top_k 9
@@ -302,7 +302,7 @@ huggingface-cli download cross-encoder/ms-marco-MiniLM-L-6-v2 \
 
 ### 设置界面
 
-`:settings` 打开主从视图：左侧为分组栏，右侧为详情栏。目录恰好有 **60 个字段**、**8 组**——模式与模型、LLM、Foundation、Ingestion、Retrieval、Query Transform、Intent、Session——其中恰好 **25** 个为数值型（`FieldInt` 或 `FieldFloat`）。「模式与模型」排在第一位，切换档位时能看到实际生效的 embedder / rerank 组合和所有强制修改；聊天凭据单独放在 LLM 组。只有你标记的字段会写成稀疏覆盖，其余字段保留全局值。当已加载索引的构建设置不同时，顶部显示 **INDEX STALE** 横幅。按 `r`（或 `:reindex`）就地重建。
+`:settings` 打开主从视图：左侧为分组栏，右侧为详情栏。目录恰好有 **61 个字段**、**8 组**——模式与模型、LLM、Foundation、Ingestion、Retrieval、Query Transform、Intent、Session——其中恰好 **25** 个为数值型（`FieldInt` 或 `FieldFloat`）。「模式与模型」排在第一位，切换档位时能看到实际生效的 embedder / rerank 组合和所有强制修改；聊天凭据单独放在 LLM 组。只有你标记的字段会写成稀疏覆盖，其余字段保留全局值。当已加载索引的构建设置不同时，顶部显示 **INDEX STALE** 横幅。按 `r`（或 `:reindex`）就地重建。
 
 ### 嵌入模型与重建索引
 

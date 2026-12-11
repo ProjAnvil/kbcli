@@ -301,8 +301,9 @@ func remoteSignatureConfig() *config.Config {
 	return c
 }
 
-// A remote model's own attributes index-affect the file; its credentials do
-// not. SaveSettings uses this list to decide whether a rebuild is needed.
+// A remote model's width and document prefix index-affect the file. Its
+// credentials, request dialect and query prefix do not. SaveSettings uses
+// this list to decide whether a rebuild is needed.
 func TestIndexAffectingChangesCoversRemoteModelAttributes(t *testing.T) {
 	before := remoteSignatureConfig()
 	cases := []struct {
@@ -311,8 +312,6 @@ func TestIndexAffectingChangesCoversRemoteModelAttributes(t *testing.T) {
 		want   string
 	}{
 		{"dimension", func(c *config.Config) { c.EmbedDim = 768 }, "embed_dim"},
-		{"dialect", func(c *config.Config) { c.EmbedDialect = config.EmbedDialectCohere }, "embed_dialect"},
-		{"query prefix", func(c *config.Config) { c.EmbedPrefixQuery = "" }, "embed_prefix_query"},
 		{"document prefix", func(c *config.Config) { c.EmbedPrefixDocument = "" }, "embed_prefix_document"},
 	}
 	for _, tc := range cases {
@@ -325,27 +324,76 @@ func TestIndexAffectingChangesCoversRemoteModelAttributes(t *testing.T) {
 		})
 	}
 
+	// The dialect and the query prefix are request-shape and query-time
+	// values. Changing them must not ask for a rebuild.
+	dialect := before.Clone()
+	dialect.EmbedDialect = config.EmbedDialectCohere
+	prefix := before.Clone()
+	prefix.EmbedPrefixQuery = ""
 	creds := before.Clone()
 	creds.EmbedBaseURL = "http://127.0.0.1:2"
 	creds.EmbedAPIKey = "another-key"
-	if got := config.IndexAffectingChanges(before, creds); len(got) != 0 {
-		t.Fatalf("transport changes were reported as index-affecting: %v", got)
+	for name, after := range map[string]*config.Config{
+		"dialect":      dialect,
+		"query prefix": prefix,
+		"transport":    creds,
+	} {
+		if got := config.IndexAffectingChanges(before, after); len(got) != 0 {
+			t.Fatalf("%s changes were reported as index-affecting: %v", name, got)
+		}
 	}
 }
 
-// The persisted build signature names the remote attributes but never the
-// endpoint or the key.
+// The persisted build signature names no remote-only key and never the
+// endpoint or the key. Remote model identity lives in the header's embedder
+// domain instead, so the engine writer and the host reader always agree.
 func TestRemoteIndexSignatureHasNoTransportValues(t *testing.T) {
 	cfg := remoteSignatureConfig()
 	sig := cfg.IndexSignature()
-	for _, want := range []string{"embedder=remote", "embed_dim=1024", "embed_dialect=openai"} {
+	for _, want := range []string{"embedder=remote", "embed_model=bge-m3"} {
 		if !strings.Contains(sig, want) {
 			t.Fatalf("signature %q is missing %q", sig, want)
 		}
 	}
-	for _, secret := range []string{cfg.EmbedBaseURL, cfg.EmbedAPIKey} {
-		if strings.Contains(sig, secret) {
-			t.Fatalf("signature %q leaks a transport value", sig)
+	for _, forbidden := range []string{
+		"embed_dim=", "embed_dialect=", "embed_prefix_query=", "embed_prefix_document=",
+		cfg.EmbedBaseURL, cfg.EmbedAPIKey,
+	} {
+		if strings.Contains(sig, forbidden) {
+			t.Fatalf("signature %q contains %q", sig, forbidden)
 		}
+	}
+	// A v0.8.2 header carried the remote-only keys. It must read as current.
+	legacy := sig + "|embed_dim=0|embed_dialect=|embed_prefix_query=|embed_prefix_document="
+	if got := config.IndexSignatureChanges(legacy, cfg); len(got) != 0 {
+		t.Fatalf("a legacy remote header reports %v", got)
+	}
+}
+
+// The host owns exclude_hidden. It reaches the settings catalog, the build
+// signature and the list of fields that ask for a rebuild.
+func TestExcludeHiddenIsAHostIndexField(t *testing.T) {
+	before, after := config.Default(), config.Default()
+	if before.ExcludeHidden {
+		t.Fatal("exclude_hidden must default to off")
+	}
+	if err := after.SetField("exclude_hidden", "on"); err != nil {
+		t.Fatalf("SetField: %v", err)
+	}
+	got, err := after.GetField("exclude_hidden")
+	if err != nil || got != true {
+		t.Fatalf("GetField = %v, %v, want true", got, err)
+	}
+	if !slices.Contains(config.IndexAffectingKeys(), "exclude_hidden") {
+		t.Fatalf("IndexAffectingKeys = %v, want exclude_hidden", config.IndexAffectingKeys())
+	}
+	if got := config.IndexAffectingChanges(before, after); !slices.Equal(got, []string{"exclude_hidden"}) {
+		t.Fatalf("IndexAffectingChanges = %v, want [exclude_hidden]", got)
+	}
+	if got := config.IndexSignatureChanges(before.IndexSignature(), after); !slices.Equal(got, []string{"exclude_hidden"}) {
+		t.Fatalf("IndexSignatureChanges = %v, want [exclude_hidden]", got)
+	}
+	if !strings.Contains(after.IndexSignature(), "exclude_hidden=true") {
+		t.Fatalf("signature %q is missing exclude_hidden=true", after.IndexSignature())
 	}
 }

@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-11
+
+A patch release that upgrades the WoCA engine and fixes the three
+settings-screen issues listed under Known Issues in v0.8.2. Remote
+request-shape and query-time values no longer enter the build signature,
+`profile` carries an IDX marker, and `exclude_hidden` becomes a real host
+setting. The settings catalog grows from 60 to 61 fields. No embedding-domain
+version changed, and a `.kbvec` file valid on v0.8.2 stays valid.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.2.4` to `v0.3.0` in both
+  modules. That release adds `ModelSpec`, `WithModelSpec` and the
+  `DefaultAnthropic` / `DefaultOpenAI` presets, requires an explicit provider
+  and model when a session has no host-owned chat model, introduces
+  `SuperstepsPerRound`, and merges `reasoning_content` / `reasoning` kwargs into
+  the stream replay. kbcli supplies its own model through `WithChatModel`, so
+  the host-plane API it uses is unchanged.
+- Both READMEs and `internal/app/readme_test.go` name `v0.3.0`.
+
+### Fixed
+
+- A remote index no longer reports INDEX STALE for `embed_prefix_query` or
+  `embed_dialect`. The persisted build signature now records only the bytes
+  that are chunked and the embedder identity. Remote model attributes remain in
+  the header's `EmbedderVersion` domain, which `staleDescriptorFields` compares
+  with the configured descriptor. `index.SignatureChanges` ignores the four
+  remote-only keys that v0.8.2 and earlier wrote, so an existing index stays
+  valid without a rebuild. `IndexAffectingChanges` still names `embed_dim` and
+  `embed_prefix_document` as rebuild reasons when settings are saved.
+- `profile` is marked index-affecting in the engine settings catalog. The
+  settings screen now shows its IDX marker, matching the reindex prompt that
+  `SaveSettings` and `config set` already issued on a tier switch.
+- `exclude_hidden` is a host configuration field. It is editable through the
+  settings screen and the CLI, reaches `engine.IngestOptions`, and is sealed
+  into the build signature. Changing it prompts a reindex. Bilingual labels and
+  the catalog golden are updated. The catalog now has 61 fields in 8 groups,
+  still 25 of them numeric.
+
+### Tests
+
+- `engine/index/signature_remote_test.go` pins the absence of remote-only keys
+  and the tolerance of legacy headers.
+- `internal/config/index_signature_test.go` covers the host-side signature and
+  the new `exclude_hidden` field. `internal/app/host_test.go` covers the
+  ingest-options plumbing. The catalog golden, the bilingual-label test and
+  the engine-catalog parity test are updated for 61 fields.
+- `go build`, `go vet`, `go test -count=1`, `go test -race -count=1`,
+  `GOWORK=off` builds and tests for the engine module, `go mod tidy -diff`,
+  and Windows/Linux cross-compiles are green. Coverage is 77.3% in the root
+  module and 85.9% in the engine module; every instrumented changed line is
+  covered (17/17).
+
 ## [0.8.2] - 2026-12-11
 
 A patch release that makes streaming answer text a property of the engine and

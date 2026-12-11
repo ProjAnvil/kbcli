@@ -155,6 +155,9 @@ type Config struct {
 	// cap for plain-text sources only.
 	SectionSize   int    `yaml:"section_size" json:"section_size"`
 	ChunkStrategy string `yaml:"chunk_strategy" json:"chunk_strategy"`
+	// ExcludeHidden skips dot-prefixed files and directories during a walk.
+	// It changes which bytes are embedded, so it is index-affecting.
+	ExcludeHidden bool `yaml:"exclude_hidden" json:"exclude_hidden"`
 
 	// Retrieval settings. Ported from Porto's rag namespace.
 	TopK int `yaml:"top_k" json:"top_k"`
@@ -528,19 +531,18 @@ func profileEmbedder(index engine.IndexOptions) string {
 }
 
 // signatureInput maps the index-affecting settings onto index.SignatureInput.
-// ExcludeHidden is off: no config field controls it yet (decision A6).
+// Remote model attributes are absent: the header's embedder domain records
+// the provider, model reference, width and domain version, and the engine
+// that writes a header has no descriptor to place in the signature.
 func (c *Config) signatureInput() index.SignatureInput {
 	return index.SignatureInput{
-		ChunkSize:           c.ChunkSize,
-		ChunkOverlap:        c.ChunkOverlap,
-		SectionSize:         c.SectionSize,
-		ChunkStrategy:       c.ChunkStrategy,
-		Embedder:            c.Embedder,
-		EmbedModel:          c.EmbedModel,
-		EmbedDim:            c.EmbedDim,
-		EmbedDialect:        c.EmbedDialect,
-		EmbedPrefixQuery:    c.EmbedPrefixQuery,
-		EmbedPrefixDocument: c.EmbedPrefixDocument,
+		ChunkSize:     c.ChunkSize,
+		ChunkOverlap:  c.ChunkOverlap,
+		SectionSize:   c.SectionSize,
+		ChunkStrategy: c.ChunkStrategy,
+		ExcludeHidden: c.ExcludeHidden,
+		Embedder:      c.Embedder,
+		EmbedModel:    c.EmbedModel,
 	}
 }
 
@@ -581,22 +583,20 @@ func IndexAffectingChanges(before, after *Config) []string {
 	if before.ChunkStrategy != after.ChunkStrategy {
 		out = append(out, "chunk_strategy")
 	}
+	if before.ExcludeHidden != after.ExcludeHidden {
+		out = append(out, "exclude_hidden")
+	}
 	if before.Embedder != after.Embedder {
 		out = append(out, "embedder")
 	}
 	if before.EmbedModel != after.EmbedModel {
 		out = append(out, "embed_model")
 	}
-	// A remote model's width, dialect and prefixes change the vectors the
-	// index holds. Transport values (URL, key) do not, so they are absent.
+	// A remote model's width and document prefix change the vectors the index
+	// holds. Transport values (URL, key), the dialect (request shape) and the
+	// query prefix (query-time only) do not, so they are absent.
 	if before.EmbedDim != after.EmbedDim {
 		out = append(out, "embed_dim")
-	}
-	if before.EmbedDialect != after.EmbedDialect {
-		out = append(out, "embed_dialect")
-	}
-	if before.EmbedPrefixQuery != after.EmbedPrefixQuery {
-		out = append(out, "embed_prefix_query")
 	}
 	if before.EmbedPrefixDocument != after.EmbedPrefixDocument {
 		out = append(out, "embed_prefix_document")

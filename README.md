@@ -27,7 +27,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 | Project | Role in `kbcli` |
 | --- | --- |
 | [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.16.2`. It supplies the chat model adapters, message types and tools for every agent, and the `langgraph/prebuilt` and `deepagents` graphs behind the `react` and `deep` agent modes. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
-| [WoCA](https://github.com/ProjAnvil/WoCA) | Direct Go dependency: `github.com/projanvil/woca/engine v0.2.4`. It supplies the default `woca` answer agent through its host plane: `RunWithMessages`, `WithTools`, `WithStreamDeltas` and the tool lifecycle events. The host still owns the model, the retrieval tools and the grounding prompt. |
+| [WoCA](https://github.com/ProjAnvil/WoCA) | Direct Go dependency: `github.com/projanvil/woca/engine v0.3.0`. It supplies the default `woca` answer agent through its host plane: `RunWithMessages`, `WithTools`, `WithStreamDeltas` and the tool lifecycle events. The host still owns the model, the retrieval tools and the grounding prompt. |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto is a Python project, not a Go dependency. `kbcli` ports its RAG algorithms into Go. `internal/retrieval` covers BM25, weighted RRF, query transforms, reranking and citations. `internal/intent` holds the intent router. `internal/session` holds per-workspace facts and summary memory. |
 
 See `go.mod` for other external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.
@@ -64,7 +64,7 @@ Schematic of the chat view (not a screenshot):
 - Four full-screen `bubbletea` + `bubbles` + `lipgloss` views with a theme that follows the terminal background (OSC 11, or `COLORFGBG`): a two-pane chat (conversation left, ranked evidence right; `ctrl+]` collapses the evidence pane), a master-detail settings screen (group rail + detail pane), an index confirmation dialog, and the first-run API key wizard.
 - Bilingual English / Simplified Chinese UI and prompts, selected by `language` (`en`|`zh`); English is byte-for-byte the original UI.
 - Per-workspace session memory at `~/.kbcli/sessions/<sha256(root)[:16]>.json` (mode `0600`): 4 fact categories (`user_decision`, `user_preference`, `project_context`, `open_question`), Jaccard dedup, cap eviction, history compaction, injected every round.
-- A settings catalog of exactly 60 fields in 8 groups (Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session), of which exactly 25 are numeric (`FieldInt` or `FieldFloat`), with sparse per-workspace overrides and an INDEX STALE banner driven by a version-2 build signature.
+- A settings catalog of exactly 61 fields in 8 groups (Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session), of which exactly 25 are numeric (`FieldInt` or `FieldFloat`), with sparse per-workspace overrides and an INDEX STALE banner driven by a version-2 build signature.
 
 ## Install
 
@@ -328,7 +328,7 @@ Switching tabs never stops a running request. Every tab reserves one fixed cell 
 
 ### Settings screen
 
-`:settings` opens a master-detail view: a group rail on the left, a detail pane on the right. The catalog has exactly **60 fields** in **8 groups** — Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session — and exactly **25** of them are numeric (`FieldInt` or `FieldFloat`). Profile & Models is first so switching tiers shows the effective embedder/rerank stack and every forced change; LLM holds the chat credentials separately. Only fields you mark are written as sparse overrides; everything else keeps its global value. The **INDEX STALE** banner appears at the top when the loaded index was built with different index-affecting settings; press `r` (or `:reindex`) to rebuild in place.
+`:settings` opens a master-detail view: a group rail on the left, a detail pane on the right. The catalog has exactly **61 fields** in **8 groups** — Profile & Models, LLM, Foundation, Ingestion, Retrieval, Query Transform, Intent, Session — and exactly **25** of them are numeric (`FieldInt` or `FieldFloat`). Profile & Models is first so switching tiers shows the effective embedder/rerank stack and every forced change; LLM holds the chat credentials separately. Only fields you mark are written as sparse overrides; everything else keeps its global value. The **INDEX STALE** banner appears at the top when the loaded index was built with different index-affecting settings; press `r` (or `:reindex`) to rebuild in place.
 
 ### Embedding models and reindexing
 

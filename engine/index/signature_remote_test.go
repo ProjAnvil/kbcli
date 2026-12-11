@@ -9,7 +9,7 @@ import (
 )
 
 func remoteSignatureInput() SignatureInput {
-	in := SignatureInput{
+	return SignatureInput{
 		ChunkSize: 4000, ChunkOverlap: 200, SectionSize: 1000,
 		ChunkStrategy:       "auto",
 		Embedder:            embed.ProviderRemote,
@@ -19,25 +19,15 @@ func remoteSignatureInput() SignatureInput {
 		EmbedPrefixQuery:    "query: ",
 		EmbedPrefixDocument: "passage: ",
 	}
-	return in
 }
 
-// A remote model's width, dialect and prefixes change the stored vectors, so
-// they belong in the build signature. Local and rembed indexes keep their
-// historical signatures: no old file becomes stale because of this change.
-func TestSignatureAddsRemoteModelAttributesOnlyForRemote(t *testing.T) {
-	remote := Signature(remoteSignatureInput())
-	for _, want := range []string{
-		"embedder=remote", "embed_model=bge-m3", "embed_dim=1024",
-		"embed_dialect=openai", "embed_prefix_query=query: ",
-		"embed_prefix_document=passage: ",
-	} {
-		if !strings.Contains(remote, want) {
-			t.Fatalf("remote signature %q is missing %q", remote, want)
-		}
-	}
-
-	for _, provider := range []string{embed.ProviderLocal, embed.ProviderRembed} {
+// Remote model attributes never enter the build signature. The header's
+// embedder domain records the provider, model reference, width and domain
+// version, and staleDescriptorFields compares them with the descriptor a host
+// configures. Writing them here would make the engine writer, which has no
+// descriptor, disagree with the host reader forever.
+func TestSignatureHasNoRemoteOnlyKeys(t *testing.T) {
+	for _, provider := range []string{embed.ProviderLocal, embed.ProviderRembed, embed.ProviderRemote} {
 		in := remoteSignatureInput()
 		in.Embedder = provider
 		got := Signature(in)
@@ -47,35 +37,49 @@ func TestSignatureAddsRemoteModelAttributesOnlyForRemote(t *testing.T) {
 			}
 		}
 	}
+	remote := Signature(remoteSignatureInput())
+	for _, want := range []string{"embedder=remote", "embed_model=bge-m3"} {
+		if !strings.Contains(remote, want) {
+			t.Fatalf("remote signature %q is missing %q", remote, want)
+		}
+	}
 }
 
-// A drift in one remote attribute names exactly that key, so the TUI can
-// explain why a rebuild is needed.
-func TestSignatureChangesReportsRemoteAttributeDrift(t *testing.T) {
+// A remote-only attribute never asks for a rebuild through the signature;
+// the embedder domain is the authority for those values.
+func TestSignatureChangesIgnoresRemoteModelAttributes(t *testing.T) {
 	base := remoteSignatureInput()
 	stored := Signature(base)
-
-	cases := []struct {
-		name   string
-		change func(*SignatureInput)
-		want   string
-	}{
-		{"dimension", func(in *SignatureInput) { in.EmbedDim = 768 }, "embed_dim"},
-		{"dialect", func(in *SignatureInput) { in.EmbedDialect = "cohere" }, "embed_dialect"},
-		{"query prefix", func(in *SignatureInput) { in.EmbedPrefixQuery = "" }, "embed_prefix_query"},
-		{"document prefix", func(in *SignatureInput) { in.EmbedPrefixDocument = "" }, "embed_prefix_document"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			changed := base
-			tc.change(&changed)
-			got := SignatureChanges(stored, changed)
-			if !slices.Contains(got, tc.want) {
-				t.Fatalf("SignatureChanges = %v, want %q", got, tc.want)
-			}
-		})
+	for name, change := range map[string]func(*SignatureInput){
+		"dimension":       func(in *SignatureInput) { in.EmbedDim = 768 },
+		"dialect":         func(in *SignatureInput) { in.EmbedDialect = "cohere" },
+		"query prefix":    func(in *SignatureInput) { in.EmbedPrefixQuery = "" },
+		"document prefix": func(in *SignatureInput) { in.EmbedPrefixDocument = "" },
+	} {
+		changed := base
+		change(&changed)
+		if got := SignatureChanges(stored, changed); len(got) != 0 {
+			t.Fatalf("a %s change reports %v", name, got)
+		}
 	}
 	if got := SignatureChanges(stored, base); len(got) != 0 {
 		t.Fatalf("an unchanged remote signature reports %v", got)
+	}
+}
+
+// v0.8.2 and earlier wrote four remote-only keys into the header. Those
+// headers must still read as current, and a real drift in a chunking setting
+// must still be named.
+func TestSignatureChangesIgnoresLegacyRemoteKeys(t *testing.T) {
+	base := remoteSignatureInput()
+	legacy := Signature(base) +
+		"|embed_dim=0|embed_dialect=|embed_prefix_query=|embed_prefix_document="
+	if got := SignatureChanges(legacy, base); len(got) != 0 {
+		t.Fatalf("a legacy remote signature reports %v", got)
+	}
+	changed := base
+	changed.ChunkSize = 1200
+	if got, want := SignatureChanges(legacy, changed), []string{"chunk_size"}; !slices.Equal(got, want) {
+		t.Fatalf("a chunk_size drift on a legacy header reports %v, want %v", got, want)
 	}
 }

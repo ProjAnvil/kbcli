@@ -230,6 +230,7 @@ var catalogZh = map[string]string{
 	"field.chunk_overlap.label":              "分块重叠",
 	"field.section_size.label":               "章节大小",
 	"field.chunk_strategy.label":             "分块策略",
+	"field.exclude_hidden.label":             "排除隐藏文件",
 	"field.top_k.label":                      "返回条数",
 	"field.candidate_k.label":                "候选条数",
 	"field.retrieval_method.label":           "检索方式",

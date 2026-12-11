@@ -71,7 +71,7 @@ var catalogOrder = []string{
 
 	"agent", "index_file", "timeout_seconds", "max_iterations",
 
-	"chunk_size", "chunk_overlap", "section_size", "chunk_strategy",
+	"chunk_size", "chunk_overlap", "section_size", "chunk_strategy", "exclude_hidden",
 
 	"top_k", "candidate_k", "retrieval_method", "bm25_top_k", "hybrid_vector_weight", "rrf_k", "bm25_k1",
 	"bm25_b", "min_score", "context_expand", "context_char_budget", "context_max_chunk_chars",
@@ -98,9 +98,9 @@ var hostFields = map[string]Field{
 	"embed_base_url":        {Key: "embed_base_url", Label: "Embed URL", Group: groupModels, Kind: FieldString, Help: "Remote embeddings endpoint base URL; the engine appends /v1/embeddings."},
 	"embed_api_key":         {Key: "embed_api_key", Label: "Embed key", Group: groupModels, Kind: FieldString, Secret: true, Help: "Remote embeddings API key. Never printed in full."},
 	"embed_dim":             {Key: "embed_dim", Label: "Embed dimension", Group: groupModels, Kind: FieldInt, Min: 1, Max: 8192, Step: 1, IndexAffect: true, Help: "Vector width the remote model returns. Changing this requires a re-index."},
-	"embed_prefix_query":    {Key: "embed_prefix_query", Label: "Query prefix", Group: groupModels, Kind: FieldString, IndexAffect: true, Help: "Prefix prepended to search queries, e.g. 'query: '. Changing this requires a re-index."},
+	"embed_prefix_query":    {Key: "embed_prefix_query", Label: "Query prefix", Group: groupModels, Kind: FieldString, Help: "Prefix prepended to search queries, e.g. 'query: '. Query-time only; no re-index needed."},
 	"embed_prefix_document": {Key: "embed_prefix_document", Label: "Document prefix", Group: groupModels, Kind: FieldString, IndexAffect: true, Help: "Prefix prepended to indexed passages, e.g. 'passage: '. Changing this requires a re-index."},
-	"embed_dialect":         {Key: "embed_dialect", Label: "Embed dialect", Group: groupModels, Kind: FieldEnum, Options: []string{EmbedDialectOpenAI, EmbedDialectCohere, EmbedDialectTEI}, IndexAffect: true, Help: "Remote embeddings wire shape. openai sends the dimensions parameter."},
+	"embed_dialect":         {Key: "embed_dialect", Label: "Embed dialect", Group: groupModels, Kind: FieldEnum, Options: []string{EmbedDialectOpenAI, EmbedDialectCohere, EmbedDialectTEI}, Help: "Remote embeddings wire shape. openai sends the dimensions parameter. Request shape only; no re-index needed."},
 
 	"chat_provider": {Key: "chat_provider", Label: "Chat provider", Group: groupLLM, Kind: FieldEnum, Options: []string{ChatProviderOpenAI, ChatProviderAnthropic}, Help: "Chat API protocol. OpenAI-compatible or Anthropic Messages."},
 	"api_key":       {Key: "api_key", Label: "API key", Group: groupLLM, Kind: FieldString, Secret: true, Help: "LLM API key. Never printed in full."},
@@ -134,7 +134,7 @@ type fieldText struct {
 // group the screen shows is the host's: language sits with the session, where
 // the screen has always had it.
 var engineFields = map[string]fieldText{
-	"profile":        {label: "Profile", group: groupModels, help: "lite: zero downloads, hash embedder, no rerank (default). pro: multilingual neural embeddings + hybrid + token-level MaxSim rerank. custom: manual."},
+	"profile":        {label: "Profile", group: groupModels, help: "lite: zero downloads, hash embedder, no rerank (default). pro: multilingual neural embeddings + hybrid + token-level MaxSim rerank. custom: manual. Changing this requires a re-index."},
 	"embedder":       {label: "Embedder", group: groupModels, help: "Changing this requires a re-index."},
 	"embed_model":    {label: "Embed model", group: groupModels, help: "Neural model reference. Changing this requires a re-index."},
 	"rerank_enabled": {label: "Rerank", group: groupModels, help: "Porto: enable post-retrieval reranking."},
@@ -150,6 +150,7 @@ var engineFields = map[string]fieldText{
 	"chunk_overlap":  {label: "Chunk overlap", group: groupIngestion, help: "Rune overlap between chunks (default 200). Changing this requires a re-index."},
 	"section_size":   {label: "Section size", group: groupIngestion, help: "Rune cap for one structured section: Markdown heading, CSV row group, HTML heading, PDF page, DOCX section (default 1000). Changing this requires a re-index."},
 	"chunk_strategy": {label: "Chunk strategy", group: groupIngestion, help: "auto picks a structure-aware chunker per file extension; fixed forces the legacy single-size splitter for every format. Changing this requires a re-index."},
+	"exclude_hidden": {label: "Exclude hidden", group: groupIngestion, help: "Skip dot-prefixed files and directories during a walk. Changing this requires a re-index."},
 
 	"top_k":                   {label: "Top K", group: groupRetrieval, help: "Final number of evidence passages."},
 	"candidate_k":             {label: "Candidate K", group: groupRetrieval, help: "Broad candidate pool fetched before reranking (default 40). Query-time only; no re-index needed."},
@@ -332,6 +333,8 @@ func (c *Config) GetField(key string) (any, error) {
 		return c.SectionSize, nil
 	case "chunk_strategy":
 		return c.ChunkStrategy, nil
+	case "exclude_hidden":
+		return c.ExcludeHidden, nil
 	case "top_k":
 		return c.TopK, nil
 	case "candidate_k":
@@ -619,6 +622,8 @@ func (c *Config) setString(key, value string) error {
 
 func (c *Config) setBool(key string, value bool) error {
 	switch key {
+	case "exclude_hidden":
+		c.ExcludeHidden = value
 	case "rerank_enabled":
 		c.RerankEnabled = value
 	case "condense_enabled":

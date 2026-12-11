@@ -228,6 +228,7 @@ var catalogEn = map[string]string{
 	"field.chunk_overlap.label":              "Chunk overlap",
 	"field.section_size.label":               "Section size",
 	"field.chunk_strategy.label":             "Chunk strategy",
+	"field.exclude_hidden.label":             "Exclude hidden",
 	"field.top_k.label":                      "Top K",
 	"field.candidate_k.label":                "Candidate K",
 	"field.retrieval_method.label":           "Retrieval",

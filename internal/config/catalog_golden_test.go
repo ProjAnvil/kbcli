@@ -13,7 +13,7 @@ const (
 	// catalogGoldenFile is the exact output of json.Marshal(Fields()).
 	catalogGoldenFile = "testdata/catalog.golden.json"
 	// catalogFieldCount is the number of entries the catalog has today.
-	catalogFieldCount = 60
+	catalogFieldCount = 61
 	// catalogGroupCount is the number of distinct groups they fall into.
 	catalogGroupCount = 8
 )

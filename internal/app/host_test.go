@@ -14,6 +14,7 @@ import (
 	"github.com/ProjAnvil/kbcli/engine/enginetest"
 	"github.com/ProjAnvil/kbcli/engine/retrieval"
 	"github.com/ProjAnvil/kbcli/internal/agent"
+	"github.com/ProjAnvil/kbcli/internal/config"
 	"github.com/projanvil/langchain-golang/core/language"
 )
 
@@ -159,5 +160,19 @@ func TestAskNeverWrites(t *testing.T) {
 	}
 	if !beforeInfo.ModTime().Equal(afterInfo.ModTime()) {
 		t.Fatalf("Ask touched the index file: %v became %v", beforeInfo.ModTime(), afterInfo.ModTime())
+	}
+}
+
+// The host must pass exclude_hidden to the engine on both the build and the
+// status path, so the recorded signature agrees with the settings screen.
+func TestIndexOptionsCarriesExcludeHidden(t *testing.T) {
+	cfg := config.Default()
+	cfg.ExcludeHidden = true
+	opts := indexOptions(cfg)
+	if opts.Ingest == nil || !opts.Ingest.ExcludeHidden {
+		t.Fatalf("indexOptions dropped exclude_hidden: %+v", opts.Ingest)
+	}
+	if got := statusRequest(cfg); got.Ingest == nil || !got.Ingest.ExcludeHidden {
+		t.Fatalf("statusRequest dropped exclude_hidden: %+v", got.Ingest)
 	}
 }

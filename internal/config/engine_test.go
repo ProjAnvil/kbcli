@@ -168,9 +168,9 @@ func TestFieldCatalogAgreesWithEngineCatalog(t *testing.T) {
 		}
 	}
 
-	// 33 of the 52 fields are the engine's: the other 19 are the provider and
+	// 34 of the 61 fields are the engine's: the other 27 are the provider and
 	// secret fields, the index file, the reranker's path and the session memory.
-	if want := 33; backed != want {
+	if want := 34; backed != want {
 		t.Errorf("%d fields of the catalog are engine-backed, want %d", backed, want)
 	}
 
@@ -182,7 +182,7 @@ func TestFieldCatalogAgreesWithEngineCatalog(t *testing.T) {
 		}
 	}
 	slices.Sort(hidden)
-	if want := []string{"exclude_hidden", "rerank_model_dir"}; !slices.Equal(hidden, want) {
+	if want := []string{"rerank_model_dir"}; !slices.Equal(hidden, want) {
 		t.Errorf("the engine lists %v, which the screen does not show; want %v", hidden, want)
 	}
 }

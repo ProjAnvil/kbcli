@@ -257,6 +257,7 @@ func indexOptions(cfg *config.Config) engine.IndexOptions {
 			ChunkOverlap:  engine.Int(cfg.ChunkOverlap),
 			SectionSize:   cfg.SectionSize,
 			ChunkStrategy: cfg.ChunkStrategy,
+			ExcludeHidden: cfg.ExcludeHidden,
 		},
 	}
 }

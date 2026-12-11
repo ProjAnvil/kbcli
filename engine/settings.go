@@ -57,7 +57,7 @@ const (
 // settingCatalog is every non-provider, non-secret setting, in the order the
 // contract lists them. It is data: a host renders it and never restates it.
 var settingCatalog = []SettingSpec{
-	{Key: "profile", Group: "models", Kind: SettingEnum, Options: []string{"lite", "pro", "custom"}, Default: "lite"},
+	{Key: "profile", Group: "models", Kind: SettingEnum, Options: []string{"lite", "pro", "custom"}, IndexAffecting: true, Default: "lite"},
 	{Key: "embedder", Group: "models", Kind: SettingEnum, Options: []string{"local", "rembed", "remote"}, IndexAffecting: true, Default: "local"},
 	{Key: "embed_model", Group: "models", Kind: SettingString, IndexAffecting: true, Default: ""},
 	{Key: "rerank_enabled", Group: "models", Kind: SettingBool, Default: "off"},
