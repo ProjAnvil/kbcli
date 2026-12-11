@@ -1,5 +1,5 @@
-github.com/ProjAnvil/kbcli/engine v0.8.3 h1:aQu4CewGdTs2O4KGOiVS7IwYWOGpuzW4xclC2jAenSs=
-github.com/ProjAnvil/kbcli/engine v0.8.3/go.mod h1:BmACCuyLpXMrkKxI6EprL4dt9t5gDbbmxSKLm+R3Xx8=
+github.com/ProjAnvil/kbcli/engine v0.8.4 h1:D8CRwEf1DtAvpAmkv8Yn4nTiECKTvseUhSrj0CIMrwM=
+github.com/ProjAnvil/kbcli/engine v0.8.4/go.mod h1:su5bTFmCXTm+KG0PsBMUdbNnGZIwEaIAS9D/70H0lPQ=
 github.com/PuerkitoBio/goquery v1.14.0 h1:kfHPaR71dOh6TD4SS4g2bjN1MTYx8nUdLzb1xcJbiTU=
 github.com/PuerkitoBio/goquery v1.14.0/go.mod h1:XUxFiysSccNd2XFo0qKyhEzGlshiP21eN+7JgWvXWQc=
 github.com/andybalholm/cascadia v1.3.5 h1:RLjq12WJy58dN6eCIQrz0bAGZkztHWsEPFxP53Y7Ms8=
