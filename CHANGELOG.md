@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-11
+
+A dependency-only patch release. Both Go modules now require
+`github.com/projanvil/woca/engine v0.4.0`. The index format, the CLI command
+surface, the settings catalog, the Go host API and the streaming contract are
+unchanged. A `.kbvec` file built by v0.8.3 stays valid with no rebuild.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.3.0` to `v0.4.0` in both
+  modules. That release makes the agent-built `Skill` tool selectable by name
+  through `Use("Skill")`, adds `AgentTools` to the tool plan, emits the
+  available-skills prompt manifest only when the tool is bound, and rejects
+  session-plane options in `engine.Complete`. kbcli uses `WithoutBuiltinTools`
+  with `HostTool` declarations and does not call `engine.Complete`, so its
+  host-plane path is unaffected.
+- `README.md`, `README.zh-CN.md` and `internal/app/readme_test.go` name
+  `v0.4.0`.
+
+### Tests
+
+- `go build ./...`, `go build ./engine/...`, `go vet ./...`,
+  `go vet ./engine/...`, `go test -count=1 ./... ./engine/...`,
+  `go test -race -count=1 ./... ./engine/...`, `GOWORK=off` builds and tests
+  for both modules, `go mod tidy -diff` for both modules, and Windows/Linux
+  cross-compiles are green.
+
 ## [0.8.3] - 2026-12-11
 
 A patch release that upgrades the WoCA engine and fixes the three

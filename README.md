@@ -27,7 +27,7 @@ Chat with any local document directory from a single ~26–30 MB Go binary — n
 | Project | Role in `kbcli` |
 | --- | --- |
 | [langchain-golang](https://github.com/ProjAnvil/langchain-golang) | Direct Go dependency: `github.com/projanvil/langchain-golang v0.16.2`. It supplies the chat model adapters, message types and tools for every agent, and the `langgraph/prebuilt` and `deepagents` graphs behind the `react` and `deep` agent modes. `internal/ingest/markdown.go` uses `core/documents` and `textsplitters` to split Markdown. |
-| [WoCA](https://github.com/ProjAnvil/WoCA) | Direct Go dependency: `github.com/projanvil/woca/engine v0.3.0`. It supplies the default `woca` answer agent through its host plane: `RunWithMessages`, `WithTools`, `WithStreamDeltas` and the tool lifecycle events. The host still owns the model, the retrieval tools and the grounding prompt. |
+| [WoCA](https://github.com/ProjAnvil/WoCA) | Direct Go dependency: `github.com/projanvil/woca/engine v0.4.0`. It supplies the default `woca` answer agent through its host plane: `RunWithMessages`, `WithTools`, `WithStreamDeltas` and the tool lifecycle events. The host still owns the model, the retrieval tools and the grounding prompt. |
 | [Porto](https://github.com/ProjAnvil/Porto) | Porto is a Python project, not a Go dependency. `kbcli` ports its RAG algorithms into Go. `internal/retrieval` covers BM25, weighted RRF, query transforms, reranking and citations. `internal/intent` holds the intent router. `internal/session` holds per-workspace facts and summary memory. |
 
 See `go.mod` for other external dependencies. The model downloader follows the file layout of rembed's hub package (Apache-2.0); kbcli is MIT and carries a notice with the port.
