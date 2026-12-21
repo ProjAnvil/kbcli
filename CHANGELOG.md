@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-22
+
+A dependency-only patch release. Both Go modules now require
+`github.com/projanvil/woca/engine v0.4.6` and
+`github.com/projanvil/langchain-golang v0.19.0`. The index format, the CLI
+command surface, the settings catalog, the Go host API and the streaming
+contract are unchanged. A `.kbvec` file built by v0.8.4 stays valid with no
+rebuild.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.4.0` to `v0.4.6` in both
+  modules. Across those six releases the upstream engine closes MCP clients
+  with the assembly, removes the process-global build race, adds the
+  2026-07-28 stateless MCP client with a dual-era fallback, merges streamed
+  Anthropic thinking fragments, pins `WithRequireFinishSignal(true)` in its
+  own `BuildModel`, and adds the `stream_interrupted` result subtype. kbcli
+  composes tools with `WithoutBuiltinTools` plus `HostTool`, constructs its own
+  chat model in `internal/app/model.go:buildModel`, and does not construct MCP
+  server specs, so the host-plane path it uses is unchanged.
+- Upgrade `github.com/projanvil/langchain-golang` from `v0.16.2` to `v0.19.0`
+  in both modules. The finish-signal system, the typed StateGraph facade, the
+  rate limiter, the global LLM cache, deferred nodes, nested boolean filters,
+  `CacheBackedEmbeddings` and self-query translators arrive. All of the
+  v0.19.0 additions are opt-in; the finish-signal check resolves on by default
+  only for the vendors' own API endpoints, and kbcli's default `base_url` is
+  the OpenAI default, so a truncated stream there now fails instead of
+  returning a partial answer. Custom gateways keep the previous behaviour.
+- Add indirect dependencies pulled by the two upgrades: the OpenTelemetry
+  packages, `github.com/go-logr/logr`, `github.com/go-logr/stdr`,
+  `github.com/cespare/xxhash/v2`, `github.com/google/uuid`,
+  `golang.org/x/crypto v0.58.0` and, in the root module,
+  `github.com/kr/text v0.2.0`.
+- `README.md`, `README.zh-CN.md` and `internal/app/readme_test.go` name
+  `v0.19.0` and `v0.4.6`.
+
+### Tests
+
+- `go build ./...`, `go build ./engine/...`, `go vet ./...`,
+  `go vet ./engine/...`, `go test -count=1 ./... ./engine/...`,
+  `go test -race -count=1 ./... ./engine/...`, `GOWORK=off` builds and tests
+  for both modules, `go mod tidy -diff` for both modules, and Windows/Linux
+  cross-compiles are green.
+
 ## [0.8.4] - 2026-12-11
 
 A dependency-only patch release. Both Go modules now require
