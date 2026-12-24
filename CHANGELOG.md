@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-24
+
+A dependency-only patch release. Both Go modules now require
+`github.com/projanvil/woca/engine v0.4.8` and
+`github.com/projanvil/langchain-golang v0.19.2`. The index format, the CLI
+command surface, the settings catalog, the Go host API and the streaming
+contract are unchanged. A `.kbvec` file built by v0.8.5 stays valid with no
+rebuild.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.4.6` to `v0.4.8` in both
+  modules. `v0.4.7` was tagged and retracted before any consumer picked it up;
+  `v0.4.8` skips that number and ships its content. The upstream engine
+  re-exports `Providers()`, `ValidProvider` and the two provider constants
+  from `engine/config`, collapses the settings provider whitelist to
+  `anthropic | openai`, and renames content-addressed subagent nodes from
+  `subagent:<name>-<fp4>` to `subagent-<name>-<fp4>` to satisfy the new
+  `AddNode` guard. kbcli builds its own chat model in
+  `internal/app/model.go:buildModel`, passes it through `WithChatModel`, and
+  composes tools with `WithoutBuiltinTools` plus `HostTool`. It constructs no
+  MCP server specs and no subagent definitions, so the host-plane path is
+  unchanged.
+- Upgrade `github.com/projanvil/langchain-golang` from `v0.19.0` to `v0.19.2`
+  in both modules. `v0.19.1` adds `Agent.StreamEventsWithOptions`, `desc`
+  struct tags for `FromFunc` property descriptions, the `cmd/doccheck` compile
+  gate, context-carried callbacks and corrected `FakeChatModel` stream/bind
+  semantics. `v0.19.2` gives provider-less fake replies a per-run uuid instead
+  of the constant `lc_run--`, rejects `/` and `:` in `AddNode` names, and
+  renames the reserved Sends channel to `__pregel_tasks` with a load-time
+  migration in the savers. kbcli uses none of these paths in its answer
+  pipeline.
+- `README.md`, `README.zh-CN.md` and `internal/app/readme_test.go` name
+  `v0.19.2` and `v0.4.8`.
+
+### Tests
+
+- `go build ./...`, `go vet ./...` and `go test -race -count=1 ./...` for both
+  the root and `engine` modules, plus `GOWORK=off` builds and tests for the
+  root module, are green.
+
 ## [0.8.5] - 2026-12-22
 
 A dependency-only patch release. Both Go modules now require
