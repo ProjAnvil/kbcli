@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-27
+
+A dependency-only patch release. Both Go modules now require
+`github.com/projanvil/woca/engine v0.5.0` and
+`github.com/projanvil/langchain-golang v0.20.0`. The index format, the CLI
+command surface, the settings catalog, the Go host API and the streaming
+contract are unchanged. A `.kbvec` file built by v0.8.6 stays valid with no
+rebuild.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.4.8` to `v0.5.0` in both
+  modules. `v0.5.0` introduces the middleware plane: `WrapModelCall`,
+  `WrapToolCall`, `WrapModelStreamHook`, `BeforeAgent`/`AfterAgent`,
+  `StateSchemaContributor`/`ToolProvider`, Go lifecycle hooks and
+  `EventTransformer`, with prebuilt middleware (`ModelRetry`, `ToolRetry`,
+  `ModelFallback`, `Summarization`, `PII`, `ModelCallLimit`) mountable through
+  `WithMiddleware`. It also fixes legacy `AfterModel` being skipped under a
+  middleware chain, deprecates `ModelHook` in favor of `WrapModelCall` while
+  keeping it working, and fails fast on `jump_to` / `structured_response`
+  commands. Zero-middleware paths are byte-identical. kbcli composes its own
+  chat model in `internal/app/model.go:buildModel`, builds the `woca` answer
+  agent through `engine/agent/woca.go` with `RunWithMessages`,
+  `WithoutBuiltinTools` and `HostTool`, and installs no middleware, so its
+  host-plane path is unchanged.
+- Upgrade `github.com/projanvil/langchain-golang` from `v0.19.2` to `v0.20.0`
+  in both modules, as required by `woca/engine v0.5.0`. `v0.20.0` adds Claude
+  Opus 5.6 and Sonnet 5.6 model profiles in `partners/anthropic` and
+  `TranscriptEntry.SearchText` in `langgraph/channels`, fixes native structured
+  output parsing from the last text block and `TranscriptChannel` message
+  retention across channel switches, and drops inputs by default on end-of-run
+  LangSmith patches. All additions are opt-in or outside kbcli's answer
+  pipeline.
+- `README.md`, `README.zh-CN.md` and `internal/app/readme_test.go` name
+  `v0.20.0` and `v0.5.0`.
+
+### Tests
+
+- `go build ./...`, `go vet ./...`, `go test -race -count=1` in both
+  modules, plus `GOWORK=off` builds and tests and `go mod tidy -diff` for both
+  modules, are green.
+
 ## [0.8.6] - 2026-12-24
 
 A dependency-only patch release. Both Go modules now require
