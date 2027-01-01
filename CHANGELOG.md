@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.8] - 2027-01-01
+
+A dependency-only patch release. Both Go modules now require
+`github.com/projanvil/woca/engine v0.5.5` and
+`github.com/projanvil/langchain-golang v0.21.0`. The index format, the CLI
+command surface, the settings catalog, the Go host API and the streaming
+contract are unchanged. A `.kbvec` file built by v0.8.7 stays valid with no
+rebuild.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.5.0` to `v0.5.5` in both
+  modules. The five upstream patches add the interactive-app plane (`AppWrite`,
+  `apps-enabled`, `apps-max-bytes`), the presentation contract (user updates,
+  final-answer discipline, output styles), CC reasoning deltas on the SSE
+  thinking lane, workflow-plane settings keys and `BindSession` origins, and a
+  `langchain-golang` alignment to `v0.21.0`. All new planes are gated by
+  settings that default to off; `engine.Complete` and the provider list are
+  unchanged.
+- Upgrade `github.com/projanvil/langchain-golang` from `v0.20.0` to `v0.21.0`
+  in both modules, as required by `woca/engine v0.5.5`. `v0.21.0` adds
+  `StructuredStreamer`, `MergeChunk`, `ParsePartialJSON` and `CumulativeParser`,
+  and streams structured output across the anthropic, openai, ollama and gemini
+  partners. kbcli builds its chat model directly through
+  `internal/app/model.go:buildModel` and installs no middleware, so none of
+  these paths run inside a kbcli answer.
+- `README.md`, `README.zh-CN.md` and `internal/app/readme_test.go` name
+  `v0.21.0` and `v0.5.5`.
+
+### Tests
+
+- `go build ./...`, `go vet ./...` and `go test ./... -count=1` with
+  `GOWORK=off` are green for both the root and `engine` modules. `go mod tidy`
+  produces no further changes.
+
 ## [0.8.7] - 2026-12-27
 
 A dependency-only patch release. Both Go modules now require
