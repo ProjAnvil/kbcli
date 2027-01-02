@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.9] - 2027-01-02
+
+A dependency-only patch release. Both Go modules now require
+`github.com/projanvil/woca/engine v0.5.7`.
+`github.com/projanvil/langchain-golang` stays at `v0.21.0`. The index format,
+the CLI command surface, the settings catalog, the Go host API and the
+streaming contract are unchanged. A `.kbvec` file built by v0.8.8 stays valid
+with no rebuild.
+
+### Changed
+
+- Upgrade `github.com/projanvil/woca/engine` from `v0.5.5` to `v0.5.7` in both
+  modules. `v0.5.6` adds the workflows authoring skill, its assembly gate and
+  the `WorkflowRun` shell class. `v0.5.7` fixes static extras being dropped on
+  a tool refresh and makes dependent assemblies follow settings rebuilds.
+  `engine.Complete` and the provider list are unchanged; the new tool and skill
+  gate on `workflows.enabled`, which defaults to off.
+- `README.md`, `README.zh-CN.md` and `internal/app/readme_test.go` name
+  `v0.5.7`.
+
+### Tests
+
+- `go build ./...`, `go vet ./...` and `go test ./... -count=1` with
+  `GOWORK=off` are green for both the root and `engine` modules. `go mod tidy
+  -diff` is clean.
+
 ## [0.8.8] - 2027-01-01
 
 A dependency-only patch release. Both Go modules now require
